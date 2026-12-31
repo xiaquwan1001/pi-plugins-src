@@ -25,7 +25,7 @@ export type BgJob = {
 	/**
 	 * 起这条命令那一刻的 `/proc/<pid>/stat` starttime（`pi-plugin-kit` 的 `procStart`）。
 	 * 超时保底**杀进程组前必须先核对它**：只按 pid 杀，pid 复用（宿主重启、大量短命令）就可能把
-	 * 别人（甚至 `pi-hub`、systemd 单元主进程）的进程组整组 TERM 掉。缺字段的旧条目只能按 pid 尽力。
+	 * 别人（甚至 `pi-hub`、systemd 单元主进程）的进程组整组 TERM 掉。缺字段的旧条目不发信号。
 	 */
 	procStart?: string;
 	/** 排这条命令的会话（v2 起必填）：换会话后别人的命令照样轮询/超时，但**不叫醒**本会话。 */
@@ -38,6 +38,9 @@ export type BgJob = {
 	rc?: string;
 	/** 这条终态已经向归属会话报告过（`bg-received`）：prune 只做一次收货，reload 不重复补发。 */
 	notifiedAt?: string;
+	outcome?: "done" | "lost" | "timeout" | "cancelled";
+	/** 已报告超时，仍在跟踪；不重复发信号或唤醒。 */
+	timeoutError?: string;
 };
 
 /** 盘上的条目：`sessionId`/`origin` 可选只是为**读完就退休**的 v1 老索引留一个读形状（见 `retireLegacyBgJobs`）。 */
@@ -92,14 +95,73 @@ export function readBgIndex(pid: number = process.pid): BgIndexFile | null {
  * `pi-auto` 用例 ⑫ `'' !== '3'`），而且空串不是合法退出码，只可能是这个窗口。
  */
 export function readJobRc(job: StoredBgJob): string | undefined {
-	let raw: string;
+	if (!validJobPaths(job)) return undefined;
+	const rc = readWindow(job.rcFile, 64)?.text.trim();
+	return rc || undefined;
+}
+
+/** id 是唯一的路径分量；既不相信工具输入，也不跟随索引、归档里的替代路径。 */
+function jobDir(id: string): string | undefined {
+	if (typeof id !== "string" || !/^bg-[a-zA-Z0-9_-]{1,128}$/.test(id)) return undefined;
+	const dir = path.join(bgRoot(), id);
 	try {
-		raw = fs.readFileSync(job.rcFile, "utf8");
-	} catch {
-		return undefined;
-	}
-	const rc = raw.trim();
-	return rc === "" ? undefined : rc;
+		if (fs.lstatSync(bgRoot()).isDirectory() && fs.lstatSync(dir).isDirectory()) return dir;
+	} catch { /* 现场不存在 */ }
+	return undefined;
+}
+
+export function validJobPaths(job: StoredBgJob): boolean {
+	const dir = jobDir(job.id);
+	return !!dir && job.log === path.join(dir, "out.log") && job.rcFile === path.join(dir, "rc");
+}
+
+/** 先开 fd 再按同一文件的大小定位；拒绝链接、设备、管道，非日志文件超限不解析。 */
+function readWindow(file: string, limit: number, tail = false) {
+	try {
+		if (!fs.lstatSync(file).isFile()) return undefined;
+		const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+		try {
+			const info = fs.fstatSync(fd);
+			if (!info.isFile() || info.nlink !== 1 || (!tail && info.size > limit)) return undefined;
+			const bytes = Buffer.alloc(Math.min(info.size, limit));
+			const start = info.size - bytes.length;
+			const n = fs.readSync(fd, bytes, 0, bytes.length, start);
+			return { text: bytes.toString("utf8", 0, n), truncated: start > 0 };
+		} finally {
+			fs.closeSync(fd);
+		}
+	} catch { return undefined; }
+}
+
+export function readLogTail(job: StoredBgJob): string {
+	const data = validJobPaths(job) && readWindow(job.log, 16_384, true);
+	if (!data) return "（日志缺失或不可读）";
+	const chars = Array.from(data.text);
+	const cut = data.truncated || chars.length > 4000;
+	return (cut ? "（日志已截断，仅显示尾部）\n" : "") + chars.slice(-4000).join("").trim();
+}
+
+/** 在现场目录留一份收据，不把它放进等待索引。shared 的共享范围仍限本宿主进程。 */
+export function archiveJob(job: StoredBgJob): void {
+	if (!job.sessionId || !validJobPaths(job)) return;
+	const file = path.join(bgRoot(), job.id, "result.json");
+	const record = { host: process.pid, start: procStartTime(), job: { ...job, settledAt: job.settledAt ?? new Date().toISOString() } };
+	if (!writeJsonAtomic(file, record, { mode: 0o600, compact: true })) audit({ kind: "bg-archive-failed", id: job.id });
+}
+
+export function readReceipt(id: string, scope: WaitScope): StoredBgJob | undefined {
+	const dir = jobDir(id);
+	if (!dir) return undefined;
+	try {
+		const raw = readWindow(path.join(dir, "result.json"), 1_048_576);
+		if (!raw) return undefined;
+		const { host, start, job } = JSON.parse(raw.text);
+		if (job?.id !== id || typeof job.command !== "string" || typeof job.sessionId !== "string" || !job.sessionId || !validJobPaths(job) || !isOwnJob(job, scope)) return undefined;
+		if (job.sessionId !== scope.sessionId && (host !== process.pid || !start || start !== procStartTime())) return undefined;
+		const age = Date.now() - Date.parse(job.settledAt);
+		if (age >= 0 && age < DEAD_JOB_DIR_AGE_MS) return job;
+	} catch { /* 坏收据视作不存在 */ }
+	return undefined;
 }
 
 /** 索引里的原始条目（**不过滤** `pid ≤ 1`）：清孤儿时要看到脏条目才能删掉它们。 */
@@ -119,7 +181,7 @@ export function readJobs(pid: number = process.pid): StoredBgJob[] {
  * 作业叫醒（2026-12-10 的 bug）。它们由 `retireLegacyBgJobs()` 退休，不参与归属判定。
  */
 export function isOwnJob(job: StoredBgJob, scope: WaitScope): boolean {
-	return isOwnWaitingEntry(job, scope.sessionId);
+	return !!job.sessionId && isOwnWaitingEntry(job, scope.sessionId);
 }
 
 /** 老件退休的审计去重由 `pi-auto-core#auditLegacyOnce` 统一维护（按批指纹只记一次）。 */
@@ -200,20 +262,22 @@ export function pruneDeadBgJobs(
 		// 已经结单留档的（终态）：归属会话回来就收货，不回来就由 pruner 带审计回收。
 		// `notifiedAt` 是「已报告」的幂等标记：同一个 job 只补发一次，重复 reload 不再刷。
 		if (job.settledAt) {
+			archiveJob(job);
 			if (isOwn(job)) {
 				if (!job.notifiedAt) received.push(job);
 				else alreadyReported += 1;
 			} else foreignSettled.push(job);
 			continue;
 		}
-		if (job.pid > 1 && isAlive(job.pid)) {
+		if (Number.isInteger(job.pid) && job.pid > 1 && job.pid <= 0x7fffffff && isAlive(job.pid)) {
 			keep.push(job);
 			continue;
 		}
+		const rc = readJobRc(job);
+		archiveJob({ ...job, rc, outcome: rc === undefined ? "lost" : "done" });
 		if (isOwn(job)) {
 			// pid 已死但 rc 已落盘 = 命令真的结束（例如 off 期间收工）：按完成收货，而不是按「命令消失」报。
 			// 归属会话不在时轮询被撤，这里就是补发那一次完成通知的唯一入口。
-			const rc = readJobRc(job);
 			if (rc !== undefined) {
 				const now = new Date().toISOString();
 				received.push({ ...job, rc, settledAt: now, notifiedAt: now });
@@ -254,7 +318,7 @@ function referencedJobIds(): Set<string> {
 	for (const file of files) {
 		if (!file.endsWith(".json")) continue;
 		const pid = Number(/^(\d+)\.json$/.exec(file)?.[1]);
-		if (!Number.isFinite(pid)) continue;
+		if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff) continue;
 		if (pid !== process.pid && !pidAlive(pid)) {
 			try {
 				fs.rmSync(path.join(bgRoot(), file), { force: true });
@@ -284,11 +348,11 @@ export function pruneDeadBgDirs(now: number = Date.now(), maxAgeMs: number = DEA
 	}
 	let removed = 0;
 	for (const name of entries) {
-		if (name.endsWith(".json") || referenced.has(name)) continue;
+		if (referenced.has(name) || !jobDir(name)) continue;
 		const dir = path.join(bgRoot(), name);
 		let mtimeMs: number;
 		try {
-			const info = fs.statSync(dir);
+			const info = fs.lstatSync(dir);
 			if (!info.isDirectory()) continue;
 			mtimeMs = info.mtimeMs;
 		} catch {

@@ -16,28 +16,33 @@ import test from "node:test";
 import { readJobRc } from "../src/units/bg/store.ts";
 
 function withRcFile(content, fn) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-auto-rc-"));
+	const root = mkdtempSync(join(tmpdir(), "pi-auto-rc-"));
+	const previous = process.env.PI_AUTO_AGENT_STATE;
+	process.env.PI_AUTO_AGENT_STATE = root;
+	const dir = join(root, "bg", "bg-test");
 	const rcFile = join(dir, "rc");
 	mkdirSync(dir, { recursive: true });
 	if (content !== null) writeFileSync(rcFile, content);
 	try {
-		return fn({ rcFile });
+		return fn({ id: "bg-test", log: join(dir, "out.log"), rcFile });
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		if (previous === undefined) delete process.env.PI_AUTO_AGENT_STATE;
+		else process.env.PI_AUTO_AGENT_STATE = previous;
+		rmSync(root, { recursive: true, force: true });
 	}
 }
 
 test("readJobRc：空 rc 文件 = 「还没写」（不能当成 rc=\"\"），写完才认", () => {
 	// 正路：真退出码原样返回（含换行/空白）。
-	withRcFile("3", ({ rcFile }) => assert.equal(readJobRc({ rcFile }), "3"));
-	withRcFile("0\n", ({ rcFile }) => assert.equal(readJobRc({ rcFile }), "0"));
+	withRcFile("3", job => assert.equal(readJobRc(job), "3"));
+	withRcFile("0\n", job => assert.equal(readJobRc(job), "0"));
 
 	// 阴性控制 1：写方「先截断后写」的窗口 —— 空文件。
-	withRcFile("", ({ rcFile }) => assert.equal(readJobRc({ rcFile }), undefined));
+	withRcFile("", job => assert.equal(readJobRc(job), undefined));
 
 	// 阴性控制 2：只有空白/换行同样算还没写。
-	withRcFile("  \n", ({ rcFile }) => assert.equal(readJobRc({ rcFile }), undefined));
+	withRcFile("  \n", job => assert.equal(readJobRc(job), undefined));
 
 	// 阴性控制 3：文件不存在（命令随宿主退出、rc 从未落盘）。
-	withRcFile(null, ({ rcFile }) => assert.equal(readJobRc({ rcFile }), undefined));
+	withRcFile(null, job => assert.equal(readJobRc(job), undefined));
 });

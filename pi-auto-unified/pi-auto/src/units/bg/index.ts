@@ -16,7 +16,11 @@ import { bgDeadlineAt } from "pi-auto-core/policy";
 import { bgPollIntervalMs, bgTimeoutMs, startupWakeDelayMs } from "../../policy/bg.ts";
 import type { WakeMessage, WaitScope } from "pi-auto-core";
 import {
+	archiveJob,
 	bgRoot,
+	readLogTail,
+	readReceipt,
+	validJobPaths,
 	isOwnJob,
 	pruneDeadBgDirs,
 	pruneDeadBgJobs,
@@ -26,6 +30,7 @@ import {
 	writeJobs,
 } from "./store.ts";
 import type { StoredBgJob } from "./store.ts";
+import { signalJobGroup } from "./signal.ts";
 
 /** 命令条目在内部按盘上形状走（v1 老索引可能没有归属字段）。 */
 type BgJob = StoredBgJob;
@@ -44,38 +49,15 @@ function logPointer(job: StoredBgJob): string {
 	return `  日志：${job.log}（尾部：auto_bg({action:"tail", id:"${job.id}"})）`;
 }
 
-/**
- * 杀这条命令的进程组（超时保底）。
- *
- * **身份核对**：杀之前先按 `procStart`（starttime）确认「这个 pid 还是当初那条命令」——
- * 只按 pid 杀，pid 复用就可能把别人的进程组（例如某个 systemd 单元的主进程）整组 TERM 掉，
- * 2026-12-10 生产 hub 就是这样被误杀的（另一个进程 kill 了 hub 的 MainPID）。缺 `procStart` 的旧条目
- * 只能按 pid 尽力，审计里用 `identity:"pid-only"` 标出来。
- *
- * @returns 是否真的发了 SIGTERM（没发 = 身份不对/已经不在）
- */
-function killJobGroup(job: StoredBgJob, onLateKill: (pid: number) => void, onConfirm?: (identity: "starttime" | "pid-only") => void): boolean {
-	if (!(job.pid > 1)) return false;
-	if (!pidAlive(job.pid, job.procStart)) return false; // 身份不符（pid 复用）或已经退出：不敢杀
-	onConfirm?.(job.procStart ? "starttime" : "pid-only");
-	try {
-		process.kill(-job.pid, "SIGTERM");
-	} catch {
-		return false; // 已经死了
-	}
+/** 超时的二次信号不沿用上次授权；只在实际发送后记成功。 */
+function escalate(job: BgJob, onFailure: (reason: string) => void): void {
 	const timer = setTimeout(() => {
-		// 宽限期结束时**再核一次身份**：期间 pid 也可能被复用
-		if (!pidAlive(job.pid, job.procStart)) return;
-		try {
-			process.kill(-job.pid, "SIGKILL");
-			onLateKill(job.pid);
-		} catch {
-			/* 刚好退出 */
-		}
+		if (readJobRc(job) !== undefined) return;
+		const result = signalJobGroup(job, "SIGKILL");
+		audit({ kind: result.sent ? "bg-timeout-kill" : "bg-timeout-kill-skipped", id: job.id, pid: job.pid, signal: "SIGKILL", ...result });
+		if (!result.sent && result.reason !== "pid-reused" && pidAlive(job.pid)) onFailure(result.reason);
 	}, BG_KILL_GRACE_MS);
-	// unref：宿主退出不该被这个宽限计时器拖住（回调不碰 ctx，reload 后也不会踩 stale ctx）。
 	timer.unref?.();
-	return true;
 }
 
 export interface BgUnit {
@@ -125,12 +107,12 @@ export function createBgUnit(
 		handle.unref?.();
 	};
 
-	/** 别人的命令到了终态：结单留档（`settledAt`/`rc`），**不叫醒**本会话。 */
-	const settleForeign = (job: BgJob, patch: { rc?: string } = {}): BgJob => ({
-		...job,
-		...patch,
-		settledAt: new Date().toISOString(),
-	});
+	const active = (job: BgJob) => own(job) && !job.settledAt;
+	const settle = (job: BgJob, outcome: BgJob["outcome"], rc?: string): BgJob => {
+		const result = { ...job, outcome, rc, settledAt: new Date().toISOString() };
+		archiveJob(result);
+		return result;
+	};
 
 	/** 收养：别的会话的非共享条目改写成本会话（收工/换会话后交棒与 fork 是同一段对话）。 */
 	const adoptWaiting = (by: string): number => {
@@ -178,45 +160,55 @@ export function createBgUnit(
 				// 空文件 = 写方「先截断后写」的窗口（见 `store.ts:readJobRc`），不当成 rc=""。
 				const rc = readJobRc(job);
 				if (rc === undefined) {
-					// 命令在写 rc 前被杀（kill -9 / OOM / 宿主退出）：只读 rc 会永远 running ⇒ settle 永远
-					// timer-wait、不 armIdle。BgJob 没有 procStart，单靠 pid 只能尽力：pid 复用可能把死命令
-					// 误判成活（保守方向：再多等一轮），但已死 pid 一定能判出来。
-					if (pidAlive(job.pid)) {
+					// 判活仅用于轮询；它不能授权负 PID 信号。
+					if (Number.isInteger(job.pid) && job.pid <= 0x7fffffff && pidAlive(job.pid)) {
 						const deadline = bgDeadlineAt(job, bgTimeoutMs(process.env), Date.now());
-						if (Date.now() < deadline) {
+						if (Date.now() < deadline || job.timeoutError) {
 							keep.push(job);
 							continue;
 						}
-						// 超时保底：写漏 `timeout -k` 的命令可能永不返回，而唤醒只来自「命令结束」——
-						// 没有这条，会话会被一条死命令永久挂住。杀进程组后按「超时结单」叫醒。
 						const timeoutMs = Math.max(0, deadline - Date.parse(job.startedAt));
-						killJobGroup(
-							job,
-							(pid) => audit({ kind: "bg-timeout-kill", id: job.id, pid, signal: "SIGKILL" }),
-							(identity) => audit({ kind: "bg-timeout-term", id: job.id, pid: job.pid, signal: "SIGTERM", identity }),
-						);
+						const result = signalJobGroup(job, "SIGTERM");
+						const foreign = !own(job);
 						changed = true;
-						if (!own(job)) {
-							// 超时保底照样执行（命令不许永久挂住），但叫醒只归归属会话。
-							keep.push(settleForeign(job));
-							audit({ kind: "bg-timeout", id: job.id, pid: job.pid, timeoutMs, foreign: true, log: job.log, command: job.command.slice(0, 120) });
-							continue;
+						let status: string;
+						if (!result.sent && result.reason !== "pid-reused") {
+							// 无法确认已退出：保留索引，仍收 rc 或消失，不在每个 tick 重试或重报。
+							keep.push({ ...job, timeoutError: result.reason });
+							status = `未发 SIGTERM（${result.reason}），继续跟踪`;
+						} else {
+							if (result.sent) {
+								audit({ kind: "bg-timeout-term", id: job.id, pid: job.pid, signal: "SIGTERM", identity: "starttime" });
+								escalate(job, (reason) => {
+									// TERM 已结单，但宽限后仍存活且 KILL 未发出。恢复跟踪，不重复超时通知。
+									const current = readJobs();
+									if (current.some(j => j.id === job.id && !j.settledAt)) return;
+									writeJobs([...current.filter(j => j.id !== job.id), { ...job, timeoutError: reason }]);
+									if (!disposed) {
+										refresh();
+										onChange();
+									}
+								});
+							}
+							status = result.sent ? "已 SIGTERM，10s 后复核再 SIGKILL" : "pid 已复用，未发信号";
+							const settled = settle(job, "timeout");
+							if (foreign) keep.push(settled);
 						}
-						wake({
+						audit({ kind: "bg-timeout", id: job.id, pid: job.pid, timeoutMs, foreign, ...result, log: job.log, command: job.command.slice(0, 120) });
+						if (!foreign) wake({
 							text:
 								`${notifyTag("auto", "bg-timeout")} 后台命令超时：${shortCommand(job.command)}\n` +
-								`  超 ${Math.round(timeoutMs / 60_000)} 分钟未结束（pid=${job.pid}，已 SIGTERM，10s 后 SIGKILL）。\n` +
-								`${logPointer(job)}\n` +
-								"按超时结单：看日志判卡住还是本来就慢；下次自带 `timeout -k` 或 `auto_bg({timeout:\"12h\"})` 放大。",
+								`  pid=${job.pid}，${status}。\n${logPointer(job)}\n` +
+								'看日志判断是否卡住；下次可用 auto_bg({timeout:"12h"}) 放大。',
 							cwd: job.cwd,
 							kind: "bg",
 						});
-						audit({ kind: "bg-timeout", id: job.id, pid: job.pid, timeoutMs, log: job.log, command: job.command.slice(0, 120) });
 						continue;
 					}
 					changed = true;
+					const lost = settle(job, "lost");
 					if (!own(job)) {
-						keep.push(settleForeign(job));
+						keep.push(lost);
 						audit({ kind: "bg-lost", id: job.id, pid: job.pid, foreign: true, log: job.log, command: job.command.slice(0, 120) });
 						continue;
 					}
@@ -233,9 +225,10 @@ export function createBgUnit(
 					continue;
 				}
 				changed = true;
+				const done = settle(job, "done", rc);
 				if (!own(job)) {
 					// 别的会话的命令结束了：结单留档，**不叫醒**本会话（否则 /new 之后会被上一会话的作业打扰）。
-					keep.push(settleForeign(job, { rc }));
+					keep.push(done);
 					audit({ kind: "bg-done-foreign", id: job.id, rc, sessionId: job.sessionId ?? null, log: job.log, command: job.command.slice(0, 120) });
 					continue;
 				}
@@ -260,7 +253,7 @@ export function createBgUnit(
 
 	/** `off`：立即撤轮询句柄（不等下一个 5s 窗口）；进程、索引、out.log/rc 一概不动。 */
 	const dropWaiting = (): { stopped: boolean; jobs: number } => {
-		const jobs = readJobs().filter((job) => own(job) && !job.settledAt).length;
+		const jobs = readJobs().filter(active).length;
 		const stopped = poller !== undefined;
 		if (poller) {
 			clearInterval(poller);
@@ -271,16 +264,19 @@ export function createBgUnit(
 	};
 
 	const state = (job: StoredBgJob): string => {
-		try {
-			return `rc=${fs.readFileSync(job.rcFile, "utf8").trim()}`;
-		} catch {
-			// 超时线写进读数：agent 看到「还早」还是「快到了」可以直接决定等或放大 timeout。
-			const now = Date.now();
-			const deadline = bgDeadlineAt(job, bgTimeoutMs(process.env), now);
-			const left = deadline - now;
-			const when = new Date(deadline).toISOString().slice(11, 16);
-			return left > 0 ? `running（超时线 ${when}Z，剩 ${Math.round(left / 60_000)} 分钟）` : "running（已过超时线，下一轮轮询即结单）";
+		if (job.settledAt) {
+			if (job.outcome === "cancelled") return "已取消（已发 SIGTERM）";
+			if (job.outcome === "timeout") return "已超时";
+			return job.rc !== undefined ? `rc=${job.rc}` : "已结束（无 rc）";
 		}
+		const rc = readJobRc(job);
+		if (rc !== undefined) return `rc=${rc}`;
+		if (job.timeoutError) return `已超时（${job.timeoutError}，继续跟踪）`;
+		const now = Date.now();
+		const deadline = bgDeadlineAt(job, bgTimeoutMs(process.env), now);
+		const left = deadline - now;
+		const when = new Date(deadline).toISOString().slice(11, 16);
+		return left > 0 ? `running（超时线 ${when}Z，剩 ${Math.round(left / 60_000)} 分钟）` : "running（已过超时线）";
 	};
 
 	pi.registerTool({
@@ -288,8 +284,8 @@ export function createBgUnit(
 		label: "后台命令（完成即唤醒）",
 		description:
 			"跑一条长命令（跑批/编译/长测试），**命令真的结束**时叫醒本会话；进程与 pi 脱离，输出写 state/auto/bg/<id>/out.log。" +
-			"超时保底缺省 6h（timeout 或 PI_AUTO_BG_TIMEOUT_MS），到点 TERM/KILL 并按超时结单叫醒。" +
-			"action=run（需 command，可带 timeout）| list | tail（需 id）| cancel（id 或 all）。",
+			"超时保底缺省 6h（timeout 或 PI_AUTO_BG_TIMEOUT_MS），到点核验身份再 TERM/KILL，失败继续跟踪。" +
+			"action=run（需 command，可带 timeout）| list | tail（需 id，结单后可查 1 天，最多 4000 字符）| cancel（id 或 all）。",
 		parameters: {
 			type: "object",
 			properties: {
@@ -311,7 +307,7 @@ export function createBgUnit(
 
 			if (action === "list") {
 				// 只看本会话的（+ shared）：别人的命令是休眠现场，不该被当成「我的活」。
-				const jobs = readJobs().filter(own);
+				const jobs = readJobs().filter(active);
 				return {
 					content: [
 						{
@@ -331,35 +327,39 @@ export function createBgUnit(
 				const id = String(p.id ?? "").trim();
 				if (!id) return fail(`${action} 需要 id（用 action="list" 查）`);
 				const jobs = readJobs();
-				const hit = jobs.filter((j) => own(j) && (id === "all" ? true : j.id === id));
-				if (!hit.length) return fail(`没有这个后台命令：${id}`);
 				if (action === "tail") {
-					const job = hit[0];
-					let tail = "";
-					try {
-						tail = fs.readFileSync(job.log, "utf8").slice(-4000).trim();
-					} catch {
-						tail = "（日志还没生成）";
-					}
+					const entry = jobs.find(j => j.id === id);
+					if (entry && !own(entry)) return fail(`没有这个后台命令：${id}`);
+					const job = entry && !entry.settledAt ? entry : readReceipt(id, selfScope());
+					if (!job || !own(job) || !validJobPaths(job)) return fail(`没有这个后台命令：${id}`);
+					const tail = readLogTail(job);
 					return {
-						content: [{ type: "text" as const, text: `${job.id}  ${state(job)}  ${job.command}\n日志：${job.log}\n---\n${tail}` }],
+						content: [{ type: "text" as const, text: `${job.id}  ${state(job)}  ${shortCommand(job.command)}\n日志：${job.log}\n---\n${tail}` }],
 						details: { job },
 					};
 				}
-				for (const job of hit) {
-					// pid ≤ 1 的脏条目不发信号：-pid 为 1 = 杀 init，为 0 = 杀自己的进程组。
-					if (!(job.pid > 1)) continue;
-					try {
-						process.kill(-job.pid, "SIGTERM");
-					} catch {
-						/* 已经死了 */
+				const hit = jobs.filter(j => active(j) && (id === "all" || j.id === id));
+				if (!hit.length) return fail(`没有这个后台命令：${id}`);
+				const removed = new Set<BgJob>();
+				const results = hit.map(job => {
+					const result = readJobRc(job) !== undefined
+						? { sent: false as const, reason: "already-finished" }
+						: signalJobGroup(job, "SIGTERM");
+					if (result.sent) {
+						removed.add(job);
+						settle(job, "cancelled");
 					}
+					return { id: job.id, pid: job.pid, ...result };
+				});
+				if (removed.size) {
+					writeJobs(jobs.filter(j => !removed.has(j)));
+					refresh();
+					onChange();
 				}
-				writeJobs(jobs.filter((j) => !hit.includes(j)));
-				refresh();
-				onChange();
-				audit({ kind: "bg-cancel", id, removed: hit.length, cwd: ctx.cwd });
-				return { content: [{ type: "text" as const, text: `已取消 ${hit.length} 条后台命令（${id}）` }], details: { id } };
+				audit({ kind: "bg-cancel", id, removed: removed.size, results, cwd: ctx.cwd });
+				const lines = results.map(r => `${r.id}：${r.sent ? "已发 SIGTERM" : "未取消（" + r.reason + "）"}`);
+				const text = [removed.size ? `已取消 ${removed.size} 条后台命令（按 SIGTERM 发出计）` : "取消失败", ...lines].join("\n");
+				return { content: [{ type: "text" as const, text }], details: { id, results }, isError: removed.size !== hit.length };
 			}
 
 			if (action !== "run") return fail(`未知 action：${action}（run | list | tail | cancel）`);
@@ -384,10 +384,11 @@ export function createBgUnit(
 			const dir = path.join(bgRoot(), id);
 			let job: BgJob;
 			try {
-				fs.mkdirSync(dir, { recursive: true });
+				fs.mkdirSync(bgRoot(), { recursive: true });
+				fs.mkdirSync(dir, { mode: 0o700 });
 				const log = path.join(dir, "out.log");
 				const rcFile = path.join(dir, "rc");
-				const fd = fs.openSync(log, "a");
+				const fd = fs.openSync(log, "ax", 0o600);
 				// 用子 shell 包住：命令自己 `exit N`/`set -e` 只退子 shell，不会跳过写 rc
 				const child = spawn("/bin/bash", ["-c", `( ${command}\n) ; printf '%s' "$?" > ${shellQuote(rcFile)}`], {
 					cwd: ctx.cwd,
@@ -427,7 +428,7 @@ export function createBgUnit(
 						text:
 							`后台命令已起：${id}（pid=${job.pid}，cwd=${job.cwd}）\n` +
 							`  日志：${job.log}\n` +
-							`  超时保底：${new Date(Date.parse(job.startedAt) + timeoutMs).toISOString().slice(11, 16)}Z（${Math.round(timeoutMs / 60_000)} 分钟；到点仍在跑会杀进程组并叫醒）\n` +
+							`  超时保底：${new Date(Date.parse(job.startedAt) + timeoutMs).toISOString().slice(11, 16)}Z（${Math.round(timeoutMs / 60_000)} 分钟；到点核验进程组并叫醒）\n` +
 							"  结束时会叫醒本会话（rc + 日志路径指针，用 auto_bg tail 看尾部）；现在可以结束这一轮。",
 					},
 				],
@@ -438,10 +439,10 @@ export function createBgUnit(
 
 	return {
 		statusSegments() {
-			const jobs = readJobs().filter(own);
+			const jobs = readJobs().filter(active);
 			return jobs.length ? [`bg${jobs.length}`] : [];
 		},
-		count: () => readJobs().filter(own).length,
+		count: () => readJobs().filter(active).length,
 		adoptWaiting,
 		refresh,
 		dropWaiting,
