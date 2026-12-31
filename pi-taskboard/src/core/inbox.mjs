@@ -30,7 +30,7 @@ function taskRows(db, { cwd, sessions }) {
 	const rows = [];
 	const events = db.prepare(`SELECT id,event,attempt,detail FROM events WHERE task_id = ? AND event IN
 		('create','dispatch.reserved','dispatch.spawned','claim','blocked','lease.reaped.blocked','lease.review_required','lease.reviewed','done','failed','cancelled',
-		 'notify.sent','notify.deferred','notify.failed','notify.skipped','retry','unblock','release') ORDER BY id`);
+		 'notify.sent','notify.deferred','notify.failed','notify.skipped','notify.unbound','retry','unblock','release') ORDER BY id`);
 	// Legacy rows are recovered only by exact session identity or exact task cwd. A board name,
 	// path prefix, neighbouring project or a matching task title is not a workspace relationship.
 	for (const task of db.prepare(`SELECT t.id,t.title,t.cwd,t.state,t.created_by,t.updated_at,t.attempt,t.archived_at,
@@ -41,6 +41,8 @@ function taskRows(db, { cwd, sessions }) {
 		let outcome = null;
 		let delivery = null;
 		let deliverySession = null;
+		let notifyDelivery = null;
+		let notifyUnboundReason = null;
 		const frozen = task.state === "review-required";
 		let transport = null;
 		for (const e of events.all(task.id)) {
@@ -48,6 +50,10 @@ function taskRows(db, { cwd, sessions }) {
 			if (e.event === "create") {
 				tracked = Boolean(detail.originCwd);
 				related ||= tracked ? detail.originCwd === cwd : task.cwd === cwd || sessions.has(task.created_by);
+				if (detail.notify?.delivery === "delivery-unbound") {
+					notifyDelivery = "delivery-unbound";
+					notifyUnboundReason = detail.notify.reason ?? "no-session";
+				}
 			} else if (e.event === "dispatch.reserved" || e.event === "dispatch.spawned") {
 				if (e.event === "dispatch.reserved") {
 					tracked ||= Boolean(detail.originCwd);
@@ -59,9 +65,13 @@ function taskRows(db, { cwd, sessions }) {
 			} else if (e.event === "retry" || e.event === "unblock" || e.event === "release") {
 				outcome = delivery = deliverySession = transport = null;
 			} else if (e.event.startsWith("notify.")) {
+				if (e.event === "notify.unbound") {
+					notifyDelivery = "delivery-unbound";
+					notifyUnboundReason = detail.cause ?? detail.reason ?? notifyUnboundReason ?? "no-session";
+				}
 				// A slow send can finish after review + retry reuses an attempt.
 				if (outcome && e.attempt === task.attempt && detail.event === task.state &&
-					(!frozen || detail.reviewEventId === outcome)) {
+					(!frozen || detail.reviewEventId === outcome) && e.event !== "notify.unbound") {
 					delivery = e.event === "notify.deferred" ? "queued" : e.event.slice(7);
 					deliverySession = typeof detail.target === "string" && detail.target.startsWith("session:") ? detail.target.slice(8) : null;
 				}
@@ -84,6 +94,7 @@ function taskRows(db, { cwd, sessions }) {
 			attempt: task.attempt, progress: task.progress, summary: compact(summary), updatedAt: task.updated_at,
 			transport, session: report?.session ?? null, dispatchState: task.dispatch_state, delivery,
 			archived: Boolean(task.archived_at), history,
+			...(notifyDelivery ? { notifyDelivery, ...(notifyUnboundReason ? { notifyUnboundReason } : {}) } : {}),
 			...(frozen ? { reviewEventId: outcome } : {}),
 			receipt: review && !history && outcome ? receipt("task", task.id, outcome) : null,
 		});
@@ -165,7 +176,7 @@ export function formatInbox(result) {
 	for (const r of result.items) {
 		const task = r.kind === "task";
 		const worker = task && r.session ? ` worker=${compact(r.session)}` : "";
-		const notify = r.delivery ? ` notify=${compact(r.delivery)}` : "";
+		const notify = r.delivery ? ` notify=${compact(r.delivery)}` : r.notifyDelivery ? ` notify=${compact(r.notifyDelivery)}` : "";
 		const status = r.history ? " [历史]" : r.acked ? " [已确认]" : r.receipt ? ` ack=${r.receipt}` : "";
 		const source = r.transport ? ` ${compact(r.transport, 24)}` : "";
 		lines.push(`${r.updatedAt} ${r.kind} ${compact(r.id)} ${compact(r.state)}${source}${task ? ` a${r.attempt} ${r.progress}%` : ""}${r.dispatchState === "unknown" ? " spawn-unknown" : ""}${notify}${status}`);

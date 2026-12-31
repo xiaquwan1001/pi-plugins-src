@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## Unreleased
+
+- 未显式传通知参数时，`create` 自动把当前可信交互会话（`PI_SESSION_ID` / 调用方 `sessionId`）绑定为默认完成通知目标；显式 session 优先于 label，headless worker 会话不会泄漏为父目标。
+- 无可信会话时不再静默：任务仍可创建与完成，创建事件与终态 `notify.unbound` 持久化 `delivery-unbound` 及原因，`show`/`show --json`/`inbox --json` 可查；不改任务终态、不伪造目标、无 schema 迁移。测试隔离掉当前 worker 环境标记。
+
 ## 0.14.1 — 2026-12-31
 
 - 新增原会话显式续接 `/board resume <id> --event <冻结事件号>`（CLI `resume` 仅由宿主身份调用）。仅允许本机 headless worker 在 `review-required` 且原因 `pid-gone`、原租约未到期时，由同一 Pi 会话（完整 session id、会话文件头、cwd 一致）原子换绑到新宿主进程：轮换 token 与 worker ref、同步资源锁 token、恢复 `doing`，保留 attempt、进度、检查点、锁与通知目标，记录 `dispatch.resumed`。旧 PID 仍存活、其他写者打开会话文件、事件不匹配、租约已过期或发生后续派发/交接/核销/重试均拒绝。

@@ -122,16 +122,21 @@ test("notify: unknown failure reason falls back to mailbox-failed", () => {
 	assert.equal(called, 0, "invalid event must not invoke CLI");
 });
 
-test("notify: no target means no mailbox-send call and no notify event", (t) => {
+test("notify: no target means no mailbox-send call; terminal records delivery-unbound degradation", (t) => {
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	const mb = writeFakeMailbox(g);
 	const a = cli(g.env, ["create", "quiet", "--cwd", g.cwd, "--json"]).json.task;
+	assert.equal(a.notify_session, null);
+	assert.equal(a.notify_delivery, "delivery-unbound");
 	const c = cli(g.env, ["claim", a.id, "--json"]).json;
 	const done = cli(g.env, ["done", a.id, "--token", c.token, "--summary", "ok", "--json"]);
 	assert.equal(done.code, 0);
 	assert.equal(mb.calls().length, 0, "no notify target ⇒ mailbox-send must not be invoked");
-	assert.equal(eventsOf(g.env, a.id).filter((e) => e.event.startsWith("notify.")).length, 0);
+	const notices = eventsOf(g.env, a.id).filter((e) => e.event.startsWith("notify."));
+	assert.deepEqual(notices.map((e) => e.event), ["notify.unbound"]);
+	assert.equal(notices[0].detail.reason, "delivery-unbound");
+	assert.equal(notices[0].detail.cause, "no-session");
 });
 
 test("notify: 20-character goal instead of result summary; no session falls back to task id", (t) => {

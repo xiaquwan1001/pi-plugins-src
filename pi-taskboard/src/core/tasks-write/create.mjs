@@ -5,7 +5,7 @@ import { parseKickoffModel } from "pi-plugin-kit";
 
 import { openDb } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
-import { parseNotifyInput } from "../../mailbox.mjs";
+import { normalizeNotifySession, parseNotifyInput } from "../../mailbox.mjs";
 import { realCwd } from "../../paths.mjs";
 import {
 	ROLES,
@@ -94,8 +94,27 @@ function createTaskInner(db, input, ctx) {
 	const constraintsParsed = parseConstraintSpecs(input.constraints ?? input.requires);
 	if (constraintsParsed.error) return inputError("invalid-constraint", constraintsParsed.error);
 	const finalConstraints = constraintsParsed.constraints;
-	const notify = parseNotifyInput(input);
-	if (notify.error) return inputError("invalid-notify", notify.error);
+	const explicitNotify = parseNotifyInput(input);
+	if (explicitNotify.error) return inputError("invalid-notify", explicitNotify.error);
+	// Default completion target is the trusted interactive caller session. A
+	// headless worker's own PI_SESSION_ID is not its dispatcher/parent target.
+	let notify = explicitNotify;
+	let unbound = null;
+	if (!notify.session && !notify.label) {
+		if (env?.PI_TASKBOARD_WORKER === "1") {
+			unbound = { delivery: "delivery-unbound", reason: "worker-context" };
+		} else {
+			const callerSession = input.sessionId ?? input.session_id ?? env?.PI_SESSION_ID ?? null;
+			const parsedSession = normalizeNotifySession(callerSession);
+			if (parsedSession.error) {
+				unbound = { delivery: "delivery-unbound", reason: "invalid-session" };
+			} else if (parsedSession.session) {
+				notify = { session: parsedSession.session, label: null };
+			} else {
+				unbound = { delivery: "delivery-unbound", reason: "no-session" };
+			}
+		}
+	}
 	const deps = Array.isArray(input.deps)
 		? [...new Set(input.deps.map((d) => String(d)).filter(Boolean))]
 		: input.deps
@@ -167,6 +186,7 @@ function createTaskInner(db, input, ctx) {
 	let id = input.id ? String(input.id) : newTaskId(now);
 	while (db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(id)) id = newTaskId(now);
 	const createdBy = input.createdBy ?? input.owner ?? input.sessionId ?? null;
+	const callerSessionId = input.sessionId ?? input.session_id ?? env?.PI_SESSION_ID ?? null;
 	db.prepare(
 		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, model, acceptance, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json, constraints_json)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -214,7 +234,7 @@ function createTaskInner(db, input, ctx) {
 			originCwd: input.originCwd ?? cwd,
 			...(model ? { model } : {}),
 			// --owner can be a display name, not the caller's session ID.
-			...(notify.session && input.sessionId ? { originSessionId: input.sessionId } : {}),
+			...(notify.session && callerSessionId ? { originSessionId: callerSessionId } : {}),
 			state,
 			deps,
 			locks: finalLocks,
@@ -224,7 +244,9 @@ function createTaskInner(db, input, ctx) {
 			...(acceptance ? { hasAcceptance: true } : {}),
 			...(dueAt ? { dueAt } : {}),
 			...(expiresAt ? { expiresAt } : {}),
-			...(notify.session || notify.label ? { notify: { session: notify.session, label: notify.label } } : {}),
+			...(notify.session || notify.label
+				? { notify: { session: notify.session, label: notify.label } }
+				: unbound ? { notify: unbound } : {}),
 		},
 	});
 	const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);

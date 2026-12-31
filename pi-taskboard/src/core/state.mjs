@@ -384,6 +384,18 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 		const notify = notifyOfTask(db, row.id);
 		t.notify_session = notify.session;
 		t.notify_label = notify.label;
+		if (!notify.session && !notify.label) {
+			try {
+				const creation = db.prepare("SELECT detail FROM events WHERE task_id=? AND event='create' ORDER BY id LIMIT 1").get(row.id);
+				const detail = safeJson(creation?.detail);
+				if (detail?.notify?.delivery === "delivery-unbound") {
+					t.notify_delivery = "delivery-unbound";
+					t.notify_unbound_reason = detail.notify.reason ?? "no-session";
+				}
+			} catch {
+				/* read model tolerates legacy/missing event tables */
+			}
+		}
 	}
 	t.deps = depsOf(db, t.id);
 	const waiting = waitingOn(db, t.id);

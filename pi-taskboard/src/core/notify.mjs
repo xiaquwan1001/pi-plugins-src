@@ -63,6 +63,17 @@ function outboxDeadlineIso(db, env, now, taskId) {
 	return leaseDeadlineOf(db, taskId, now) ?? iso(now + outboxDeadlineMs(env));
 }
 
+function unboundCauseOf(db, taskId) {
+	try {
+		const row = db.prepare("SELECT detail FROM events WHERE task_id=? AND event='create' ORDER BY id LIMIT 1").get(taskId);
+		const creation = safeJson(row?.detail);
+		if (creation?.notify?.delivery === "delivery-unbound") return creation.notify.reason ?? "no-session";
+	} catch {
+		/* fall through */
+	}
+	return "no-notify-target";
+}
+
 /**
  * 可丢旁路：终态/blocked/review-required 后按任务目标（或本次覆盖）调 mailbox-send。
  * - 创建者自订阅已交出：只发给接手者；成环时记 `notify.skipped`，不发、不排队；
@@ -75,8 +86,34 @@ export function flushNotifications(db, { env = process.env, now }, notifications
 	const outcomes = [];
 	for (const item of notifications) {
 		const target = notifyTargetFor(db, item.task, item.input);
-		if (!target) continue;
 		const attempt = item.attempt ?? item.task.attempt;
+		if (!target) {
+			// Delivery-unbound is a durable, observable degradation: no target is
+			// invented, no mailbox-send runs, and the task result is unchanged.
+			const cause = unboundCauseOf(db, item.task.id);
+			try {
+				withTx(db, () => {
+					appendEvent(db, {
+						now,
+						board: item.task.board ?? null,
+						taskId: item.task.id,
+						attempt,
+						event: "notify.unbound",
+						actor: "taskboard",
+						detail: {
+							event: item.event,
+							reason: "delivery-unbound",
+							cause,
+							...(item.reviewEventId ? { reviewEventId: item.reviewEventId } : {}),
+						},
+					});
+					return { ok: true };
+				});
+			} catch {
+				/* 记 event 失败也不能反过来影响板结果 */
+			}
+			continue;
+		}
 		const subscription = target.stored ? creatorSubscription(db, item.task, target.session, env, now) : null;
 		const route = subscription?.route;
 		const report = currentReportRef(db, item.task.id);

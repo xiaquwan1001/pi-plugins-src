@@ -13,7 +13,17 @@ export function tempBoard(prefix = "tb-") {
 	fs.mkdirSync(cwd, { recursive: true });
 	const env = { ...process.env };
 	delete env.PI_SESSION_ID;
+	delete env.PI_SESSION_FILE;
 	delete env.PI_TASKBOARD_RESERVATION;
+	for (const key of [
+		"PI_TASKBOARD_WORKER",
+		"PI_TASKBOARD_TASK_ID",
+		"PI_TASKBOARD_RUN_ID",
+		"PI_TASKBOARD_BOARD",
+		"PI_TASKBOARD_WORKER_REF",
+		"PI_TASKBOARD_ATTEMPT",
+		"PI_TASKBOARD_TOKEN",
+	]) delete env[key];
 	env.PI_TASKBOARD_STATE = path.join(dir, "state");
 	env.PI_CODING_AGENT_DIR = path.join(dir, "agent");
 	env.PI_TASKBOARD_ALLOW_FILE = path.join(dir, "allow.json");

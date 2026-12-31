@@ -86,6 +86,7 @@ export function formatShowText(result) {
 		if (t.dispatch.spawn_error) lines.push(`spawn_error: ${t.dispatch.spawn_error}`);
 	}
 	if (t.notify_session || t.notify_label) lines.push(`notify: session=${t.notify_session ?? "-"} label=${t.notify_label ?? "-"}`);
+	else if (t.notify_delivery === "delivery-unbound") lines.push(`notify: delivery-unbound (${t.notify_unbound_reason ?? "no-session"})`);
 	if (t.report) lines.push(`report: session=${t.report.session} transport=${t.report.transport} attempt=${t.report.attempt ?? "-"} ${t.report.pointer}`);
 	if (t.queue_reason) lines.push(`queue_reason: ${t.queue_reason}`);
 	if (t.needs) lines.push(`needs: ${t.needs}`);
