@@ -259,7 +259,8 @@ export async function spawn(input, deps = {}) {
 				cwd: facts.cwdReal,
 				goal: facts.goal ?? null,
 				targetSession: notifyInput.targetSession,
-				parentSession: facts.parentSession || null,
+				parentSession: facts.parentSession || input.callerSessionId || null,
+				parentCwd: facts.parentCwd,
 				spawnedAt: resolved.now,
 				env: resolved.env,
 			})

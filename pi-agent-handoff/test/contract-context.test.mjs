@@ -17,6 +17,7 @@ import {
 	isActiveHandoffClaim,
 	readHandoffClaim,
 	readHandoffDeparture,
+	readHandoffRoute,
 	readHandoffContext,
 	readHandoffContexts,
 } from "../src/contract.mjs";
@@ -55,11 +56,37 @@ test("departure requires successful outgoing delivery, exact workspace, source a
 	]) append({ ...hub, ...patch });
 	append({ event: "swapped", via: "auto", ts, cwd: root, sessionId: "new", fromSessionId: "old" });
 	assert.equal(read(), null);
+	assert.equal(readHandoffRoute(query, { env, now }), null);
 	append({ ...hub, oldStop: "local-abort-requested" }, audit + ".123");
 	assert.deepEqual(read(), { fromSessionId: "old", toSessionId: "new", event: "dispatch", at: ts });
 	assert.equal(isActiveHandoffClaim(read()), false);
 	assert.equal(readHandoffDeparture({ ...query, since: "invalid" }, { env, now }), null);
 	assert.equal(readHandoffDeparture({ ...query, cwd: outside, since: ts }, { env, now })?.toSessionId, "new");
+});
+
+test("callback route follows the first confirmed departure per hop in time order across rotations", t => {
+	const { root, env, audit, append, outside } = fixture(t);
+	const ts = ms => new Date(ms).toISOString();
+	const route = (since = 100, now = 500) => readHandoffRoute({ sessionId: "old", cwd: root, since: ts(since) }, { env, now });
+	const hub = { event: "dispatch", provider: "hub", cwd: root, sessionId: "old", toSessionId: "next" };
+	append({ ...hub, ts: ts(99), toSessionId: "prior" });
+	append({ ...hub, ts: ts(110), toSessionId: "../bad" });
+	append({ ...hub, ts: ts(150), sessionId: "next", toSessionId: "premature" });
+	append({ ...hub, ts: ts(200) }, audit + ".1");
+	append({ ...hub, ts: ts(210), sessionId: "next", cwd: outside, toSessionId: "other" });
+	append({ ...hub, ts: ts(220), sessionId: "next", relation: "fork", toSessionId: "forked" });
+	append({ ...hub, ts: ts(230), sessionId: "next", promptFailed: true, toSessionId: "failed" });
+	append({ event: "swapped", cwd: root, ts: ts(300), sessionId: "next", replacementSessionId: "last" });
+	append({ ...hub, ts: ts(350), toSessionId: "resumed" });
+	append({ ...hub, ts: ts(600), sessionId: "last", toSessionId: "old" });
+	assert.equal(route(100, 199), null);
+	assert.equal(route(100, 250).sessionId, "next");
+	assert.equal(route().sessionId, "last");
+	assert.deepEqual(route().departures.map(d => d.event), ["dispatch", "swapped"]);
+	assert.equal(route(301).sessionId, "resumed");
+	assert.equal(route(351), null);
+	assert.equal(route(100, 600).sessionId, null);
+	assert.equal(route(100, 600).reason, "handoff-cycle");
 });
 
 function assertHistoricalContext(ctx, sessionId) {

@@ -7,7 +7,7 @@
  *   - 历史上下文始终带 `historical:true` / `active:false` / `activeClaim:false` / `claimStatus:"historical"`，
  *     `isActiveHandoffClaim` / `filterActiveHandoffClaims` 永远不会把历史记录输出为活跃认领；
  *   - 当前有效认领只来自 `pi-taskboard/contract`，不要用历史上下文做硬性路由排除。
- *   - readHandoffDeparture 只证明已发生的交出动作，可结束此前的自订阅，不授予新会话调度权。
+ *   - readHandoffRoute 只追溯已确认交出的回调地址，不授予新会话调度权。
  *
  * 真源是只读审计 `<agentDir>/state/agent-handoff/audit.log`（含 `audit.log.<数字>` 轮转）：
  *   - hub 路径成功投递写 `event:"dispatch"` + `toSessionId` + `goal`/`briefFile`；
@@ -222,30 +222,54 @@ function* auditRecords(stateDir, needle) {
 	}
 }
 
-/**
- * A positive, time-scoped departure receipt, not a claim by the replacement.
- * Never follow the chain or infer a target from a PID, cwd, brief or last-handoff.json.
- * TUI session_start can precede model refusal; require the command's actual swap.
- */
-export function readHandoffDeparture({ sessionId, cwd, since } = {}, opts = {}) {
+// TUI session_start can precede model refusal; require the command's actual swap.
+// Never infer a target from a PID, workspace recency, a brief or last-handoff.json.
+function* confirmedDepartures({ sessionId, cwd, since } = {}, opts, chain = false) {
 	const from = textOrNull(sessionId);
 	const start = typeof since === "string" ? Date.parse(since) : NaN;
 	const end = normalizeNow(opts.now);
-	if (!from || from === "unknown" || !Number.isFinite(start) || !textOrNull(cwd) || !path.isAbsolute(cwd)) return null;
+	if (!from || from === "unknown" || !Number.isFinite(start) || !textOrNull(cwd) || !path.isAbsolute(cwd)) return;
 	const env = opts.env ?? process.env;
 	const workspace = canonPath(cwd, env);
-	for (const record of auditRecords(auditRoot(opts), JSON.stringify(from))) {
-		if (record?.sessionId !== from || record.reason || record.promptFailed || record.ok === false) continue;
+	for (const record of auditRecords(auditRoot(opts), chain ? undefined : JSON.stringify(from))) {
+		const source = record?.sessionId;
+		if (!textOrNull(source) || source === "unknown" || (!chain && source !== from)) continue;
+		if (record.reason || record.promptFailed || record.ok === false) continue;
 		if (record.relation !== undefined && record.relation !== "handoff") continue;
-		const to = record.event === "dispatch" && record.provider === "hub" ? textOrNull(record.toSessionId)
-			: record.event === "swapped" ? textOrNull(record.replacementSessionId) : null;
-		if (!to || to === from || to === "unknown") continue;
+		const to = record.event === "dispatch" && record.provider === "hub" ? record.toSessionId
+			: record.event === "swapped" ? record.replacementSessionId : null;
+		if (typeof to !== "string" || !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(to) || to === source || to === "unknown") continue;
 		const at = typeof record.ts === "string" ? Date.parse(record.ts) : NaN;
 		if (!(at >= start && at <= end)) continue;
 		if (!textOrNull(record.cwd) || !path.isAbsolute(record.cwd) || canonPath(record.cwd, env) !== workspace) continue;
-		return { fromSessionId: from, toSessionId: to, event: record.event, at: record.ts };
+		yield { fromSessionId: source, toSessionId: to, event: record.event, at: record.ts };
 	}
-	return null;
+}
+
+/** A positive, time-scoped departure receipt, not a claim by the replacement. */
+export function readHandoffDeparture(target, opts = {}) {
+	return confirmedDepartures(target, opts).next().value ?? null;
+}
+
+/** Resolve an existing self-subscription at send time. Read each audit file once.
+ * The first transfer after subscribing wins; resuming an old session and handing
+ * it off again must not divert earlier subscriptions from their new owner. */
+export function readHandoffRoute(target, opts = {}) {
+	const edges = [...confirmedDepartures(target, opts, true)];
+	if (!edges.length) return null;
+	// Audit files are scanned newest first. Preserve append order for equal timestamps.
+	edges.reverse().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+	let sessionId = target.sessionId.trim();
+	const seen = new Set([sessionId]);
+	const departures = [];
+	for (const edge of edges) {
+		if (edge.fromSessionId !== sessionId) continue;
+		departures.push(edge);
+		sessionId = edge.toSessionId;
+		if (seen.has(sessionId)) return { sessionId: null, departures, reason: "handoff-cycle" };
+		seen.add(sessionId);
+	}
+	return departures.length ? { sessionId, departures } : null;
 }
 
 /** One pass per audit file; newest usable context for each requested session. */

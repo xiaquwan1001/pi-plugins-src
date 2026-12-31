@@ -2,7 +2,7 @@
 
 ## 未发布 — 交接后的回调归属
 
-- 创建者自订阅在确认交接后记 `notify.skipped`，回执留在原工作区的 `inbox`，不再唤醒旧会话或续其等待标记。需可选的 `pi-agent-handoff/contract` 提供 `readHandoffDeparture`；仅离线默认排队不自动恢复。显式覆盖、第三方、标签和 webhook 不变。
+- 创建者自订阅的回调与等待标记跟随确认的交接链，回执仍留在原工作区的 `inbox`。需可选的 `pi-agent-handoff/contract` 提供 `readHandoffRoute`；仅离线默认排队不自动恢复。显式覆盖、第三方、标签和 webhook 不变。
 
 ## 未发布 — 精简派发
 

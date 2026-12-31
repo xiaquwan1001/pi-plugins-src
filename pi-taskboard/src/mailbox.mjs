@@ -59,10 +59,10 @@ function mapNotifyFailureReason(reason) {
 }
 
 /** 单次 best-effort，稳定 id 由任务版次决定。 */
-export function sendTaskNotification({ env, taskId, attempt, event, version, title, workerSession, session, label, departure, runFn, timeoutMs }) {
+export function sendTaskNotification({ env, taskId, attempt, event, version, title, workerSession, session, label, skipReason, runFn, timeoutMs }) {
 	const id = `taskboard:${taskId}:${attempt}:${event}:v${version}`;
 	const target = session ? { kind: "session", value: session } : { kind: "label", value: label };
-	if (departure) return { ok: false, skipped: true, reason: "creator-handed-off", id, target };
+	if (skipReason) return { ok: false, skipped: true, reason: skipReason, id, target };
 	// Only the detached headless worker can inherit its dispatcher's expired Hub
 	// identity. Scope the standalone environment to this callback, not the worker.
 	if (session && env?.PI_HUB === "1" && env.PI_HUB_URL && env.PI_TASKBOARD_WORKER === "1" &&

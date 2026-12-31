@@ -36,7 +36,8 @@ Hub-managed RPC sessions require **pi-hub 0.87.0 or newer**. Local TUI handoffs 
 纯 Node（零宿主 import）：交接审计（`<agentDir>/state/agent-handoff/audit.log` 及 `audit.log.<数字>` 轮转）只作为**历史轨迹**读取，
 不是当前认领，也不是任务状态机：成功的 `dispatch`/`swapped` 只说明当时从哪份 brief / goal 接手，不推断完成、失效或承接会话仍持有工作。
 
-- `readHandoffDeparture({ sessionId, cwd, since }, { env, now })`：查原工作区从 `since`（ISO 时间）至观察时刻的交出记录，返回 `{ fromSessionId, toSessionId, event, at }` 或 `null`。只认 Hub 成功投递的交接（旧日志未标关系时按原交接语义）或 TUI 命令确认的换手，不认建会话、拒收、仅结束旧轮、显式 fork/spawn/relay。供任务板结束此前的创建者自订阅；不证明新会话仍在工作，不授予任何任务租约。
+- `readHandoffDeparture({ sessionId, cwd, since }, { env, now })`：查原工作区从 `since`（ISO 时间）至观察时刻的交出记录，返回 `{ fromSessionId, toSessionId, event, at }` 或 `null`。只认 Hub 成功投递的交接（旧日志未标关系时按原交接语义）或 TUI 命令确认的换手，不认建会话、拒收、仅结束旧轮、显式 fork/spawn/relay。不证明新会话仍在工作，不授予任何任务租约。
+- `readHandoffRoute({ sessionId, cwd, since }, { env, now })`：给 [Peer 完成通知](../pi-peer-agent/README.md) 和 [任务板](../pi-taskboard/README.md#核心语义) 查询自订阅的接收者。按时间顺序，从订阅后首次确认的换手开始，逐次核对当前会话和原工作区；旧会话后来另开一条交接线不分走此前的通知。返回 `{ sessionId, departures }`，无交接返回 `null`，成环时 `sessionId: null, reason: "handoff-cycle"`，不回投。只读发送前已有的审计，不重定向已排队的邮件。
 - `readHandoffContext({ sessionId }, { env })`：返回带 `at`、事件类型（`event`）、来源标识（`source:"handoff"`、`fromSessionId`、`via`）的历史上下文，
   结构上固定 `kind:"handoff-history"`、`historical:true`、`active:false`、`activeClaim:false`、`claimStatus:"historical"`；
   只读 `state/briefs/` 子树内 brief，越界/拒收/坏数据/缺文件/无 sessionId 返回 `null`（fail-open）。

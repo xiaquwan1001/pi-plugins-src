@@ -8,9 +8,9 @@ import { DEFAULT_TTL_SEC, appendEvent, iso, notifyOfTask, safeJson } from "./sta
 
 // Optional peer. Never read another plugin's private files or import its extension.
 const require = createRequire(import.meta.url);
-let readDeparture;
+let readHandoffRoute;
 try {
-	readDeparture = require("pi-agent-handoff/contract").readHandoffDeparture;
+	readHandoffRoute = require("pi-agent-handoff/contract").readHandoffRoute;
 } catch { /* absent/older peer: no positive handoff evidence */ }
 
 /** Only a creator's own subscription follows its scheduling lifecycle. A claim is worker identity. */
@@ -21,10 +21,10 @@ export function creatorSubscription(db, task, session, env, now) {
 		const creation = safeJson(row?.detail);
 		if ((creation?.originSessionId ?? task.created_by) !== session) return null;
 		const cwd = creation?.originCwd ?? task.cwd;
-		const departure = readDeparture?.({ sessionId: session, since: task.created_at, cwd }, { env, now });
-		return { departure: departure ?? null };
+		const route = readHandoffRoute?.({ sessionId: session, since: task.created_at, cwd }, { env, now });
+		return { route: route ?? null };
 	} catch {
-		return { departure: null };
+		return { route: null };
 	}
 }
 
@@ -65,7 +65,7 @@ function outboxDeadlineIso(db, env, now, taskId) {
 
 /**
  * 可丢旁路：终态/blocked 后按任务目标（或本次覆盖）调 mailbox-send。
- * - 创建者自订阅已交出：记 `notify.skipped`，不发、不排队；
+ * - 创建者自订阅已交出：只发给接手者；成环时记 `notify.skipped`，不发、不排队；
  * - 排队成功（session 目标 `--queue-if-offline` + stdout `queued ...`）：记 `notify.deferred`；
  * - 在线投递成功：记 `notify.sent`；
  * - 失败：只记 `notify.failed`（无 outbox/无重试；离线 session 由 mailbox pending 兜底）。
@@ -78,31 +78,34 @@ export function flushNotifications(db, { env = process.env, now }, notifications
 		if (!target) continue;
 		const attempt = item.attempt ?? item.task.attempt;
 		const subscription = target.stored ? creatorSubscription(db, item.task, target.session, env, now) : null;
-		const departure = subscription?.departure;
+		const route = subscription?.route;
 		const report = currentReportRef(db, item.task.id);
 		// Offline alone doesn't revoke a subscription. Queue without reviving an
 		// absent scheduler unless the operator has explicitly enabled resume.
 		const outcome = sendTaskNotification({
 			env: subscription && env.PI_MAILBOX_RESUME_IF_OFFLINE == null
 				? { ...env, PI_MAILBOX_RESUME_IF_OFFLINE: "0" } : env,
-			departure,
+			skipReason: route?.reason,
 			taskId: item.task.id,
 			attempt,
 			event: item.event,
 			version: item.task.version,
 			title: item.task.title,
 			workerSession: report?.attempt === attempt ? report.session : null,
-			session: target.session,
+			session: route?.sessionId ?? target.session,
 			label: target.label,
 		});
-		const baseDetail = { id: outcome.id, event: item.event, target: `${outcome.target.kind}:${outcome.target.value}` };
+		const baseDetail = {
+			id: outcome.id, event: item.event, target: `${outcome.target.kind}:${outcome.target.value}`,
+			...(route ? { handoff: route.departures } : {}),
+		};
 		try {
 			withTx(db, () => {
 				if (outcome.skipped) {
 					appendEvent(db, {
 						now, board: item.task.board ?? null, taskId: item.task.id, attempt,
 						event: "notify.skipped", actor: "taskboard",
-						detail: { ...baseDetail, reason: outcome.reason, departure },
+						detail: { ...baseDetail, reason: outcome.reason },
 					});
 				} else if (outcome.ok && outcome.queued) {
 					const deadline = outboxDeadlineIso(db, env, now, item.task.id);

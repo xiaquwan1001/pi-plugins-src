@@ -12,7 +12,8 @@ function delivery(record, env) {
 	const notification = state?.sessionId === record.sessionId ? state : null;
 	const unscheduled = ["watcher_spawn_failed", "state_write_failed"].includes(record.notify.reason);
 	return {
-		targetSession: notification?.targetSession ?? record.notify.targetSession ?? null,
+		targetSession: notification ? notification.targetSession : record.notify.targetSession ?? null,
+		...(notification?.originalTargetSession ? { originalTargetSession: notification.originalTargetSession } : {}),
 		status: notification?.delivery?.queued ? "queued"
 			: unscheduled && (!notification || notification.status === "pending") ? "failed"
 			: notification?.status ?? "unknown",

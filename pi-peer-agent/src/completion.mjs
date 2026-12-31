@@ -18,13 +18,42 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { dispatchCompletionNotification } from "pi-notify-core";
 import { readJson, writeJsonAtomic } from "pi-plugin-kit";
 import { pidAlive, readProcStart } from "pi-presence-contract";
+import { discoverHeader } from "pi-session-jsonl";
 
 import { appendAudit, mailboxRoot, stateRoot } from "./state.mjs";
+
+// Keep handoff optional. Only the public contract validates outgoing receipts.
+let readHandoffRoute;
+try {
+	readHandoffRoute = createRequire(import.meta.url)("pi-agent-handoff/contract").readHandoffRoute;
+} catch { /* no handoff provider */ }
+
+// A Pi bash caller may have changed directory before invoking the CLI.
+function callerCwd(env, sessionId) {
+	try {
+		const file = env.PI_SESSION_FILE;
+		if (!sessionId || sessionId !== env.PI_SESSION_ID || !file || !path.isAbsolute(file) || !fs.lstatSync(file).isFile()) return null;
+		const { header } = discoverHeader(file);
+		return header?.id === sessionId && typeof header.cwd === "string" && path.isAbsolute(header.cwd) ? header.cwd : null;
+	} catch { return null; }
+}
+
+function completionRoute(record, env, now) {
+	if (!record.parentSession || record.parentSession !== record.targetSession) return null;
+	try {
+		return readHandoffRoute?.({
+			sessionId: record.parentSession,
+			cwd: record.parentCwd || record.cwd, // legacy watches only have the peer's workspace
+			since: new Date(record.spawnedAt ?? record.createdAt).toISOString(),
+		}, { env, now }) ?? null;
+	} catch { return null; }
+}
 
 /** 通知状态目录：`<stateRoot>/notify`。 */
 export function notifyDir(env = process.env) {
@@ -295,7 +324,8 @@ export function sendCompletionNotification(record, completion, opts = {}) {
 	const bin = typeof opts.bin === "string" && opts.bin ? opts.bin : (env.PI_SESSION_SPAWN_MAILBOX_BIN ?? "").trim() || "mailbox-send";
 	const timeoutRaw = Number(opts.timeoutMs ?? env.PI_SESSION_SPAWN_MAILBOX_TIMEOUT_MS);
 	const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : 20_000;
-	const id = completionDeliveryId(record.sessionId, record.targetSession);
+	// The id belongs to the original subscription, not its current delivery address.
+	const id = completionDeliveryId(record.sessionId, record.originalTargetSession ?? record.targetSession);
 	const result = dispatchCompletionNotification({
 		id, source: "pi-peer-agent", target: { sessionId: record.targetSession },
 		goal: record.goal, sessionId: record.sessionId,
@@ -339,16 +369,23 @@ export function notifyOnceOnCompletion(input) {
 	if (!completion || typeof completion !== "object") return { sent: false, status: "no-completion", record };
 
 	// 认领：pending → sending（同步写；同一时刻只有一个 watcher 持锁，这里再守一次）。
-	const sending = { ...record, status: "sending", updatedAt: now };
+	const route = completionRoute(record, env, now);
+	const recipient = {
+		targetSession: route ? route.sessionId : record.targetSession,
+		...(route ? { originalTargetSession: record.targetSession, handoff: route.departures } : {}),
+	};
+	const sending = { ...record, ...recipient, status: "sending", updatedAt: now };
 	if (!writeNotifyRecord(sending, env)) {
 		appendAudit(
-			{ kind: "notify", sessionId: record.sessionId, targetSession: record.targetSession, event: "notify_failed", reason: "state_write_failed" },
+			{ kind: "notify", sessionId: record.sessionId, ...recipient, event: "notify_failed", reason: "state_write_failed" },
 			{ env, now },
 		);
 		return { sent: false, status: "state_write_failed", record };
 	}
 
-	const delivery = sendCompletionNotification(sending, completion, { env, runFn: input.runFn });
+	const delivery = route?.reason
+		? { ok: false, id: completionDeliveryId(record.sessionId, record.targetSession), reason: route.reason, message: "No unique handoff recipient" }
+		: sendCompletionNotification(sending, completion, { env, runFn: input.runFn });
 	const finalStatus = delivery.ok ? "sent" : "failed";
 	const next = {
 		...sending,
@@ -369,7 +406,7 @@ export function notifyOnceOnCompletion(input) {
 			kind: "notify",
 			event: delivery.ok ? (delivery.queued ? "notify_deferred" : "notify_sent") : "notify_failed",
 			sessionId: record.sessionId,
-			targetSession: record.targetSession,
+			...recipient,
 			goal: record.goal ?? null,
 			cwd: record.cwd ?? null,
 			endReason: completion.endReason ?? null,
@@ -479,7 +516,7 @@ export async function runNotifyWatcher(recordFile, deps = {}) {
  * （幂等/重放不重发）；复用路径显式返回 `reused` 不登记。
  *
  * @param {{sessionId:string, pid?:number, cwd:string, goal?:string|null, targetSession:string,
- *   parentSession?:string|null, spawnedAt:number, sessionFile?:string,
+ *   parentSession?:string|null, parentCwd?:string, spawnedAt:number, sessionFile?:string,
  *   env?:Record<string,string|undefined>, spawnWatcher?:Function, watchScript?:string}} input
  * @returns {{enabled:true, scheduled:boolean, targetSession:string, recordFile?:string, reason?:string}}
  */
@@ -494,6 +531,7 @@ export function scheduleCompletionWatch(input) {
 		return { enabled: true, scheduled: false, targetSession, reason: `already_${status}` };
 	}
 	const now = Number(input.spawnedAt) || Date.now();
+	const parentCwd = input.parentCwd || callerCwd(env, input.parentSession);
 	const record = {
 		v: 1,
 		sessionId,
@@ -502,6 +540,7 @@ export function scheduleCompletionWatch(input) {
 		goal: typeof input.goal === "string" ? input.goal : null,
 		targetSession,
 		...(input.parentSession ? { parentSession: String(input.parentSession) } : {}),
+		...(parentCwd ? { parentCwd } : {}),
 		spawnedAt: now,
 		createdAt: now,
 		updatedAt: now,

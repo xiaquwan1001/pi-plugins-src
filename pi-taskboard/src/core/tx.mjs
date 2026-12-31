@@ -5,26 +5,28 @@ import { withTx } from "../db.mjs";
 import { syncPointers } from "../pointer.mjs";
 import { enqueueCallbackEventsInTx, hasCallbacks, lastEventId, wakeCallbackWorker } from "./callback.mjs";
 import { creatorSubscription, flushNotifications } from "./notify.mjs";
-import { decorate, hostName, iso } from "./state.mjs";
+import { decorate, hostName, iso, notifyOfTask } from "./state.mjs";
 
-/** Do not renew an expectWake for a subscription that no longer receives callbacks. */
+/** Move only this task’s expectWake on the next write; never transfer a worker lease. */
 function syncTaskWaiting(env, now, task, db) {
 	if (!task || typeof task !== "object") return;
-	const sessionId = typeof task.notify_session === "string" ? task.notify_session.trim() : "";
-	if (sessionId) {
-		try {
-			if (task.state === "doing" && task.lease?.expires_at && !creatorSubscription(db, task, sessionId, env, now)?.departure) {
-				writeWaitingForSession(
-					sessionId,
-					{ source: "taskboard", since: iso(now), deadline: task.lease.expires_at, ref: task.id },
-					{ env },
-				);
-			} else {
-				removeWaitingForSession(sessionId, { source: "taskboard", ref: task.id }, { env });
-			}
-		} catch {
-			/* waiting 维护是旁路：失败不影响任务板 */
+	try {
+		const sessionId = "notify_session" in task ? task.notify_session : notifyOfTask(db, task.id).session;
+		if (!sessionId) return;
+		const route = creatorSubscription(db, task, sessionId, env, now)?.route;
+		const entry = { source: "taskboard", ref: task.id };
+		for (const { fromSessionId } of route?.departures ?? []) {
+			removeWaitingForSession(fromSessionId, entry, { env });
 		}
+		const recipient = route ? route.sessionId : sessionId;
+		if (!recipient) return;
+		if (task.state === "doing" && task.lease?.expires_at) {
+			writeWaitingForSession(recipient, { ...entry, since: iso(now), deadline: task.lease.expires_at }, { env });
+		} else {
+			removeWaitingForSession(recipient, entry, { env });
+		}
+	} catch {
+		/* waiting 维护是旁路：失败不影响任务板 */
 	}
 }
 
@@ -70,6 +72,10 @@ export function runWrite(db, env, now, fn) {
 	if (result && result.ok !== false) {
 		const task = freshTaskFor(db, result, now);
 		if (task) syncTaskWaiting(env, now, task, db);
+		// A reap can close several tasks without returning any one of them as result.task.
+		for (const item of pending) {
+			if (item.task.id !== task?.id) syncTaskWaiting(env, now, item.task, db);
+		}
 		const board = result?.board ?? result?.task?.board ?? null;
 		refreshPointers(db, env, now, board ? { board } : {});
 		if (trackingCallbacks) {

@@ -47,11 +47,18 @@ export type HandoffContractReadOpts = {
 
 export function handoffStateRoot(env?: Record<string, string | undefined>): string;
 export function handoffBriefsDir(env?: Record<string, string | undefined>): string;
+export type HandoffDeparture = { fromSessionId: string; toSessionId: string; event: HandoffEventType; at: string };
 /** Outgoing handoff evidence only. Does not assert current ownership or liveness. */
 export function readHandoffDeparture(
 	target: { sessionId: string; cwd: string; since: string },
 	opts?: HandoffContractReadOpts,
-): { fromSessionId: string; toSessionId: string; event: HandoffEventType; at: string } | null;
+): HandoffDeparture | null;
+/** Ordered delivery receipts for one self-subscription; null if no confirmed handoff. */
+export function readHandoffRoute(
+	target: { sessionId: string; cwd: string; since: string },
+	opts?: HandoffContractReadOpts,
+): { sessionId: string; departures: HandoffDeparture[] }
+	| { sessionId: null; departures: HandoffDeparture[]; reason: "handoff-cycle" } | null;
 export function readHandoffContext(
 	target: { sessionId?: string },
 	opts?: HandoffContractReadOpts,

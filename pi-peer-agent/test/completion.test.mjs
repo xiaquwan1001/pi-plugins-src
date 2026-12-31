@@ -16,7 +16,7 @@ import {
 	scheduleCompletionWatch,
 	sendCompletionNotification,
 } from "../src/completion.mjs";
-import { spawn } from "../src/spawn-api.mjs";
+import { listSpawned, spawn } from "../src/spawn-api.mjs";
 import { longBrief, makeIsolation, readAudit, startFakeHub } from "./helpers.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,6 +62,16 @@ process.exit(0);
 			}
 		},
 	};
+}
+
+function appendHandoff(env, cwd, fields = {}) {
+	const dir = path.join(env.PI_CODING_AGENT_DIR, "state", "agent-handoff");
+	fs.mkdirSync(dir, { recursive: true });
+	const event = {
+		ts: new Date().toISOString(), event: "dispatch", provider: "hub", oldStop: "local-abort-requested",
+		sessionId: "parent-1", toSessionId: "successor", cwd, ...fields,
+	};
+	fs.appendFileSync(path.join(dir, "audit.log"), JSON.stringify(event) + "\n");
 }
 
 function orphanLiveProc() {
@@ -173,7 +183,7 @@ test("detached watcher keeps the listener but not the dispatcher's Hub session i
 	assert.ok(env.PI_HUB && env.PI_HUB_TOKEN);
 });
 
-test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailbox-send，正文单行；重放不重发", async () => {
+test("notify e2e: handoff while peer busy routes once to successor in parent workspace; replay never resends", async () => {
 	const iso = makeIsolation();
 	const proc = orphanLiveProc();
 	let created = false;
@@ -206,6 +216,7 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 				notifyOnDone: true,
 				notifySession: "parent-1",
 				parentSessionId: "parent-1",
+				parentCwd: iso.root,
 			},
 			{ env },
 		);
@@ -218,6 +229,9 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 		const recordFile = notifyRecordFile("sess-done", env);
 		await waitFor(() => readNotifyRecord("sess-done", env)?.sawBusy === true, 5000, "watcher to observe busy:true");
 
+		// The detached watcher was launched before a cross-directory scheduler handoff.
+		appendHandoff(env, iso.root);
+		appendHandoff(env, cwd, { toSessionId: "wrong-project" });
 		// 子会话收尾：回到空闲。
 		writePresence(env, { ...presenceBase, busy: false });
 		const finalRecord = await waitFor(() => {
@@ -228,7 +242,12 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 		const calls = mb.read();
 		assert.equal(calls.length, 1, "一次 spawn 恰一次通知");
 		const args = calls[0];
-		assert.deepEqual(args.slice(0, 2), ["--session-id", "parent-1"]);
+		assert.deepEqual(args.slice(0, 2), ["--session-id", "successor"]);
+		assert.equal(finalRecord.originalTargetSession, "parent-1");
+		assert.equal(finalRecord.targetSession, "successor");
+		const [history] = await listSpawned({ env });
+		assert.equal(history.notify.targetSession, "successor");
+		assert.equal(history.notify.originalTargetSession, "parent-1");
 		assert.ok(args.includes("--queue-if-offline"), "session 目标必须带离线排队");
 		assert.ok(args.includes("--pin"));
 		assert.ok(!args.includes("--follow-up"));
@@ -241,7 +260,9 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 		assert.equal(finalRecord.delivery?.ok, true);
 
 		const audits = readAudit(env);
-		assert.ok(audits.some((line) => line.kind === "notify" && line.event === "notify_sent" && line.sessionId === "sess-done"));
+		const audit = audits.find(line => line.kind === "notify" && line.event === "notify_sent" && line.sessionId === "sess-done");
+		assert.equal(audit.targetSession, "successor");
+		assert.equal(audit.handoff[0].fromSessionId, "parent-1");
 
 		// 重放（hub dedupe 命中同一个 sessionId）：既有通知记录不覆盖、不重拉 watcher。
 		const replay = await spawn(
@@ -263,6 +284,47 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 		await hub.close();
 		iso.cleanup();
 	}
+});
+
+test("offline completion follows only a confirmed, post-spawn self-subscription; cycles and failures never retry", async t => {
+	const iso = makeIsolation();
+	t.after(iso.cleanup);
+	const { env, root } = iso;
+	const cwd = makeCwd(root);
+	const ts = ms => new Date(ms).toISOString();
+	const calls = [];
+	const runFn = (_, args) => {
+		calls.push(args[1]);
+		if (args.at(-1).endsWith("worker-fail")) return { status: 3 };
+		return { status: 0, stdout: "queued id=msg session=" + args[1] + " file=/tmp/test.json" };
+	};
+	const watch = (sessionId, options = {}) => {
+		const { recordFile } = scheduleCompletionWatch({
+			sessionId, env, cwd, pid: 1, parentSession: "parent-1", targetSession: "parent-1", spawnedAt: 100,
+			spawnWatcher: () => ({}), ...options,
+		});
+		return runNotifyWatcher(recordFile, { env, now: () => 500, presence: [{ sessionId, pid: -1 }], runFn });
+	};
+	env.PI_SESSION_ID = "parent-1";
+	env.PI_SESSION_FILE = path.join(root, "parent.jsonl");
+	fs.writeFileSync(env.PI_SESSION_FILE, JSON.stringify({ type: "session", id: "parent-1", cwd: root }) + "\n");
+	appendHandoff(env, root, { ts: ts(90) });
+	appendHandoff(env, root, { ts: ts(110), event: "refuse" });
+	appendHandoff(env, root, { ts: ts(120), relation: "relay" });
+	appendHandoff(env, cwd, { ts: ts(125), toSessionId: "foreign" });
+	assert.equal((await watch("before")).delivery.queued, true);
+	appendHandoff(env, root, { ts: ts(200) });
+	appendHandoff(env, root, { ts: ts(300), event: "swapped", sessionId: "successor", replacementSessionId: "last" });
+	const sent = await watch("worker");
+	assert.equal(sent.delivery.queued, true);
+	assert.equal(sent.record.delivery.id, completionDeliveryId("worker", "parent-1"));
+	assert.equal(readAudit(env).at(-1).event, "notify_deferred");
+	assert.equal(readAudit(env).at(-1).targetSession, "last");
+	assert.equal((await watch("pinned", { parentSession: "different", parentCwd: root })).record.targetSession, "parent-1");
+	assert.equal((await watch("worker-fail")).status, "failed");
+	appendHandoff(env, root, { ts: ts(400), sessionId: "last", toSessionId: "parent-1" });
+	assert.equal((await watch("loop")).delivery.reason, "handoff-cycle");
+	assert.deepEqual(calls, ["parent-1", "last", "parent-1", "last"]);
 });
 
 test("notify fail-soft：mailbox-send 失败只落审计（failed），spawn 仍 ok、子会话不被影响", async () => {

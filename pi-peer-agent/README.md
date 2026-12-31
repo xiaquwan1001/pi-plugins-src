@@ -101,7 +101,9 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 - 正文示例：`【pi:peer-agent】 goal“复核通知逻辑” done · pi --session <child>`。目标只取前 20 个 Unicode 码点，超长加 `…`。
   `idle` / `exit` 显示 `done`，只表示观察到收尾，不代表任务验收通过；`error` / `aborted` 显示 `failed`。详情用 `last_report` 查。
 - 和任务板共用 `pi-notify-core` 的完成回调。任务板派发 peer 时不再额外开 watcher，只按板上状态通知。
-  `mailbox-send` 钉住原 session，允许 watcher 回投父会话，在线用 `--steer`；离线先排队，再尝试经本机 Hub 恢复原会话。
+  当收件人是派发者自己时，watcher 在发送前按**发起工作区**和派发时间查[交接链](../pi-agent-handoff/README.md#只读契约出口-pi-agent-handoffcontract)。已确认交接则只通知最后的接手会话，即使原会话仍在线。第三方不改投；未安装支持 `readHandoffRoute` 的交接插件或没有确认记录时沿用原目标。成环记失败，不回投。
+  `mailbox-send` 钉住所选 session，在线用 `--steer`；离线先排队，再尝试经本机 Hub 恢复该会话。
+  改投时状态和审计中的 `targetSession` 是实际收件人，`originalTargetSession` 与 `handoff` 记录来源和交接路径；投递 ID、正文里的 worker ID 不变。不会搬迁先前已排队的邮件。
   需新版 `mailbox-send`、可定位的原 JSONL 和已启用的收件插件。旧 CLI 或恢复失败仍保留排队件；
   `sent` + `delivery.queued:true`（audit `notify_deferred`）只表示曾排队，不代表已唤醒或已读。
 - 恰一次：状态机 `pending → watching → sending → sent|failed|expired` + watcher 文件锁；同一 `sessionId`
@@ -262,7 +264,7 @@ interface SpawnProvider {
 | `PI_HUB` | — | `=1` 表示本会话由 hub 代管 ⇒ 工具面才会带 `from` |
 | `PI_MAILBOX_DIR` | `<home>/.pi/agent/mailbox` | presence 只读（与 pi-mailbox 契约 D1 同口径）；投递不直接写根 |
 | `PI_SESSION_SPAWN_MAILBOX_BIN` | `mailbox-send`（PATH） | 复用投递与完成通知用的 CLI（测试/换路径） |
-| `PI_MAILBOX_RESUME_IF_OFFLINE` | 完成通知默认 `1` | `0` 只排队，不尝试恢复原会话 |
+| `PI_MAILBOX_RESUME_IF_OFFLINE` | 完成通知默认 `1` | `0` 只排队，不尝试恢复收件会话 |
 | `PI_SESSION_SPAWN_MAILBOX_TIMEOUT_MS` | `20000` | 完成通知单次 `mailbox-send` 调用超时 |
 | `PI_SESSION_SPAWN_NOTIFY_POLL_MS` | `2000` | 完成通知 watcher 轮询间隔（20–60000；坏值回落默认） |
 | `PI_SESSION_SPAWN_NOTIFY_TIMEOUT_MS` | `86400000`（24h） | watcher 最长观察窗口（20ms–7d），到期记 `expired` |

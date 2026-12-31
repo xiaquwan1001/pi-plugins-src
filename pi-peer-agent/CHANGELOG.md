@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布 — 交接后的完成通知
+
+- `notifyOnDone` 订给派发者自己时，发送前用可选的 `pi-agent-handoff/contract` 的 `readHandoffRoute` 解析接手者。只发一次，审计保留原目标和实际目标；第三方收件人不变。
+
 ## 未发布 — 2026-12-30（mailbox 新会话投递来源契约用例）
 
 - 新增 `test/mailbox-source-contract.test.mjs`：钉住 `--source mailbox` 无 `--allow`/allow.json 时 fail-closed `cwd_not_allowed`
