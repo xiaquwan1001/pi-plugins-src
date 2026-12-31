@@ -100,6 +100,12 @@ export function parseArgv(argv) {
 				value = key.slice(eq + 1);
 				key = key.slice(0, eq);
 			}
+			// A misspelled safety flag must not silently fall through to a real dispatch.
+			if (["draft", "dry-run", "check"].includes(key) && value !== undefined) {
+				if (value !== "true") return { error: `use --${key} without a value, or omit it` };
+				flags[key] = true;
+				continue;
+			}
 			if (BOOLEAN_FLAGS.has(key) && value === undefined) {
 				flags[key] = true;
 				continue;
@@ -685,7 +691,7 @@ export async function main(argv, opts = {}) {
 		const result = outcome;
 		if (!result) return { code: 4, stdout: "", stderr: "internal: no result\n" };
 		// 与扩展工具共用同一补槽入口：headless worker 用 CLI done/fail/block 收口后也能按依赖链自动接力。
-		const autoResult = await autoDispatchAfterWrite(
+		const autoResult = cmd === "create" && flags.draft === true ? null : await autoDispatchAfterWrite(
 			{
 				action: cmd,
 				result,

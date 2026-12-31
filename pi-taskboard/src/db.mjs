@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { fail } from "./errors.mjs";
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
 export const SCHEMA_VERSION = 10;
@@ -201,6 +202,40 @@ CREATE INDEX IF NOT EXISTS idx_callback_outbox_due ON callback_outbox(state, nex
 
 `;
 
+// v9 and v10 share the query model. Never bootstrap a missing board, even in memory.
+const QUERY_VERSIONS = Object.freeze([9, 10]);
+
+export function openQueryDb({ env = process.env, db: borrowed } = {}) {
+	const file = dbFile(env);
+	if (!borrowed && !fs.statSync(file, { throwIfNoEntry: false })) return { db: null };
+	const db = borrowed ?? new DatabaseSync(file, { readOnly: true });
+	try {
+		if (!borrowed) db.exec("PRAGMA busy_timeout=5000");
+		const version = db.prepare("PRAGMA user_version").get().user_version;
+		if (QUERY_VERSIONS.includes(version)) return { db };
+		if (!borrowed) db.close();
+		return {
+			error: fail("unsupported-schema",
+				`Taskboard schema v${version} is not readable (supported: v${QUERY_VERSIONS.join(", v")}). Upgrade the reader or coordinate an offline database upgrade.`,
+				4, { schemaVersion: version, supportedSchemaVersion: SCHEMA_VERSION, supportedSchemaVersions: QUERY_VERSIONS }),
+		};
+	} catch (error) {
+		if (!borrowed) closeDb(db);
+		throw error;
+	}
+}
+
+/** Synchronous reads only. Keep the connection (not a transaction) open across probes. */
+export function withQueryDb(opts, read) {
+	const { db, error } = openQueryDb(opts);
+	if (error) return error;
+	try {
+		return read(db);
+	} finally {
+		if (!opts.db) db?.close();
+	}
+}
+
 export function openDb({ env = process.env, dbPath } = {}) {
 	if (!dbPath) {
 		ensureStateRoot(env);
@@ -288,6 +323,7 @@ export function withTx(db, fn) {
 }
 
 export function withRead(db, fn) {
+	if (!db) return fn(); // No file: query an empty board, without creating a schema.
 	db.exec("BEGIN");
 	try {
 		const result = fn();

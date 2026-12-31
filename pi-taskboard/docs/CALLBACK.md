@@ -8,7 +8,7 @@
 
 实现位置：`src/core/callback.mjs`（解析/签名/outbox/投递/审计），接线在 `src/core/tx.mjs`（`runWrite` 写收口）
 与 `src/core/tasks-write.mjs`（`createTask` 走同一 `runWrite`）。配置入口只有 env；
-schema v10 增量新增 `callback_outbox` 表（旧库打开自动迁移，只新增表，不改旧表/旧列）。
+schema v10 增量新增 `callback_outbox` 表（旧库写入时自动迁移，只新增表，不改旧表/旧列）。
 
 ## 配置入口（env）
 
@@ -74,7 +74,7 @@ export PI_TASKBOARD_CALLBACKS='[
 
 | 写盘 event | 回调事件 |
 |---|---|
-| `create` | `task.created` |
+| `create` | `task.created`（草稿保留事务内快照，但建草稿及重放不唤醒投递进程；等待下一次普通写入或显式投递） |
 | `claim` / `dispatch.spawned` | `task.claimed` |
 | `progress` / `checkpoints` / `note` | `task.progressed` |
 | `done` | `task.done` |
@@ -209,7 +209,7 @@ if (req.headers["x-taskboard-signature"] !== expected) return res.writeHead(401)
 
 ## 边界与非目标
 
-- schema v10 只增量新增 `callback_outbox` 表（旧库打开自动迁移；旧表/旧行保持可读）；不改状态机语义、不改 `package.json`/registry。
+- schema v10 只增量新增 `callback_outbox` 表（旧库写入时自动迁移；旧表/旧行保持可读）；不改状态机语义、不改 `package.json`/registry。
 - 不实现具体第三方集成（消息格式转换由接收端处理）。
 - 不做跨进程顺序保证，同一事务内按 event id 顺序入队；不要求恰好一次（接收端按稳定投递 ID 去重）。
 - 配置按进程环境变量注入；board 级差量用目标的 `board` 过滤字段表达，不写 `board_config`。

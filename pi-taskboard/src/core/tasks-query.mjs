@@ -1,5 +1,5 @@
 // core/tasks-query.mjs —— 任务查询路径（list/show，只读）。
-import { openDb, withRead } from "../db.mjs";
+import { withQueryDb, withRead } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
 import { realCwd } from "../paths.mjs";
 import {
@@ -21,10 +21,8 @@ export function listTasks(filter = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const clock = resolveClock(opts);
 	const now = clock();
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
 	const constraintCache = new Map();
-	try {
+	return withQueryDb(opts, db => {
 		const result = withRead(db, () => {
 			let board = filter.board;
 			let cwdReal = null;
@@ -81,7 +79,7 @@ export function listTasks(filter = {}, opts = {}) {
 			let sql = "SELECT * FROM tasks";
 			if (where.length) sql += ` WHERE ${where.join(" AND ")}`;
 			sql += ` ORDER BY ${ORDER_SQL}`;
-			const rows = db.prepare(sql).all(...args);
+			const rows = db?.prepare(sql).all(...args) ?? [];
 			let tasks = rows.map((r) => decorate(db, r, { now }));
 			if (filter.ready === true) tasks = tasks.filter((t) => t.ready && boardEnabled(db, t.board));
 			let pendingDispatchable = null;
@@ -113,19 +111,14 @@ export function listTasks(filter = {}, opts = {}) {
 			delete result.pendingDispatchable;
 		}
 		return result;
-	} finally {
-		if (own) db.close();
-	}
+	});
 }
 
 export function showTask(id, opts = {}) {
-	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
+	return withQueryDb(opts, db => {
 		return withRead(db, () => {
-			const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+			const row = db?.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			if (!row) return stateError("task-not-found", `task not found: ${id}`);
 			const task = decorate(db, row, { now });
 			const events = db
@@ -140,8 +133,6 @@ export function showTask(id, opts = {}) {
 				});
 			return { ok: true, task, events };
 		});
-	} finally {
-		if (own) db.close();
-	}
+	});
 }
 

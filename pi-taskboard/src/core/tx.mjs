@@ -44,7 +44,7 @@ function freshTaskFor(db, result, now) {
 	}
 }
 
-export function runWrite(db, env, now, fn) {
+export function runWrite(db, env, now, fn, { draft = false } = {}) {
 	const pending = [];
 	// 回调旁路：写事务内（BEGIN IMMEDIATE 之后）按不可变事件快照落 callback_outbox；
 	// 提交后只做短时限唤醒（spawn 脱离 worker），网络/重试/退避不占用写调用返回路径。
@@ -63,6 +63,9 @@ export function runWrite(db, env, now, fn) {
 		}
 		return inner;
 	});
+	// Registration only: retain the durable task.created snapshot, but do not
+	// wake a sender, refresh pointers or sync a replayed task's waiting marker.
+	if (draft) return result;
 	if (result && result.ok !== false && pending.length > 0) {
 		const outcomes = flushNotifications(db, { env, now }, pending);
 		if (outcomes.length > 0) result.notifications = outcomes;

@@ -200,6 +200,7 @@ worker brief 落盘：
    - `dryRun` 返回 `wouldDispatch` 预览，不预留、不启动，但会执行约束探针。`dispatchLimit` / `--limit` 只限数量，不指定工单；实际结果看 `dispatched`、`queued`、`failed`、`skipped`。
 2. **写后自动补槽**：
    - taskboard **工具写操作与 CLI 写操作共用同一入口**（`autoDispatchAfterWrite`）：`create/promote/unblock/retry/release/done/fail/block/cancel/update/run` 事务提交后，若该 board `auto_dispatch=1`，自动调用一次 dispatch 补满空闲槽（`auto` 优先 headless；headless 无需 `ctx.executeTool`）。
+   - `create --draft`（工具 `draft:true`）只登记，不续租、不回收、不执行探针、不补槽，幂等重放亦然；即使有别的 ready 单也不触发预留或启动。显式 `promote` 后按普通写入处理。
    - 单次 `dispatch` 的通道不约束后续写入触发的补槽。`--dep` 只检查前置单是否 `done`，不检查 gate 和证据；需要复核后放行的后续工单不要提前进入可派队列。
 3. **worker 完成后**：
    - headless worker 自行用 CLI `done/fail/block` 收口；完成后由同一 `autoDispatchAfterWrite` 机制按 deps/并发槽自动接力下一任务（`auto_dispatch=1` 时；无需父会话手动 dispatch），通知仍走现有 notify/callback 通道。

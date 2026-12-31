@@ -1,10 +1,8 @@
 // A workspace's outgoing tasks and peer replies. No mailbox reads, replay, or lease renewal.
 import fs from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { canonPath, sha256Hex } from "pi-plugin-kit";
-import { openDb, withRead, withTx } from "../db.mjs";
+import { openDb, withQueryDb, withRead, withTx } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
-import { dbFile } from "../paths.mjs";
 import { currentReportRef } from "./report.mjs";
 import { TERMINAL, iso, safeJson } from "./state.mjs";
 import { workspaceSessions } from "./workspace.mjs";
@@ -134,22 +132,25 @@ export async function workspaceInbox(input, opts = {}) {
 	if (ack !== undefined && !/^(task|peer)-[a-f0-9]{24}$/.test(ack)) return inputError("invalid-receipt", "ack requires the receipt from inbox");
 	const scope = { cwd, sessions: workspaceSessions(cwd, env) };
 	const peers = await peerHistory(env);
-	const file = dbFile(env);
-	const db = ack ? openDb({ env }) : fs.existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : null;
-	try {
-		if (ack) return withTx(db, () => {
-			const row = snapshot(db, scope, peers).find(r => r.receipt === ack);
-			if (!row) return stateError("stale-receipt", "not a current receipt in this workspace; refresh inbox");
-			db.prepare("INSERT OR IGNORE INTO workspace_receipts(workspace,ref,ack_at) VALUES (?,?,?)").run(cwd, ack, iso(opts.now ?? Date.now()));
-			return { ok: true, receipt: ack, idempotent_replay: row.acked };
-		});
-		const rows = db ? withRead(db, () => snapshot(db, scope, peers)) : snapshot(null, scope, peers);
+	if (ack) {
+		const db = openDb({ env });
+		try {
+			return withTx(db, () => {
+				const row = snapshot(db, scope, peers).find(r => r.receipt === ack);
+				if (!row) return stateError("stale-receipt", "not a current receipt in this workspace; refresh inbox");
+				db.prepare("INSERT OR IGNORE INTO workspace_receipts(workspace,ref,ack_at) VALUES (?,?,?)").run(cwd, ack, iso(opts.now ?? Date.now()));
+				return { ok: true, receipt: ack, idempotent_replay: row.acked };
+			});
+		} finally { db.close(); }
+	}
+	return withQueryDb(opts, db => {
+		const rows = withRead(db, () => snapshot(db, scope, peers));
 		const visible = rows.filter(r => input.all || (!r.acked && !r.history)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
 		return {
 			ok: true, cwd, peerHistory: peers !== null, total: visible.length,
 			pending: rows.filter(r => r.receipt && !r.acked).length, offset, items: visible.slice(offset, offset + limit),
 		};
-	} finally { db?.close(); }
+	});
 }
 
 export function formatInbox(result) {

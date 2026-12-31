@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-import { openDb, withRead, withTx } from "../db.mjs";
+import { openDb, withQueryDb, withRead, withTx } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
 import { realCwd } from "../paths.mjs";
 import { iso, boardForCwd, parseConstraintsJson, splitConstraint, resolveClock, LIMITS } from "./state.mjs";
@@ -69,19 +69,14 @@ export function setResourceProbe(name, input = {}, opts = {}) {
 }
 
 export function listResourceProbes(input = {}, opts = {}) {
-	const env = opts.env ?? process.env;
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
+	return withQueryDb(opts, db => {
 		return withRead(db, () => {
 			const scope = resolveScope(input);
 			if (scope.error) return scope.error;
-			const probes = db.prepare("SELECT name, cmd, timeout_ms FROM resource_probes WHERE board = ? ORDER BY name").all(scope.board);
+			const probes = db?.prepare("SELECT name, cmd, timeout_ms FROM resource_probes WHERE board = ? ORDER BY name").all(scope.board) ?? [];
 			return { ok: true, board: scope.board, probes: probes.map((p) => ({ ...p })) };
 		});
-	} finally {
-		if (own) db.close();
-	}
+	});
 }
 
 export function removeResourceProbe(name, input = {}, opts = {}) {
@@ -366,10 +361,8 @@ export function checkTaskConstraints(db, taskRow, opts = {}) {
 export function checkTask(id, opts = {}) {
 	const env = opts.env ?? process.env;
 	const clock = typeof opts.clock === "function" ? opts.clock : resolveClock(opts);
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
-		const row = withRead(db, () => db.prepare("SELECT * FROM tasks WHERE id = ?").get(id));
+	return withQueryDb(opts, db => {
+		const row = withRead(db, () => db?.prepare("SELECT * FROM tasks WHERE id = ?").get(id));
 		if (!row) return stateError("task-not-found", `task not found: ${id}`);
 		// 探针在只读事务外求值：慢探针期间不占数据库事务。
 		const check = checkTaskConstraints(db, row, { env, cache: new Map(), clock });
@@ -381,7 +374,5 @@ export function checkTask(id, opts = {}) {
 			});
 		}
 		return { ok: true, task_id: id, constraints: check.results };
-	} finally {
-		if (own) db.close();
-	}
+	});
 }

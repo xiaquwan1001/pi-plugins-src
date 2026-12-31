@@ -1,6 +1,6 @@
 // core/report.mjs —— taskboard ↔ pi-last-report 的松耦合联动面。
 // 只保存 worker sessionId 的引用，不复制会话正文；正文仍由 pi-last-report 按需从 JSONL 读取。
-import { openDb } from "../db.mjs";
+import { withQueryDb } from "../db.mjs";
 import { readLastReport } from "pi-last-report/service";
 
 const REPORT_TRANSPORTS = new Set(["headless", "peer"]);
@@ -108,10 +108,8 @@ export function reportForTask(db, taskId, { attempt } = {}) {
 
 export function readTaskReport(id, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
-		const task = db.prepare("SELECT id, cwd FROM tasks WHERE id = ?").get(id);
+	return withQueryDb(opts, db => {
+		const task = db?.prepare("SELECT id, cwd FROM tasks WHERE id = ?").get(id);
 		if (!task) return { ok: false, reason: "task-not-found", message: `task not found: ${id}`, exitCode: 3 };
 		const ref = currentReportRef(db, id);
 		if (!ref) {
@@ -141,9 +139,7 @@ export function readTaskReport(id, input = {}, opts = {}) {
 		return result.ok
 			? { ...result, ok: true, taskId: id, report: ref }
 			: { ...result, ok: false, taskId: id, report: ref, message: result.message ?? `last_report ${ref.session}: ${result.reason}` };
-	} finally {
-		if (own) db.close();
-	}
+	});
 }
 
 export { REPORT_TRANSPORTS };

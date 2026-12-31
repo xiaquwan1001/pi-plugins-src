@@ -13,7 +13,8 @@ import path from "node:path";
 
 import { agentDir, writeFileAtomic } from "pi-plugin-kit";
 
-import { openDb } from "./db.mjs";
+import { openDb, openQueryDb } from "./db.mjs";
+import { isBoardQuery } from "./core/actions.mjs";
 import { ensureStateRoot, stateRoot } from "./paths.mjs";
 
 export const POINTER_BEGIN = "<!-- BEGIN generated:taskboard-pointer -->";
@@ -60,18 +61,18 @@ function waitingOn(db, taskId, stateById) {
  */
 export function renderPointerBlock(db, { now = Date.now(), board = null, recent = 10, dbFile = null } = {}) {
 	const nowIso = iso(now);
-	const rows = loadTaskRows(db, board);
-	const stateById = loadAllStates(db); // 依赖可能跨 board，状态表用全库（与 listTasks/brief 同口径）
+	const rows = db ? loadTaskRows(db, board) : [];
+	const stateById = db ? loadAllStates(db) : new Map(); // 依赖可能跨 board，状态表用全库（与 listTasks/brief 同口径）
 	const memberStats = new Map();
 	try {
 		for (const r of db
-			.prepare(
+			?.prepare(
 				`SELECT task_id, COUNT(*) AS total,
 				 SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END) AS done,
 				 SUM(CASE WHEN state NOT IN ('done','failed','cancelled') THEN 1 ELSE 0 END) AS open
 				 FROM task_members GROUP BY task_id`,
 			)
-			.all()) {
+			.all() ?? []) {
 			memberStats.set(r.task_id, { total: Number(r.total), done: Number(r.done), open: Number(r.open) });
 		}
 	} catch {
@@ -314,7 +315,8 @@ export function migrateLegacyPointers(db, { env = process.env, board = null } = 
  * check 与磁盘逐字节比对（文件缺失/未生成也算漂移），ok:false + exitCode:1。
  */
 export function pointerCommand({ env = process.env, now = Date.now(), board = null, file = null, recent = 10, mode = "write", db: dbOpt = null } = {}) {
-	const db = dbOpt ?? openDb({ env });
+	const { db, error } = isBoardQuery("index", { mode }) ? openQueryDb({ env, db: dbOpt }) : { db: dbOpt ?? openDb({ env }) };
+	if (error) return error;
 	const own = !dbOpt;
 	try {
 		const resolved = resolvePointerTarget(db, { board, file, env });
@@ -322,7 +324,7 @@ export function pointerCommand({ env = process.env, now = Date.now(), board = nu
 		if (mode === "write") migrateLegacyPointers(db, { env, board });
 		// 文件路径能唯一反查到某个 board 的 pointer_file 时，检查/写盘沿用该 board 范围（与自动刷新同口径）。
 		let scopeBoard = board;
-		if (!scopeBoard) {
+		if (db && !scopeBoard) {
 			try {
 				const owners = db.prepare("SELECT board FROM board_config WHERE pointer_file = ?").all(target);
 				if (owners.length === 1) scopeBoard = owners[0].board;
@@ -366,7 +368,7 @@ export function pointerCommand({ env = process.env, now = Date.now(), board = nu
 		writeAtomic(target, after);
 		return { ok: true, file: target, board: scopeBoard, changed: true, bytes: Buffer.byteLength(after, "utf8") };
 	} finally {
-		if (own) db.close();
+		if (own) db?.close();
 	}
 }
 
