@@ -29,7 +29,7 @@ node scripts/bench/bench-plugins.mjs --json --out /tmp/pi-bench.json
 # 调真实常驻观察窗口（默认 250ms，范围 50..5000）
 node scripts/bench/bench-plugins.mjs --residency-window-ms 500 --plugins pi-mailbox
 
-# 测试（10 个用例，含隔离/脱敏/可重跑/CLI 负控/真实心跳与泄漏夹具）
+# 测试（含 Web Search 双探针、隔离/脱敏、可重跑、CLI 负控、真实心跳与泄漏夹具）
 node --test scripts/bench/test/*.test.mjs
 ```
 
@@ -44,6 +44,9 @@ node --test scripts/bench/test/*.test.mjs
   跑完立即删除临时根（`scripts/bench/bench-plugins.mjs` 的 `runProbeOnce`）。
 - 子进程 env 是**最小白名单**（`PATH`/`HOME`/`TMPDIR`/`PI_CODING_AGENT_DIR`/`LANG`/`TZ` + 探针参数），
   不继承父进程的 API key、`PI_SUBAGENT_*`、`PI_RUNTIME_*` 等变量。
+- 仅 Web Search 的两个探针在计时前从扩展入口解析并注册 `web-search-core/ts-strip`，以便加载
+  `node_modules` 中的 TS；其 PATH 仅含[假 secret-tool](shims/secret-tool)，不连真实 keyring。
+  加载器注册本身不计入 `importMs`，加载依赖及擦类型仍计时，资源快照和自然退出检查照常保留。
 - 静态探针禁用 `fetch`、拦截 `setTimeout`/`setInterval` 为虚拟句柄（只计数，不真正计时），
   `pi.exec` 返回失败且不启动进程；真实常驻探针启用真实计时器、禁用 `fetch` 与 `net.Socket.connect`、
   `pi.exec` 同样禁用，并在 `session_shutdown` 后由 unref 看门狗兜底退出（退出码 86 表示有 ref 句柄阻止自然退出）。
@@ -85,6 +88,9 @@ node --test scripts/bench/test/*.test.mjs
   `--residency-window-ms`，或用测试夹具的 20ms 心跳验证触发计数与泄漏判据。
 - 不测真实工具执行/模型调用/网络延迟。
 - 不测宿主（pi）加载扩展本身的 jiti/编译开销；这里走的是 Node 原生 TS strip 的直接 `import`。
+- 每个入口独占冷进程，不能把整个宿主依赖图算成扩展在 Pi 中的增量成本。例如 Bash Timeout 静态导入
+  宿主的工具工厂与事件判据；对照时可在独立进程先导入 `@earendil-works/pi-coding-agent`，再单独计时入口导入。
+  不宜为降低冷进程数字而推迟守卫注册：会影响启动时的覆写冲突检查、首次调用保护和加载失败时机。
 - 导入耗时包含机器负载与文件系统缓存差异；多次运行取 `min/median/max` 只能降低噪声，不能跨机器比较。
 - 假宿主覆盖了仓内扩展在静态登记阶段用到的 API；未知宿主方法会被记录到 `unknownHostCalls` 而不是抛错。
   若未来扩展在登记阶段调用新的宿主 API，需要同步探针假宿主。

@@ -101,6 +101,7 @@ test("sanitizeText and isPluginGlobal follow the documented conventions", () => 
 		]),
 		"fail at <tmp>/agent and <home>/repo",
 	);
+	assert.equal(sanitizeText("file:///home/other/linked/node_modules/pkg/src.ts"), "file://<home>/linked/node_modules/pkg/src.ts");
 	assert.equal(isPluginGlobal("pi.handoff.provider"), true);
 	assert.equal(isPluginGlobal("Symbol(pi.session.spawn.provider)"), true);
 	assert.equal(isPluginGlobal("undici.globalDispatcher.1"), false);
@@ -269,6 +270,38 @@ test("CLI --json emits complete stable fields without touching the real home or 
 		assert.deepEqual(listAll(dirs.agent), []);
 		assert.deepEqual(listAll(dirs.home), []);
 		assert.deepEqual(listAll(dirs.tmp), []);
+	} finally {
+		fs.rmSync(dirs.root, { recursive: true, force: true });
+	}
+});
+
+test("Web Search loads in both probes without startup lookups or retained timers", () => {
+	const dirs = makeIsolatedDirs();
+	try {
+		const res = runCli(["--plugins", "web-search", "--runs", "1", "--json", "--strict"], {
+			HOME: dirs.home,
+			PI_CODING_AGENT_DIR: dirs.agent,
+			TMPDIR: dirs.tmp,
+			PATH: dirs.root,
+			FIRECRAWL_API_KEY: SECRET,
+		});
+		assert.equal(res.stdout.includes(SECRET), false);
+		assert.equal(res.stdout.includes(dirs.root), false);
+		assert.equal(res.stdout.includes(REPO_ROOT), false);
+		assert.equal(res.status, 0, res.stderr);
+		const [entry] = JSON.parse(res.stdout).entries;
+		assert.equal(entry.status, "measured", entry.reason);
+		assert.deepEqual(entry.registration.tools.map((t) => t.name), ["web_search", "web_fetch", "web_providers"]);
+		assert.deepEqual(entry.registration.commands.map((c) => c.name), ["websearch"]);
+		assert.equal(entry.residency.status, "measured", entry.residency.reason);
+		for (const phase of [entry.resourceRegistrations, entry.residency]) {
+			assert.equal(phase.execCalls, 0);
+			assert.equal(phase.networkAttempts, 0);
+		}
+		assert.equal(entry.resourceRegistrations.diskWrites.files, 0);
+		assert.equal(entry.residency.cleanup.leakedTimerCount, 0);
+		assert.equal(entry.residency.cleanup.naturalExit, true);
+		assert.deepEqual(listAll(dirs.root), ["agent", "home", "tmp"]);
 	} finally {
 		fs.rmSync(dirs.root, { recursive: true, force: true });
 	}

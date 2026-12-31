@@ -60,7 +60,7 @@ function unavailableResidency(reason, windowMs = DEFAULT_RESIDENCY_WINDOW_MS) {
 }
 
 export const METRIC_DEFINITIONS = {
-	importMs: "wall time inside a fresh child process for dynamic import(extensionEntry) (module evaluation only)",
+	importMs: "wall time inside a fresh child process for dynamic import(extensionEntry) including dependencies; excludes Web Search TS loader setup",
 	registerMs: "wall time for calling the extension default export with a fake host that records registrations",
 	totalMs: "importMs + registerMs",
 	toolDescriptionChars:
@@ -273,7 +273,8 @@ export function sanitizeText(text, roots = []) {
 	replacements.sort((a, b) => b[0].length - a[0].length);
 	let out = text;
 	for (const [value, token] of replacements) out = out.split(value).join(token);
-	return out;
+	// A symlinked dependency can resolve outside both the checkout and the isolated HOME.
+	return out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "<home>");
 }
 
 function sanitizeDeep(value, roots) {
@@ -322,7 +323,7 @@ function runProbeOnce(entry, opts, roots) {
 		LANG: "C",
 		LC_ALL: "C",
 		TZ: "UTC",
-		PI_BENCH_PROBE_ARG: JSON.stringify({ entryPath: entry.entryPath, repoRoot: REPO_ROOT }),
+		PI_BENCH_PROBE_ARG: JSON.stringify({ npm: entry.npm, entryPath: entry.entryPath, repoRoot: REPO_ROOT }),
 	};
 	const localRoots = [
 		[tmpRoot, "<tmp>"],
@@ -434,6 +435,7 @@ function runResidencyOnce(entry, opts, roots) {
 	];
 	const env = minimalProbeEnv(dirs, {
 		PI_BENCH_RESIDENCY_ARG: JSON.stringify({
+			npm: entry.npm,
 			entryPath: entry.entryPath,
 			repoRoot: REPO_ROOT,
 			windowMs,
