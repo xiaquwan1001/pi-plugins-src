@@ -98,7 +98,9 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 - 仍在执行的长任务到线时，`turn_end` 在工具结果落盘后用 `pi.sendMessage`（`deliverAs: "steer"`）插队，下一次模型请求即可看到。若到 `agent_before_settle` 才有未完成证据，也走同一队列。每条分支最多一次，落为 `pi-astra-guard:handoff` 自定义消息，不增加 user 计数，不再同时追加草稿或请求 `continue`。手动会话（`keepAlive=false`）仅在已有工具结果时附上提示，不主动开启下一轮。主会话可请求单独调用 `session_handoff`，工具提交仅为 `settling`，实际换手须核查交接方审计后显式 `/astra-guard confirmed`。无工具或无权限则人工报告。没有本机证据不宣称换手成功。
 - 到线只提示触发项和当前操作，不附累计读数（模型查 `context_usage`，用户查 `/context` 或 `/astra-guard`）。已完成、无授权或需人工决定时回报并停止。有授权工作未完成时：主会话仅在启用自动交接、工具可用且预算允许时单独调用 `session_handoff`，否则直接回复交接内容；子会话只向派发方报告。
 - `goal` 写一句话目标，`acceptance` 写验收命令和预期结果。`brief` 自包含，分五节：目标与验收、改动（绝对路径和关键符号）、实测命令与结果、待办与下一步、约束与已排除的方案。不要包含凭据或私有代码。默认省略 `model`，指定时写完整的 `provider/model`。失败时按[工具反馈](#交接后在哪个会话继续)处理，不盲目重试。
-- `agent_before_settle` 的有界草稿分两类。① **轮次不足提醒（纯计数）**：受控会话有效助手 < 15、工具调用 < 1 等最低线未达且不只是缺 user 发言时，结算边界追加 `pi-astra-guard:continue` 草稿（手动会话 `keepAlive=false` 也会提醒）；不判断任务语义、不要求任务证据；仅提示在授权内继续，已完成可查 peer 状态、审计仓库，最多 `maxAutoContinue` 次，且上次提醒后需有新的工具结果才再次提醒；只缺 user 发言时不提醒，扩展提醒不冒充真人发言；到交接线（`needsHandoff`）时让位给交接。② **任务证据续做**：`keepAlive=true` 的主会话另有 `pi-astra-guard:task` 证据（主 UI `/astra-guard pending`、`verify`、`progress`，或集成方 `custom` 类型 `customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}` 或 `verification: "pending"`）且预算允许时，只提示继续已授权的待办或验证；后续必须有更大的非负整数 `progress`，单个工具结果不是进展；取消、拒绝、等待、已有续轮、交接或待处理消息时不续做；新 user 消息清掉旧待办依据。禁用全部续做可设 `maxAutoContinue: 0`。
+- `agent_before_settle` 的有界草稿共用 `maxAutoContinue` 上限，均记为 `pi-astra-guard:continue`，不算用户输入。到交接线时让位给交接。
+  - **短会话待办指针**：有效助手 < 15 轮或工具调用 < 1 次，且没有当前任务记录时，每次用户输入后最多提示一次（手动会话也适用）。只缺用户发言不提示，查阅产生的工具结果不重复触发。可信工作区按 `TODO.md`、`BACKLOG.md`、`PLAN.md` 顺序检查根目录及 `docs/`，只给一个相对路径，不读正文；无匹配时泛指 TODO 或任务板。提示不授予执行权限，在忙或等回调可忽略。
+  - **任务证据续做**：`keepAlive=true` 的主会话有 `pi-astra-guard:task` 证据（主 UI `/astra-guard pending`、`verify`、`progress`，或集成方 `custom` 类型 `customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}` 或 `verification: "pending"`）且预算允许时，只提示继续已授权的待办或验证；后续必须有更大的非负整数 `progress`，单个工具结果不是进展；取消、拒绝、等待、已有续轮、交接或待处理消息时不续做；新 user 消息清掉旧待办依据。禁用全部续做可设 `maxAutoContinue: 0`。
 - 兼容历史 `pi-astra-guard:continue` 和 `pi-astra-guard:handoff` 草稿。已有续轮提议、同边界任务更新或上下文修复时让出。待处理消息会阻止额外续轮；工具批次到线时，提醒按 Pi 的 `steer` 队列顺序投递，先于排队的 `followUp`，不撤销已有输入。
 - 用户输入启动新一轮时，策略在首条模型请求前把 `steerOnUserInput` 文本作为一条 `deliverAs: "steer"` 的用户消息排进队列（内置文本：“插件会自动通知交接线，累计用量直接查context”）；流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。只在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达到 `minUserTurns`（默认 2）时注入，达到后不再追加，避免每轮重复；重载后历史注入无法识别来源时按保守方向不再追加。打印模式（`pi -p`）、子代理仅策略入口、handoff 新会话 kickoff、mailbox/hub 空闲 prompt 都走这条路径；会话忙时以 steer/followUp 插进当前 run 的消息不会注入。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
 
@@ -126,7 +128,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 | `MIN_USER_TURNS` / `MIN_ASSISTANT_TURNS` / `MIN_TOOL_CALLS` | `2` / `15` / `1` | 最低计入线；有效助手/工具不足时按计数提醒（仅缺 user 发言不提醒） |
 | `HANDOFF_ROUNDS` / `HANDOFF_TOOL_CALLS` / `HANDOFF_TOKENS` | `92` / 无 / `210000` | 预警线；过晚则提前留出报告空间 |
 | `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / 无 | 达到任一值即暂停自动续轮，不作请求准入判断 |
-| `MAX_CONTINUE` | `3` | 轮次提醒与任务证据续做的上限，`0` 禁用 |
+| `MAX_CONTINUE` | `3` | 待办指针、任务证据续做和交接纠错共用的上限，`0` 禁用 |
 | `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩指引、凭据检查、重复派发提醒、请求工具交接；检查和派发提醒需开启守卫 |
 | `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
 

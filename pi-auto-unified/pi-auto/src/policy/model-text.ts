@@ -10,7 +10,7 @@ export const TURN_WARNING_TYPE = "pi-astra-guard:turn-warning";
 export const CONTINUE_TYPE = "pi-astra-guard:continue";
 export const WAIT_WARNING_TYPE = "pi-astra-guard:wait-warning";
 export const HANDOFF_MARKER = "【pi-auto 自动交接】";
-export const CONTINUE_MARKER = "【pi-auto 短会话续做】";
+export const CONTINUE_MARKER = "【pi-auto 可选】";
 
 export function toolCount(calls: number, config: ModelPolicy) {
   return config.maxToolCalls === undefined ? String(calls) : `${calls}/${config.maxToolCalls}`;
@@ -33,9 +33,9 @@ function threshold(a: Assessment) {
   return a.handoffReasons.map(r => labels[r]).join("、") + "到线";
 }
 
-export function continueInstruction(reason: "short" | "unfinished") {
+export function continueInstruction(reason: "short" | "unfinished", pointer?: string) {
   return reason === "short"
-    ? `${CONTINUE_MARKER}仅在授权范围内继续；已完成可查 peer 状态、审计仓库。`
+    ? `${CONTINUE_MARKER}空闲可看项目待办（${pointer ?? "TODO 或任务板"}）；在忙或等回调可忽略。`
     : "【pi-auto 任务续做】继续已授权的待办或验证，完成后回报。";
 }
 

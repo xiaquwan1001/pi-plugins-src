@@ -27,7 +27,7 @@ export type ModelBoundaryFacts = ScopeFacts & Readonly<{
 	attempts: number;
 	hasUser: boolean;
 	hasToolCalls: boolean;
-	progressSinceReminder: boolean;
+	projectHintAvailable: boolean;
 	unfinished: boolean;
 }>;
 
@@ -85,10 +85,10 @@ export function decideModelBoundary(f: ModelBoundaryFacts): Decision {
 		}
 		return { action: "none", reason: "handoff" };
 	}
-	// Manual sessions can receive the count reminder even without a task. A
-	// missing user turn alone cannot be made up by an extension message.
+	// Only suggest a project entry point when there is no current task.
+	// A missing user turn alone cannot be made up by an extension message.
 	const canDraft = settle && f.route !== "report" && f.hasUser && canRemind;
-	if (canDraft && !a.needsHandoff && a.active && a.short && a.shortReasons.some(r => r !== "user_turns") && f.progressSinceReminder) {
+	if (canDraft && !f.unfinished && f.projectHintAvailable && !a.needsHandoff && a.active && a.short && a.shortReasons.some(r => r !== "user_turns")) {
 		return { action: "continue", reason: "short" };
 	}
 	if (f.mode === "passive" && !follow) return { action: "none", reason: "passive" };

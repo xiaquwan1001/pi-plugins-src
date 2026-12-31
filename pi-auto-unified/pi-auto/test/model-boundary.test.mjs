@@ -24,7 +24,7 @@ function decide({ rounds = 15, tools = 1, users = 2, tokens = 100, config, ...fa
     type: "agent_before_settle", hasToolResults: false, hasToolCalls: false, hasUser: users > 0,
     limits, assessment: Object.freeze(assessment), limitReached: false, inactive: false, queue: "empty",
     mode: "active", route: "tool", waitingForTask: false, conflictingDraft: false, warningSeen: false,
-    handoffSeen: false, attempts: 0, progressSinceReminder: true, unfinished: false, ...facts,
+    handoffSeen: false, attempts: 0, projectHintAvailable: true, unfinished: false, ...facts,
   }));
 }
 
@@ -89,17 +89,17 @@ test("a final answer does not start a handoff; passive sessions require actual t
   ]);
 });
 
-test("count-only reminders precede passive mode; task reminders require unfinished evidence", () => {
+test("an optional project hint is allowed in passive mode but does not replace a task", () => {
   check({ mode: "passive", rounds: 1 }, [
     [{}, draft("short")], [{ rounds: 15, users: 1 }, none("passive")], [{ users: 0 }, none("passive")],
-    [{ ...turn }, none("passive")], [{ progressSinceReminder: false, attempts: 1 }, none("passive")],
+    [{ ...turn }, none("passive")], [{ projectHintAvailable: false, attempts: 1 }, none("passive")],
     [{ attempts: 2 }, draft("short")], [{ attempts: 3 }, none("passive")],
     [{ config: { maxAutoContinue: 0 } }, none("passive")], [{ route: "report" }, none("passive")],
-    [{ tokens: null }, none("waiting")], [{ rounds: 15, unfinished: true }, none("passive")],
+    [{ tokens: null }, none("waiting")], [{ unfinished: true }, none("passive")],
   ]);
   check({ unfinished: true }, [
     [{}, draft("unfinished")], [turn, none("no-work")], [{ route: "report" }, none("no-work")],
-    [{ users: 0 }, none("no-work")], [{ rounds: 1 }, draft("short")], [{ mode: "wait" }, none("waiting")],
+    [{ users: 0 }, none("no-work")], [{ rounds: 1 }, draft("unfinished")], [{ mode: "wait" }, none("waiting")],
   ]);
 });
 

@@ -16,13 +16,18 @@ const policyOnly = fileURLToPath(import.meta.resolve("pi-auto-unattended/model-p
 
 for (const [name, paths, boundary] of [
   ["auto", [auto]], ["policyOnly", [policyOnly]], ["policyFirst", [policyOnly, auto]], ["autoFirst", [auto, policyOnly]],
-  ["opt-in nested preflight", [policyOnly], "nested"],
+  ["project hint", [auto], "hint"], ["opt-in nested preflight", [policyOnly], "nested"],
   ["default: nested calls and manual rollback", [auto, policyOnly], "rollback"],
   ["steer after tools", [auto, policyOnly], "turn_end"], ["steer on late task evidence", [policyOnly, auto], "agent_before_settle"],
 ]) {
+  const hint = boundary === "hint";
   const rollback = boundary === "rollback";
   const nested = rollback || boundary === "nested";
-  test(name + (nested ? ": audit stays local, siblings and follow-up run" : boundary ? ": one native steer, no duplicate turn" : ": one command, one policy owner and one bounded continuation with loop on"), async t => {
+  const scenario = hint ? "tool follow-up does not repeat it"
+    : nested ? "audit stays local, siblings and follow-up run"
+    : boundary ? "one native steer, no duplicate turn"
+    : "one command, one policy owner and one bounded continuation with loop on";
+  test(name + ": " + scenario, async t => {
     const dir = mkdtempSync(join(tmpdir(), "model-policy-sdk-"));
     const previous = process.env;
     let runtime;
@@ -33,8 +38,9 @@ for (const [name, paths, boundary] of [
       };
       if (boundary === "nested") process.env.PI_AUTO_MODEL_GUARDS = "1";
       writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({
-        schemaVersion: 1, models: ["fixture/custom"], guidelines: ["fixture policy applied"], maxAutoContinue: 1,
-        ...(nested ? { maxAutoContinue: 0, steerOnUserInput: "" } : boundary ? { handoffAssistantTurns: 1 } : {}),
+        schemaVersion: 1, models: ["fixture/custom"], guidelines: ["fixture policy applied"],
+        maxAutoContinue: nested ? 0 : hint ? 3 : 1,
+        ...(nested ? { steerOnUserInput: "" } : boundary && !hint ? { handoffAssistantTurns: 1 } : {}),
       }));
       writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
         api: "openai-completions", baseUrl: "http://127.0.0.1:1", apiKey: "dummy", models: [{ id: "custom" }],
@@ -51,7 +57,7 @@ for (const [name, paths, boundary] of [
         const services = await createAgentSessionServices({ cwd, agentDir, resourceLoaderOptions: {
           additionalExtensionPaths: paths, noExtensions: true, noContextFiles: true,
           extensionFactories: [pi => {
-            pi.on("agent_end", () => {
+            if (!hint) pi.on("agent_end", () => {
               pi.appendEntry("pi-astra-guard:task", { state: "active", remaining: true, progress: calls.length });
             });
             if (nested) {
@@ -112,6 +118,19 @@ for (const [name, paths, boundary] of [
       runtime = await createAgentSessionRuntime(create, { cwd: dir, agentDir: dir, sessionManager: SessionManager.inMemory(dir) });
       const { session } = runtime;
       await session.bindExtensions({ mode: "rpc", onError: e => errors.push(e.event) });
+      if (hint) {
+        // A text stop, then one tool call after the hint and a second text stop.
+        replies.push(undefined, "context_usage");
+        await session.prompt("work");
+        await session.waitForIdle();
+        assert.deepEqual(errors, []);
+        assert.equal(calls.length, 3);
+        assert.match(JSON.stringify(calls[1].last), /可选.*项目待办.*可忽略/);
+        assert.equal(calls[2].last.toolName, "context_usage");
+        const drafts = session.sessionManager.getBranch().filter(e => e.type === "custom_message");
+        assert.deepEqual(drafts.map(e => e.customType), ["pi-astra-guard:continue"]);
+        return;
+      }
       if (nested) {
         replies.push("local_batch");
         await session.prompt("work");
@@ -183,7 +202,9 @@ for (const [name, paths, boundary] of [
       ]);
       const drafts = session.sessionManager.getBranch().filter(e => e.type === "custom_message");
       assert.deepEqual(drafts.map(e => e.customType), ["pi-astra-guard:continue"]);
-      assert.match(JSON.stringify(calls[1].last), /短会话续做/);
+      // agent_end recorded an active task. A short session must stay on it.
+      assert.match(JSON.stringify(calls[1].last), /任务续做/);
+      assert.doesNotMatch(JSON.stringify(calls[1].last), /项目待办/);
 
       // Exercise the SDK's real tool_result → persisted toolResult → next tool_call sequence.
       replies.push("session_handoff", "context_usage");

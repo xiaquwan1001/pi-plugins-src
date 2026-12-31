@@ -213,9 +213,14 @@ test("预警、续做和纠错各用一行，不附累计用量", () => {
     assert.doesNotMatch(msg, /\n|\d|tokens|本地统计/);
   }
   assert.match(wait, /上下文到线.*待确认.*不重派/);
-  assert.match(short, /短会话续做.*peer 状态.*审计仓库/);
+  for (const hint of [short, g.continueInstruction("short", "docs/BACKLOG.md")]) {
+    assert.ok(hint.length <= 52, hint);
+    assert.match(hint, /^【pi-auto 可选】空闲.*项目待办.*在忙或等回调可忽略/);
+    assert.doesNotMatch(hint, /[\r\n]|peer|审计仓库|续做|领取|派单|\d/);
+  }
+  assert.match(short, /TODO 或任务板/);
   assert.match(task, /任务续做.*已授权/);
-  assert.doesNotMatch(task, /短会话|peer|审计仓库/);
+  assert.doesNotMatch(task, /可选|项目待办|peer|审计仓库/);
   assert.match(correction, /未派发.*授权.*预算.*仅修正 brief.*单独再次调用 session_handoff 一次/);
   assert.equal(g.resolveConfig({ PI_ASTRA_GUARD_MAX_CONTINUE: "0" }).maxAutoContinue, 0);
 });

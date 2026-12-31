@@ -2,6 +2,8 @@
 import type {
 	AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ContextEvent, ContextWithSystemEvent, ExtensionAPI, ExtensionContext, TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { continuationDraft } from "pi-session-inject";
 import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
@@ -17,6 +19,19 @@ import { createModelGuards, type GuardOptions } from "./model-guards.ts";
 import { createInputSources } from "./model-input.ts";
 import { createRequestObserver, requestMessage, requestTarget } from "./model-request.ts";
 import { resolveConfig } from "./model-resource.ts";
+
+// Suggest at most one fixed relative path. Never copy workspace text into a reminder.
+function projectPointer(ctx: ExtensionContext) {
+	if (!ctx.cwd || !ctx.isProjectTrusted?.()) return;
+	const stat = (path: string) => lstatSync(join(ctx.cwd, path), { throwIfNoEntry: false });
+	try {
+		const docs = stat("docs")?.isDirectory();
+		for (const name of ["TODO.md", "BACKLOG.md", "PLAN.md"]) {
+			if (stat(name)?.isFile()) return name;
+			if (docs && stat("docs/" + name)?.isFile()) return "docs/" + name;
+		}
+	} catch { /* A missing or inaccessible entry point is not a settlement error. */ }
+}
 
 // Only the standalone compatibility entry can share a host with pre-integration Auto.
 function hasLegacyLoop(pi: ExtensionAPI) {
@@ -204,12 +219,15 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const target = scope === "active" ? route(pi, ctx, config) : undefined;
 		// The owner probe can change the queue. Recheck only for a task warning.
 		const queue = scope !== "task-warning" ? base.queue : (ctx.hasPendingMessages?.() || pendingMessages.length) ? "messages" : "empty";
-		const lastReminder = s.entries.findLastIndex(e => e.type === "custom_message" && e.customType === CONTINUE_TYPE);
+		// Reading a pointer produces a tool result, not a new request for another hint.
+		const projectHintAvailable = event.type === "agent_before_settle" && s.a.short && !s.task &&
+			s.entries.findLastIndex(e => e.message?.role === "user" && !inputs.isInjected(e.message)) >
+			s.entries.findLastIndex(e => e.type === "custom_message" && e.customType === CONTINUE_TYPE);
 		const decision = decideModelBoundary({
 			...facts, queue, route: target, limits: config, handoff: s.handoff, attempts: s.attempts,
 			correction: s.handoff === "refused" && target === "tool" && event.type === "agent_before_settle" ? stalledHandoff(s.entries) : undefined,
 			hasUser: s.entries.some(e => e.message?.role === "user"), hasToolCalls: !!callsOf(s.lastAssistant).length,
-			progressSinceReminder: lastReminder < 0 || s.entries.slice(lastReminder + 1).some(e => e.message?.role === "toolResult"),
+			projectHintAvailable,
 			unfinished: canContinue(s.task, s.attempts, s.progressAtReminder, config.maxAutoContinue),
 		});
 		switch (decision.action) {
@@ -222,7 +240,10 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 				steer(HANDOFF_TYPE, handoffInstruction(s.a, decision.route));
 				return;
 			case "correct": return continuationDraft(event.entries, CONTINUE_TYPE, handoffCorrection(decision.field));
-			case "continue": return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(decision.reason));
+			case "continue": {
+				const pointer = decision.reason === "short" ? projectPointer(ctx) : undefined;
+				return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(decision.reason, pointer));
+			}
 		}
 	};
 	const hooks: PolicyHooks = { controlled, ownsBoundary: model => branch.submitted || !!request.target || controlled(model), beforeSettle: atBoundary, autoBoundary };

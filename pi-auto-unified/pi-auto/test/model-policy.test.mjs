@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -134,21 +134,29 @@ function createHost(opts = {}) {
 const evidence = (fields = {}) => ({ type: "custom", customType: "pi-astra-guard:task", data: { state: "active", remaining: true, progress: 1, ...fields } });
 const fullTurns = () => manyTurns(15, { userCount: 2, toolsEach: 1 });
 
-test("短会话只按轮次计数提醒：无任务证据也提醒，进度与上限生效，只缺 user 不提醒", async (t) => {
+test("短会话每次输入最多一条待办指针，查阅后不再催，保留分支上限和计数门", async (t) => {
   const host = createHost({ entries: manyTurns(13, { userCount: 2, toolsEach: 1 }), config: { maxAutoContinue: 2 } });
   t.after(host.cleanup);
   const settle = async (data) => (await host.emit("agent_before_settle", data))[0];
+  host.ctx.isProjectTrusted = () => true;
+  mkdirSync(join(host.dir, "docs"));
+  writeFileSync(join(host.dir, "docs/TODO.md"), "private fixture text");
+  writeFileSync(join(host.dir, "PLAN.md"), "another file");
   const draft = await settle();
   assert.ok(draft);
   assert.equal(draft.continue, true);
   assert.equal(draft.entries.at(-1).customType, CONTINUE_TYPE);
-  assert.match(draft.entries.at(-1).content, /peer 状态/);
-  assert.match(draft.entries.at(-1).content, /审计仓库/);
-  // 上次提醒后没有新的工具结果，不重复催。
+  const hint = draft.entries.at(-1).content;
+  assert.match(hint, /可选.*docs\/TODO\.md.*可忽略/);
+  assert.doesNotMatch(hint, /private fixture text|PLAN|another file/);
+  assert.ok(!hint.includes(host.dir));
   assert.equal(await settle(), undefined);
-  host.state.entries.push({ type: "message", message: { role: "toolResult" } });
-  assert.equal((await settle()).entries.at(-1).customType, CONTINUE_TYPE);
-  host.state.entries.push({ type: "message", message: { role: "toolResult" } });
+  host.state.entries.push({ type: "message", message: { role: "toolResult", toolName: "read" } });
+  assert.equal(await settle(), undefined);
+  host.state.entries.push(userMsg("next"));
+  host.ctx.isProjectTrusted = () => false;
+  assert.match((await settle()).entries.at(-1).content, /TODO 或任务板/);
+  host.state.entries.push(userMsg("another"));
   assert.equal(await settle(), undefined);
   // 只缺 user 发言：扩展提醒不能冒充真人反馈。
   host.setEntries(manyTurns(15, { userCount: 1, toolsEach: 1 }));
@@ -156,6 +164,20 @@ test("短会话只按轮次计数提醒：无任务证据也提醒，进度与�
   // 轮次达标后也不再提醒。
   host.setEntries(fullTurns());
   assert.equal(await settle(), undefined);
+});
+
+test("短会话有明确任务时不找项目待办，等待回调或没有新进展时不续轮", async t => {
+  const host = createHost({ entries: [userMsg("work"), assistantMsg(), evidence({ waiting: true })] });
+  t.after(host.cleanup);
+  const settle = async () => (await host.emit("agent_before_settle"))[0];
+  host.ctx.isProjectTrusted = () => assert.fail("no project lookup with an active task");
+  assert.equal(await settle(), undefined);
+  host.state.entries.push(evidence());
+  assert.match((await settle()).entries.at(-1).content, /任务续做/);
+  host.state.entries.push({ type: "message", message: { role: "toolResult" } });
+  assert.equal(await settle(), undefined);
+  host.state.entries.push(evidence({ progress: 2 }));
+  assert.match((await settle()).entries.at(-1).content, /任务续做/);
 });
 
 test("真实未完证据、进展和预算缺一不可；单次工具结果不续", async (t) => {
@@ -623,7 +645,7 @@ test("RPC: 嵌套调用到线，在途或失败只随工具结果提示一次，
     assert.match(warning.content, /工具调用到线/);
     assert.doesNotMatch(warning.content, /78|40|嵌套/);
     assert.match(await status(h), /工具拟调用 78 · .*嵌套 40/);
-    assert.doesNotMatch(warning.content, /session_handoff|自动交接|短会话续做/);
+    assert.doesNotMatch(warning.content, /session_handoff|自动交接|项目待办/);
     await h.emit("session_start");
     assert.equal(await one(h, "turn_end", turn), undefined);
     assert.equal(await one(h, "agent_before_settle"), undefined);
