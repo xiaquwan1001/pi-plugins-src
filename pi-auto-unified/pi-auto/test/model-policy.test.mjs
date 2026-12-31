@@ -168,6 +168,7 @@ test("真实未完证据、进展和预算缺一不可；单次工具结果不�
   const draft = await settle();
   assert.equal(draft.continue, true);
   assert.equal(draft.entries[0].customType, CONTINUE_TYPE);
+  assert.match(draft.entries[0].content, /任务续做.*已授权/);
   assert.equal(await settle(), undefined);
   host.state.entries.push({ type: "message", message: { role: "toolResult" } });
   assert.equal(await settle(), undefined);
@@ -249,9 +250,9 @@ test("213068 tokens：引用旧提示不抑制交接，TUI / RPC 请求一次工
     assert.equal(msg.customType, HANDOFF_TYPE);
     assert.ok(msg.content.startsWith(HANDOFF_MARKER));
     assert.equal(host.calls.steers.length, 1);
-    assert.match(msg.content, /助手 45 轮 .*工具调用 44 次 .*user 消息 2 条 .*213068/);
+    assert.match(msg.content, /上下文到线/);
+    assert.doesNotMatch(msg.content, /\d|user 消息|tokens|轮次|工具调用/);
     assert.match(msg.content, /单独调用.*session_handoff/);
-    assert.match(msg.content, /省略 model.*provider\/model/);
     assert.doesNotMatch(msg.content, /HANDOFF\.md|handoff-new/);
     await host.emit("tool_result", { toolName: "session_handoff", isError: false });
     assert.deepEqual(await host.emit("turn_end"), [undefined]);
@@ -619,7 +620,9 @@ test("RPC: 嵌套调用到线，在途或失败只随工具结果提示一次，
     assert.equal(draft, undefined);
     const [warning] = h.calls.steers;
     assert.equal(warning.customType, "pi-astra-guard:wait-warning");
-    assert.match(warning.content, /工具拟调用 78 次（含嵌套 40/);
+    assert.match(warning.content, /工具调用到线/);
+    assert.doesNotMatch(warning.content, /78|40|嵌套/);
+    assert.match(await status(h), /工具拟调用 78 · .*嵌套 40/);
     assert.doesNotMatch(warning.content, /session_handoff|自动交接|短会话续做/);
     await h.emit("session_start");
     assert.equal(await one(h, "turn_end", turn), undefined);
@@ -701,7 +704,7 @@ test("用量未知、任务等待或子任务待核查时只附一次轮次预�
     assert.equal(await one(h, "turn_end", follow), undefined);
     const [warning] = h.calls.steers;
     assert.equal(warning.customType, TURN_WARNING_TYPE);
-    assert.ok(warning.content.includes("92/100"));
+    assert.match(warning.content, /轮次预警.*无需交接或续轮/);
     assert.doesNotMatch(warning.content, /session_handoff/);
     assert.equal(await one(h, "turn_end", follow), undefined);
     assert.equal(await one(h, "agent_before_settle"), undefined);

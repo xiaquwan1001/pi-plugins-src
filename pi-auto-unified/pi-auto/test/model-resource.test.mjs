@@ -176,25 +176,47 @@ test("formatGuardStatus：仅受控模型显示 astra 轮/工/用，按 config �
   assert.equal(g.formatGuardStatus(ok, custom), "astra 轮 20/50 工 5/80 用 2");
 });
 
-test("指令文案：短会话续做 / 交接 5 节 / brief / 提醒", () => {
-  const c = g.resolveConfig({});
-  const short = g.assessSession({ counts: counts({ assistantTurns: 3, validAssistantTurns: 3 }), model: "gpt-6.3-astra", config: c });
-  const cont = g.continueInstruction(short, c);
-  assert.match(cont, /^【pi-auto 短会话续做】/);
-  assert.match(cont, /peer 状态/);
-  assert.match(cont, /审计仓库/);
-  const hand = g.assessSession({ counts: counts({ assistantTurns: 92, validAssistantTurns: 92 }), model: "gpt-6.3-astra", config: c });
-  const hi = g.handoffInstruction(hand);
-  assert.match(hi, /^【pi-auto 自动交接】/);
-  assert.match(hi, /单独调用.*session_handoff.*goal, brief, acceptance/);
-  assert.match(hi, /未派发.*修正.*重试一次/);
-  assert.match(hi, /不明.*核查/);
-  assert.doesNotMatch(hi, /HANDOFF\.md|handoff-new/);
-  for (const part of ["当前总目标与验收标准", "已完成改动清单", "已运行验证与真实结果", "未完成事项与下一步第一条指令", "关键约束与已排雷结论"]) {
-    assert.ok(hi.includes(part), part);
+test("到线只提示当前路径：交接、手动收尾或子任务回报", () => {
+  const config = g.resolveConfig({ PI_ASTRA_GUARD_HANDOFF_TOOL_CALLS: "78" });
+  const hand = g.assessSession({ counts: counts({ assistantTurns: 92, toolCalls: 78 }),
+    contextTokens: 213068, model: "gpt-6.3-astra", config });
+  const tool = g.handoffInstruction(hand);
+  const manual = g.handoffInstruction(hand, "manual");
+  const report = g.handoffInstruction(hand, "report");
+  for (const [msg, limit] of [[tool, 160], [manual, 100], [report, 65]]) {
+    assert.ok(msg.length <= limit && msg.split("\n").length <= 2, msg);
+    assert.match(msg, /轮次、工具调用、上下文到线/);
+    assert.doesNotMatch(msg, /\d|user 消息|tokens|provider\/model|KiB/);
   }
-  assert.match(g.handoffInstruction(hand, "manual"), /HANDOFF\.md/);
-  assert.doesNotMatch(g.handoffInstruction(hand, "report"), /HANDOFF\.md|session_handoff/);
+  for (const msg of [tool, manual]) {
+    assert.match(msg, /已完成.*无授权.*人工决定.*回报.*停止/);
+    assert.match(msg, /五节.*目标与验收.*改动路径.*实测结果.*下一步.*约束/);
+  }
+  assert.match(tool, /^【pi-auto 自动交接】/);
+  assert.match(tool, /单独调用 session_handoff\(\{goal, brief, acceptance\}\)/);
+  assert.match(tool, /受理即停.*不代表已换手.*不明先核查.*不重派/);
+  assert.doesNotMatch(tool, /HANDOFF\.md|handoff-new/);
+  for (const msg of [manual, report]) assert.doesNotMatch(msg, /自动交接|session_handoff/);
+  assert.match(manual, /不另写 HANDOFF\.md/);
+  assert.match(report, /只向派发方报告.*缺口.*副作用.*不换会话.*不派发/);
+  assert.doesNotMatch(report, /五节|HANDOFF\.md/);
+});
+
+test("预警、续做和纠错各用一行，不附累计用量", () => {
+  const wait = g.waitWarning({ handoffReasons: ["context_tokens"] });
+  const short = g.continueInstruction("short");
+  const task = g.continueInstruction("unfinished");
+  const correction = g.handoffCorrection("brief");
+  for (const msg of [g.turnWarning, wait, short, task, correction]) {
+    assert.match(msg, /^【pi-auto /);
+    assert.ok(msg.length <= 85, msg);
+    assert.doesNotMatch(msg, /\n|\d|tokens|本地统计/);
+  }
+  assert.match(wait, /上下文到线.*待确认.*不重派/);
+  assert.match(short, /短会话续做.*peer 状态.*审计仓库/);
+  assert.match(task, /任务续做.*已授权/);
+  assert.doesNotMatch(task, /短会话|peer|审计仓库/);
+  assert.match(correction, /未派发.*授权.*预算.*仅修正 brief.*单独再次调用 session_handoff 一次/);
   assert.equal(g.resolveConfig({ PI_ASTRA_GUARD_MAX_CONTINUE: "0" }).maxAutoContinue, 0);
 });
 

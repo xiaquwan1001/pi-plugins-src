@@ -215,14 +215,14 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		switch (decision.action) {
 			case "none": return;
 			case "warning":
-				if (decision.reason === "assistant-turns") steer(TURN_WARNING_TYPE, turnWarning(s.a, config));
-				else steer(WAIT_WARNING_TYPE, waitWarning(s.a, s.nested));
+				if (decision.reason === "assistant-turns") steer(TURN_WARNING_TYPE, turnWarning);
+				else steer(WAIT_WARNING_TYPE, waitWarning(s.a));
 				return;
 			case "handoff":
 				steer(HANDOFF_TYPE, handoffInstruction(s.a, decision.route));
 				return;
 			case "correct": return continuationDraft(event.entries, CONTINUE_TYPE, handoffCorrection(decision.field));
-			case "continue": return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(s.a, config));
+			case "continue": return continuationDraft(event.entries, CONTINUE_TYPE, continueInstruction(decision.reason));
 		}
 	};
 	const hooks: PolicyHooks = { controlled, ownsBoundary: model => branch.submitted || !!request.target || controlled(model), beforeSettle: atBoundary, autoBoundary };
