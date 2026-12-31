@@ -1,8 +1,8 @@
 # CHANGELOG
 
-## 未发布
+## 0.15.0 — 2026-12-31
 
-- `spawn_peer_session`、provider、`/spawn` 与 CLI 可选精确 `model`。未确认不发 prompt，重放核实在线模型；不同模型独立去重。发布需同步提高 `pi-plugin-kit` 下限至含模型解析的版本。
+- `spawn_peer_session`、provider、`/spawn` 与 CLI 可选精确 `model`。未确认不发 prompt，重放核实在线模型；不同模型独立去重。模型解析依赖 `pi-plugin-kit@>=0.6.23`。
 
 ## 0.14.0 — 2026-12-31
 

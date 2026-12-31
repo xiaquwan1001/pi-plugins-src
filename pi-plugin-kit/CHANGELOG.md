@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## 未发布
+## 0.6.23 — 2026-12-31
 
 - 新增 `parseKickoffModel`、`matchesKickoffModel`，供派发方和传输端解析、核对完整模型标识。
 

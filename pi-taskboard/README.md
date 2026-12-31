@@ -5,6 +5,7 @@
 - 仅作用于当前项目：任务板按 `cwd` 推导 board，不提供跨项目派发/调度，不提供跨仓库成员槽，不安装任何 systemd timer/service。
 - 无后台定时器：所有状态变化都由显式事务动作（create/claim/progress/done/update/rotate/reap…）驱动；定时/唤醒交给 pi-auto 与其他插件。
 - 状态库 `<agentDir>/state/taskboard/board.db` 当前为 v11。首次**写入**会自动迁移旧库，0.13.0 及更早版本无法再开 v11。升级前暂停派发，核对所有派发方和在途 worker 的 CLI；试验请隔离 `PI_TASKBOARD_STATE`，不要降库。
+- 依赖 [pi-workspace-sync 0.5.0](https://github.com/xiaquwan1001/pi-workspace-sync/tree/v0.5.0) 同步任务板的环境应暂缓迁移：该版只读到 v10，遇到 v11 会报告 `unsupported`，不会同步新任务。先确认同步端支持 v11，再启用新版写入。
 
 CLI、扩展工具、`/board` 和核心查询只读打开 v9/v10/v11：`list/show/report/brief/inbox`、`resource list`、`probe list`、不带修改参数的 `config`、`index --check/--dry-run` 以及派发预检。缺库按空板查询，不建目录或表；按 ID 查不到返回 `task-not-found`。其他版本返回 `unsupported-schema`（退出 4，含实际和支持版本），不迁移。**`dispatch --dry-run`、`list --dispatchable`、`check` 仍可运行外部探针**，只读的是任务板，不是探针。`index` 默认写入，`ack` 写回执。
 

@@ -1,11 +1,10 @@
 # CHANGELOG
 
-## 未发布
+## 0.14.0 — 2026-12-31
 
 - `review-required` 按冻结事件生成收件箱摘要和回执，并向已订阅目标尝试一次通知。确认已读不代替核销。
 - `/contract` 新增 `readTaskboardClaims`，按输入顺序返回同一只读快照上的认领结果。
-
-- `create/update/dispatch` 新增 `model`。headless 仅在核对 Pi 的实际可用模型、提交绑定后发送指针；peer 需支持 `--model` 和回执。发布需同步提高 `pi-plugin-kit` 与可选 `pi-peer-agent` 下限。
+- `create/update/dispatch` 新增 `model`。headless 仅在核对 Pi 的实际可用模型、提交绑定后发送指针；peer 需支持 `--model` 和回执。依赖 `pi-plugin-kit@>=0.6.23`；使用 peer 通道请升级到 `pi-peer-agent@>=0.15.0`。
 - 写入迁移至 v11（`tasks.model`），读兼容 v9/v10；使用前统一升级所有写端。
 
 ## 0.13.0 — 2026-12-31

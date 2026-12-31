@@ -1,6 +1,6 @@
 {
   "name": "pi-taskboard",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Mechanical task claim board for Pi sessions: SQLite-backed queue with dependency gates, lease/token fencing, named resource mutexes, progress tracking, a generated POINTER.md index with idempotent --check/--write.",
   "keywords": [
     "pi-package",
@@ -58,7 +58,7 @@
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.8.0",
     "typebox": "*",
-    "pi-peer-agent": "*",
+    "pi-peer-agent": ">=0.15.0",
     "pi-agent-handoff": ">=0.19.0"
   },
   "peerDependenciesMeta": {
@@ -73,7 +73,7 @@
     "typebox": "latest"
   },
   "dependencies": {
-    "pi-plugin-kit": ">=0.6.18",
+    "pi-plugin-kit": ">=0.6.23",
     "pi-auto-core": "^1.0.0",
     "pi-last-report": ">=0.3.4",
     "pi-session-jsonl": ">=0.2.0",
