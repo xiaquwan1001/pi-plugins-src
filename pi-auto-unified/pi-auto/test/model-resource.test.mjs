@@ -53,7 +53,7 @@ test("常驻提示只给按需入口，保留安全与分角色交接指引，�
   const c = g.resolveConfig({});
   const doc = fileURLToPath(new URL("../docs/model-policy.md", import.meta.url));
   assert.ok(readFileSync(doc, "utf8").split("\n").slice(0, 10).includes(
-    "> This session has reached its limit of 100 turns. Start a new session to continue. Completed turns are unaffected."));
+    "> This session has reached its limit of 100 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts."));
   for (const route of ["tool", "manual", "report"]) {
     const section = g.guardSystemSection(route, c);
     assert.ok(section.includes(doc));
@@ -208,7 +208,7 @@ test("预警、续做和纠错各用一行，不附累计用量", () => {
   const short = g.continueInstruction("short");
   const task = g.continueInstruction("unfinished");
   const correction = g.handoffCorrection("brief");
-  for (const msg of [g.turnWarning, wait, short, task, correction]) {
+  for (const msg of [g.turnWarning, g.reportTurnWarning, wait, short, task, correction]) {
     assert.match(msg, /^【pi-auto /);
     assert.ok(msg.length <= 85, msg);
     assert.doesNotMatch(msg, /\n|\d|tokens|本地统计/);

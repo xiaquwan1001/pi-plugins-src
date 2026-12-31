@@ -829,8 +829,7 @@ test("用量未知、任务等待或子任务待核查时只附一次轮次预�
     assert.equal(await one(h, "turn_end", follow), undefined);
     const [warning] = h.calls.steers;
     assert.equal(warning.customType, TURN_WARNING_TYPE);
-    assert.match(warning.content, /轮次预警.*无需交接或续轮/);
-    assert.doesNotMatch(warning.content, /session_handoff/);
+    assert.equal(warning.content, "【pi-auto 轮次预警】请快速收尾，做不完交接");
     assert.equal(await one(h, "turn_end", follow), undefined);
     assert.equal(await one(h, "agent_before_settle"), undefined);
     assert.equal(h.calls.steers.length, 1);
@@ -840,6 +839,17 @@ test("用量未知、任务等待或子任务待核查时只附一次轮次预�
       assert.equal(await one(h, "turn_end", follow), undefined);
       assert.equal(h.calls.steers[1].customType, HANDOFF_TYPE);
     }
+  }
+});
+
+test("等待中只剩最后一轮或只能向派发方回报时，轮次预警不要求换手", async t => {
+  for (const [mode, rounds] of [["tui", 99], ["print", 92]]) {
+    const { h } = fake(t, { mode, entries: [...manyTurns(rounds, { toolsEach: 1 }), evidence({ waiting: true })] });
+    assert.equal(await one(h, "turn_end", { toolResults: [{}] }), undefined);
+    const [warning] = h.calls.steers;
+    assert.equal(warning.customType, TURN_WARNING_TYPE);
+    assert.match(warning.content, /直接回报/);
+    assert.doesNotMatch(warning.content, /交接|session_handoff/);
   }
 });
 
@@ -917,14 +927,14 @@ test("本地助手、工具、上下文到线只停自动续轮，不拒绝 Hub 
 
 test("直连上游 400 轮次耗尽：只指导新会话核查，不回显错误、重放或建议压缩回滚", async t => {
   const { h } = fake(t, { entries: [...fullTurns(), evidence()] });
-  const message = { ...assistantMsg({ stopReason: "error" }).message, errorMessage: '400: {"code":"invalid_request_error","message":"This session has reached its limit of 100 turns. Start a new session to continue. Completed turns are unaffected.","type":"invalid_request_error"}' };
+  const message = { ...assistantMsg({ stopReason: "error" }).message, errorMessage: '400: {"code":"invalid_request_error","message":"This session has reached its limit of 100 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.","type":"invalid_request_error"}' };
   await one(h, "message_end", { message });
   h.state.entries.push({ type: "message", message });
   assert.equal(await one(h, "turn_end", { message, outcome: "error" }), undefined);
   assert.equal(await one(h, "agent_before_settle"), undefined);
   assert.deepEqual(h.calls.sent, []);
   assert.match(await status(h), /conversation_limit.*新会话.*核对已完成.*不重放/);
-  assert.doesNotMatch(JSON.stringify(h.calls.notify), /100 turns|压缩|回退|整理上下文/);
+  assert.doesNotMatch(JSON.stringify(h.calls.notify), /100 (?:assistant )?turns|压缩|回退|整理上下文/);
 });
 
 test("风险回退：去掉结果仍保留参数；只有明确会话停用才跨叶停止自动续轮", async t => {

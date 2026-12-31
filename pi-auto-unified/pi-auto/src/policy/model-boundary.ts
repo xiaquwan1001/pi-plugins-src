@@ -33,7 +33,7 @@ export type ModelBoundaryFacts = ScopeFacts & Readonly<{
 
 type Decision =
 	| { action: "none"; reason: "budget" | "inactive" | "queued" | "paused" | "draft" | "waiting" | "handoff" | "passive" | "no-work" }
-	| { action: "warning"; reason: "assistant-turns" | "waiting-task" }
+	| { action: "warning"; reason: "assistant-turns" | "report-only" | "waiting-task" }
 	| { action: "handoff"; reason: "threshold"; route: HandoffRoute }
 	| { action: "continue"; reason: "short" | "unfinished" }
 	| { action: "correct"; reason: "refused"; field: "model" | "brief" };
@@ -48,7 +48,7 @@ export function boundaryHold(f: QueueFacts) {
 }
 
 // The adapter uses the same scope to collect only the missing host fact:
-// a route for active work, or a fresh queue reading for a task warning.
+// a route for active work or a turn warning, a fresh queue reading for a task warning.
 export function boundaryScope(f: ScopeFacts) {
 	if (f.mode === "paused") return "paused";
 	if (f.conflictingDraft) return "draft";
@@ -65,17 +65,19 @@ export function decideModelBoundary(f: ModelBoundaryFacts): Decision {
 	const hold = boundaryHold(f);
 	if (hold) return { action: "none", reason: hold };
 	const scope = boundaryScope(f);
-	if (scope === "turn-warning") return { action: "warning", reason: "assistant-turns" };
+	const a = f.assessment;
+	const { maxAssistantTurns, maxToolCalls, maxAutoContinue } = f.limits;
+	const lastTurn = a.counts.assistantTurns + 1 >= maxAssistantTurns ||
+		(maxToolCalls !== undefined && a.counts.toolCalls + 1 >= maxToolCalls);
+	if (scope === "turn-warning") {
+		return { action: "warning", reason: lastTurn || f.route === "report" ? "report-only" : "assistant-turns" };
+	}
 	if (scope === "task-warning") return f.queue === "empty"
 		? { action: "warning", reason: "waiting-task" } : { action: "none", reason: "waiting" };
 	if (scope !== "active") return { action: "none", reason: scope };
 	if (!f.route) return { action: "none", reason: "no-work" };
-	const a = f.assessment;
 	const settle = f.type === "agent_before_settle";
 	const follow = !settle && f.hasToolResults;
-	const { maxAssistantTurns, maxToolCalls, maxAutoContinue } = f.limits;
-	const lastTurn = a.counts.assistantTurns + 1 >= maxAssistantTurns ||
-		(maxToolCalls !== undefined && a.counts.toolCalls + 1 >= maxToolCalls);
 	const canRemind = f.attempts < maxAutoContinue;
 	if (f.handoff) {
 		// A tool error already gets a natural follow-up. Only an immediate text

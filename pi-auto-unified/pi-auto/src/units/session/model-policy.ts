@@ -10,7 +10,7 @@ import type { ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
 import {
 	CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE, continueInstruction, handoffCorrection,
-	handoffInstruction, turnWarning, waitWarning,
+	handoffInstruction, reportTurnWarning, turnWarning, waitWarning,
 } from "../../policy/model-text.ts";
 import { boundaryHold, boundaryScope, decideModelBoundary, type BoundaryMode, type QueueFacts } from "../../policy/model-boundary.ts";
 import { callsOf, canContinue, stalledHandoff, TASK } from "./branch.ts";
@@ -224,7 +224,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			event.continue || queuedReminder || s.phase !== "active" || ["error", "aborted", "length"].includes(s.lastAssistant?.stopReason));
 
 		// Preserve the order of host probes. Do not consult Auto or the tool registry
-		// for a boundary that is already owned; passive warnings need no route.
+		// for a boundary that is already owned.
 		const warningTypes = [TURN_WARNING_TYPE, WAIT_WARNING_TYPE];
 		const pendingMessages = event.context?.pendingMessages ?? [];
 		const hasPending = !inactive && (ctx.hasPendingMessages?.() || pendingMessages.length);
@@ -244,7 +244,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			warningSeen: s.entries.some(e => e.type === "custom_message" && warningTypes.includes(e.customType)),
 		};
 		const scope = boundaryScope(facts);
-		const target = scope === "active" ? route(pi, ctx, config) : undefined;
+		const target = scope === "active" || scope === "turn-warning" ? route(pi, ctx, config) : undefined;
 		// The owner probe can change the queue. Recheck only for a task warning.
 		const queue = scope !== "task-warning" ? base.queue : (ctx.hasPendingMessages?.() || pendingMessages.length) ? "messages" : "empty";
 		// Reading a pointer produces a tool result, not a new request for another hint.
@@ -261,8 +261,8 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		switch (decision.action) {
 			case "none": return;
 			case "warning":
-				if (decision.reason === "assistant-turns") steer(TURN_WARNING_TYPE, turnWarning);
-				else steer(WAIT_WARNING_TYPE, waitWarning(s.a));
+				if (decision.reason === "waiting-task") steer(WAIT_WARNING_TYPE, waitWarning(s.a));
+				else steer(TURN_WARNING_TYPE, decision.reason === "report-only" ? reportTurnWarning : turnWarning);
 				return;
 			case "handoff":
 				steer(HANDOFF_TYPE, handoffInstruction(s.a, decision.route));

@@ -42,6 +42,8 @@ test("bound worker: hand off only at a safe threshold, never extend into unrelat
     [{ ...follow, rounds: 99 }, handoff("report")], [{ ...follow, rounds: 100 }, none("budget")],
     [{ ...threshold, handoff: "submitted" }, none("handoff")],
     [{ ...threshold, waitingForTask: true }, warning("waiting-task")],
+    [{ ...follow, mode: "wait", rounds: 92 }, warning("assistant-turns")],
+    [{ ...follow, mode: "wait", rounds: 99 }, warning("report-only")],
   ]);
 });
 

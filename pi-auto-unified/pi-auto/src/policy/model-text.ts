@@ -25,7 +25,8 @@ export function formatGuardStatus(a: Assessment, config: ModelPolicy) {
   return `${config.label} 轮 ${c.assistantTurns}/${maxRounds} 工 ${toolCount(c.toolCalls, config)} 用 ${c.userTurns}${warn ? " ⚠" : ""}${shortTag}`;
 }
 
-export const turnWarning = "【pi-auto 轮次预警】请收尾并回报进度，无需交接或续轮。";
+export const turnWarning = "【pi-auto 轮次预警】请快速收尾，做不完交接";
+export const reportTurnWarning = "【pi-auto 轮次预警】请快速收尾，直接回报进度和未完成项。";
 
 // 只报触发项，累计读数留给 context_usage 和 /astra-guard。
 const labels: Record<string, string> = { assistant_turns: "轮次", tool_calls: "工具调用", context_tokens: "上下文" };
