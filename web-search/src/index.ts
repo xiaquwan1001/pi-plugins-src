@@ -55,6 +55,7 @@ export default function (pi: ExtensionAPI) {
 		const result = await pi.exec(command, args, { timeout: options?.timeoutMs });
 		return { code: result.code, stdout: result.stdout };
 	};
+	// Install the runner only. Resolve providers on use or explicit status/test, never at session_start.
 	setKeyringRunner(keyringRunner);
 
 	// Session-level memory (plan C): domains whose extraction failed for
@@ -123,7 +124,6 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const parts = args.trim().split(/\s+/).filter(Boolean);
 			const action = (parts[0] ?? "status").toLowerCase();
-			const config = loadConfig(ctx.cwd);
 
 			if (action === "help") {
 				ctx.ui.notify(
@@ -144,6 +144,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (action === "status") {
+				const config = loadConfig(ctx.cwd);
 				const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
 				const lines = providers.map((provider, index) => providerSummary(provider, runtimes[index]));
 				ctx.ui.notify(`Web-search providers:\n${lines.join("\n")}\ndefault: ${config.defaultProvider ?? "auto"}\nenv: ${GLOBAL_ENV_PATH}`, "info");
@@ -184,6 +185,7 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.notify(`Unknown provider "${providerId}".`, "error");
 					return;
 				}
+				const config = loadConfig(ctx.cwd);
 				const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 				const lines: string[] = [];
 				for (const provider of targets) {
@@ -209,15 +211,6 @@ export default function (pi: ExtensionAPI) {
 
 			ctx.ui.notify(`Unknown action "${action}". Try /websearch help.`, "error");
 		},
-	});
-
-	pi.on("session_start", async (_event, ctx) => {
-		const config = loadConfig(ctx.cwd);
-		const runtimes = await Promise.all(providers.map((provider) => resolveRuntime(provider.id, config)));
-		const configured = providers.filter((provider, index) => provider.configured(runtimes[index]));
-		if (configured.length === 0) {
-			ctx.ui.notify("web-search: no provider configured. AnySearch works anonymously; run /websearch help to add keys.", "warning");
-		}
 	});
 }
 

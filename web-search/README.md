@@ -117,6 +117,11 @@ reports the attempts made so far. Without it, `auto` could burn ~7×65 s when th
 
 ## Configuration
 
+The extension does not check credentials at import, registration or session startup. Instead of a
+startup warning, use `/websearch status` or `web_providers` (list) to inspect configuration. The first
+search, fetch or explicit check pays the lookup cost: a named provider uses only its credentials,
+while auto selection and full listings can resolve all providers.
+
 **Recommended: the system keyring.** Credentials stored in libsecret (GNOME
 keyring) are read through `secret-tool` and take precedence over every env
 file. `/websearch key …` and `websearch key …` write here when keyring access
