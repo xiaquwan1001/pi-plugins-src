@@ -37,11 +37,9 @@ See [catalog.json](catalog.json) or run `pi-ecosystem list` for current membersh
 
 - **entry**: the directory itself, not a dependency-only library.
 - **core**: general-purpose plugins. **optional**: add for specific project or service workflows.
-- **Explicit only**: optional packages with a `conflictsWith` list are omitted from bulk adds and missing counts.
-  Use `pi-ecosystem add pi-sudo-gate` only if no other package provides `sudo_exec`.
-  A declared `@pi-archimedes/sudo` blocks that selection; doctor warns if both are declared.
 - **lib**: dependency-only; **retired**: compatibility records, never recommended.
   Neither is accepted by `add`, including by explicit name.
+  Remove old `pi-sudo-gate` declarations from personal and project settings. Hub does not require a replacement.
 - Split-out repos (`wechat-gateway-cli`, `mcp-stdio-server`, `web-search-core`,
   `pi-hub-client`, and deprecated `pi-hub-status`) live outside this catalog.
 

@@ -28,8 +28,6 @@
     "pi-session-jsonl/index.d.mts",
     "pi-session-inject/src/**/*.mts",
     "pi-notify-core/index.d.mts",
-    "pi-sudo-gate/extensions/**/*.ts",
-    "pi-sudo-gate/index.d.mts",
     "pi-bash-guard/index.d.mts",
     "pi-bash-timeout/extensions/**/*.ts",
     "pi-bash-timeout/src/**/*.ts",

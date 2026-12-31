@@ -156,7 +156,10 @@ export function doctorReport(report, { exists = fs.existsSync } = {}) {
 	const level = (lvl, subject, message) => checks.push({ level: lvl, subject, message });
 	for (const { entry, installed } of report.installed) {
 		const conflict = declaredConflict(entry, report);
-		if (conflict) level("warn", entry.npm, `conflicts with declared package ${conflict}; choose only one provider`);
+		if (conflict) {
+			const advice = entry.tier === "retired" ? "remove the retired declaration" : "choose only one provider";
+			level("warn", entry.npm, `conflicts with declared package ${conflict}; ${advice}`);
+		}
 		if (entry.tier === "retired") level("warn", entry.npm, "retired package still declared");
 		if (!installed.path) {
 			level("skip", entry.npm, `cannot verify dependencies of a ${installed.kind} source without an install path`);

@@ -130,7 +130,6 @@ function main(argv) {
 }
 
 function commandFor(entry) {
-	if (entry.tier === "retired") throw new Error(`${entry.npm} is retired; do not enable it`);
 	if (entry.kind === "lib") throw new Error(`${entry.npm} is dependency-only; installing it by hand is not needed`);
 	return { npm: entry.npm, command: ["pi", "install", installSpec(entry)] };
 }
@@ -141,10 +140,11 @@ function selectNames(report, names, tier) {
 	return names.map((name) => {
 		const entry = findEntry(catalog, name);
 		if (!entry) throw new Error(`unknown package: ${name} (run: pi-ecosystem list)`);
+		const command = commandFor(entry);
 		if (entry.conflictsWith && name !== entry.npm) throw new Error(`use the exact package name: ${entry.npm}`);
 		const conflict = declaredConflict(entry, report);
 		if (conflict) throw new Error(`${entry.npm} conflicts with declared package ${conflict}; choose only one provider`);
-		return commandFor(entry);
+		return command;
 	});
 }
 

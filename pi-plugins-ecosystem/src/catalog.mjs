@@ -93,6 +93,7 @@ export function installable(catalog, tiers = TIERS) {
 
 /** `npm:<name>` for one entry (version is deliberately not bound). */
 export function installSpec(entry) {
+	if (entry.tier === "retired") throw new Error(`${entry.npm} is retired; do not enable it`);
 	return `npm:${entry.npm}`;
 }
 

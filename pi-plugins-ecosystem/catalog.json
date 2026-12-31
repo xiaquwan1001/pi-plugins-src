@@ -65,12 +65,12 @@
       "dir": "pi-sudo-gate",
       "npm": "pi-sudo-gate",
       "kind": "plugin",
-      "tier": "optional",
+      "tier": "retired",
       "loadsAs": [
         "extension",
         "lib"
       ],
-      "summary": "Explicit install only: interactive sudo approval. Do not combine with another sudo_exec provider.",
+      "summary": "Retired: remove legacy sudo_exec declarations for this package. Hub does not require it.",
       "requires": [],
       "conflictsWith": [
         "@pi-archimedes/sudo"

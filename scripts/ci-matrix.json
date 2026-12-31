@@ -11,7 +11,6 @@
   {"pkg": "pi-session-inject", "cmd": "validate", "apt": ""},
   {"pkg": "pi-project-rules", "cmd": "validate", "apt": ""},
   {"pkg": "pi-notify-core", "cmd": "validate", "apt": ""},
-  {"pkg": "pi-sudo-gate", "cmd": "validate", "apt": ""},
   {"pkg": "pi-auto-core", "cmd": "validate", "apt": ""},
   {"pkg": "pi-auto", "cmd": "validate", "apt": ""},
   {"pkg": "pi-undo", "cmd": "validate", "apt": ""},

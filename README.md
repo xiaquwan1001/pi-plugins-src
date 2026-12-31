@@ -42,12 +42,11 @@ node scripts/check-catalog.mjs --check                   # 核对仓内目录
 | [pi-taskboard](pi-taskboard/README.md) | `pi-taskboard` | 用 SQLite 管理任务、租约和派发。首次写入会迁移到 v11；升级前请核对所有写端和同步端。 |
 | `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
 | `pi-notify-core` | `pi-notify-core` | 统一通知核心（L1 库）：normalizeNotificationEvent（事件契约/互斥校验）/ planNotification（deliver/queue/spawn/wake/reject/drop 纯决策… |
-| `pi-sudo-gate` | `pi-sudo-gate` | 插件侧 sudo 审批门（替代 hub 侧 Unix socket sudo bridge）：两步 ctx.ui.confirm 准入 + ctx.ui.input 取密码（须确认 masked/sensitive 两项能力），不建 socket；拒绝/取消/超时/非 TLS 非本机 403 一律 fail-closed… |
 | `pi-project-rules` | `pi-project-rules` | 项目自注册规则：校验准则文档、引导工具调用、保护规则文件；Shell 引号与 heredoc 遮蔽复用 `pi-bash-guard`。 |
 | `pi-pool-signal` | `pi-pool-signal` | 只读模型池网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 pool_signal… |
 | [pi-last-report](pi-last-report/README.md) | `pi-last-report` | 用 `last_report` 或 `pi-last-report/service` 只读查询其他会话的正式汇报。 |
 
-已退役的 `pi-reload-queue` 只在目录里提示旧配置。`pi-sudo-gate` 需点名安装，与 `@pi-archimedes/sudo` 二选一。
+`pi-reload-queue` 和 `pi-sudo-gate` 已退役。目录只识别旧配置，请从个人或项目的 `settings.json` 移除对应声明。Hub 不依赖 `pi-sudo-gate`，无需补装替代插件。
 
 装一个活跃插件：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。
 

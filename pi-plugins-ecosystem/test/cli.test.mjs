@@ -62,7 +62,7 @@ test("add excludes retired packages by name, tier and --all; --all uses the sele
 	assert.equal(named.stdout, "");
 });
 
-test("sudo is explicit-only and add checks both settings scopes before any install", (t) => {
+test("retired sudo cannot be added even by name; doctor still detects old declarations across scopes", (t) => {
 	const agent = emptyAgent();
 	t.after(() => fs.rmSync(agent, { recursive: true, force: true }));
 	const cli = (...args) => run([...args, "--cwd", agent], agent);
@@ -71,16 +71,22 @@ test("sudo is explicit-only and add checks both settings scopes before any insta
 		assert.equal(result.status, 0, result.stderr);
 		assert.doesNotMatch(result.stdout, /pi-sudo-gate/);
 	}
-	assert.equal(cli("add", "sudo").status, 2);
-	assert.match(cli("add", "pi-sudo-gate").stdout, /pi install npm:pi-sudo-gate/);
+	const rejectsRetired = (...names) => {
+		const result = cli("add", ...names);
+		assert.equal(result.status, 2);
+		assert.equal(result.stdout, "");
+		assert.match(result.stderr, /pi-sudo-gate is retired/);
+	};
+	rejectsRetired("sudo");
+	rejectsRetired("pi-sudo-gate");
 	fs.mkdirSync(path.join(agent, ".pi"));
 	fs.writeFileSync(path.join(agent, ".pi", "settings.json"), JSON.stringify({ packages: [{ source: "npm:@pi-archimedes/sudo@1.0.0" }] }));
-	const result = cli("add", "pi-mailbox", "pi-sudo-gate");
-	assert.equal(result.status, 2);
-	assert.equal(result.stdout, "");
-	assert.match(result.stderr, /conflicts with declared package @pi-archimedes\/sudo/);
-	fs.writeFileSync(path.join(agent, "settings.json"), JSON.stringify({ packages: ["npm:pi-sudo-gate"] }));
-	assert.match(cli("doctor").stdout, /warn +pi-sudo-gate: conflicts with declared package @pi-archimedes\/sudo/);
+	rejectsRetired("pi-mailbox", "pi-sudo-gate");
+	fs.writeFileSync(path.join(agent, "settings.json"), JSON.stringify({ packages: ["npm:pi-sudo-gate@0.3.0"] }));
+	assert.match(cli("status").stdout, /retired but still declared: pi-sudo-gate/);
+	const doctor = cli("doctor");
+	assert.match(doctor.stdout, /warn +pi-sudo-gate: retired package still declared/);
+	assert.match(doctor.stdout, /warn +pi-sudo-gate: conflicts with declared package @pi-archimedes\/sudo/);
 });
 
 test("doctor exits 0 on a healthy-ish machine, 1 when a declared path is gone", () => {

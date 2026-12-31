@@ -1,7 +1,7 @@
 ## Unreleased
 
 - 目录移除已吸收的来源闸、名册中间库；保留已归档的 reload 退役提示，补齐项目规则的 Bash 判据依赖。
-- `pi-sudo-gate` 改为可选、仅点名安装。检测到 `@pi-archimedes/sudo` 声明时拒绝重复选择，已并存时 doctor 告警。
+- `pi-sudo-gate` 退役，拒绝点名和批量安装；保留旧声明及重复 `sudo_exec` 提供方的诊断。
 
 ## 0.4.0 — 2026-12-31
 

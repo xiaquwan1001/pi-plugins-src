@@ -27,7 +27,6 @@
     "pi-taskboard",
     "pi-session-inject",
     "pi-notify-core",
-    "pi-sudo-gate",
     "pi-project-rules",
     "pi-pool-signal",
     "pi-last-report"
