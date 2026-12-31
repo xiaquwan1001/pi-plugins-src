@@ -10,7 +10,7 @@ import { completeBoundary, extractDispatchTasks, path, project } from "./branch.
 import { childSummary, EXTENSION, launchTools, registerChildren, REQUEST, type Child, type Register } from "./children.ts";
 import { loadKnownSecrets } from "./known-values.ts";
 import type { BranchSnapshot, BranchState, Target } from "./model-branch-state.ts";
-import { displayName, notify, recovery, reportOnly } from "./model-command.ts";
+import { displayName, notify, recovery, reportOnly, route } from "./model-command.ts";
 import type { Assistant } from "./model-request.ts";
 
 function block(reason: string, terminate = true) { return { block: true, terminate, reason: displayName + "：" + reason }; }
@@ -159,7 +159,7 @@ export function createModelGuards(pi: ExtensionAPI, config: ModelPolicy, options
 		review(ctx, risk.action);
 		const hints: string[] = [];
 		if (s.task && ["handed-off", "blocked", "interrupted", "completed"].includes(s.task.state)) hints.push(`任务状态为 ${s.task.state}，请核查授权和进度。`);
-		const report = reportOnly(ctx);
+		const report = reportOnly(ctx) && (name !== "session_handoff" || route(pi, ctx, config) !== "worker");
 		const dispatch = launchTools.has(name) || name === "spawn_peer_session";
 		if (s.handoff === "submitted" || dispatch || (name === "session_handoff" && (s.handoff === "refused" || report))) hints.push(s.advice);
 		if (name === "session_handoff" && (report || batch.batchSize > 1 || event.parentToolCallId)) hints.push("请由主会话单独提交交接，避免并行或嵌套调用。");

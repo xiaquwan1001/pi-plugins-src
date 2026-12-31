@@ -22,8 +22,12 @@ It does not change Pi’s configured default.
 Human entry point:
 `/handoff-new [brief text]`.
 
-These exits are for the session responsible for the project. A dispatched taskboard worker stays in
-its assigned run and uses the reporting commands in its brief. Do not hand off, re-claim or delegate that assignment.
+**Taskboard workers:** use the reporting commands in the current brief, not the project exits below.
+If the reminder offers worker handoff and authorized work and budget remain, call `session_handoff`
+alone. Omit the model. Include progress, evidence, remaining budget, boundaries and next steps, not
+old reporting commands or credentials. Stop when accepted. The replacement must first verify the new
+binding with the heartbeat in its fresh brief. Never re-claim, delegate or block just because of the
+context limit. If handoff is unavailable or uncertain, report the gap; do not write a shared handoff file.
 
 ## When to use it
 
@@ -110,7 +114,7 @@ Do not run the same work in the old and replacement sessions. If ownership is un
 
 | Work in progress | Check before continuing |
 |---|---|
-| Taskboard worker | Match the brief to `taskboard show <id> --json`: task ID, attempt, state, transport and worker. For headless, the spawned `runId` is the worker session (`task.report.session`), not the dispatcher’s `sessionId`. |
+| Taskboard worker | Match the brief to `taskboard show <id> --json`: task ID, attempt, state, transport and worker. For headless use the **current** `task.report.session`, not the dispatcher’s `sessionId` or a superseded `runId`. A `dispatch.handoff` changes the worker without changing the attempt. |
 | Peer session | Check its session ID, latest report and artifacts. A quiet session is not proof of completion. |
 | Auto timer or background command | If available, use `auto_timer({action:"list"})` or `auto_bg({action:"list"})` and check logs. A missing wakeup does not mean the command stopped. |
 | Existing pi-subagents job | Check saved receipts for the originating session, latest run ID and any continuation. Do not reopen the old session to check status. |

@@ -3,7 +3,7 @@ import type { Assessment, ModelPolicy } from "pi-auto-core/model-policy";
 
 const policyDoc = fileURLToPath(new URL("../../docs/model-policy.md", import.meta.url));
 
-export type HandoffRoute = "tool" | "manual" | "report";
+export type HandoffRoute = "tool" | "manual" | "report" | "worker";
 // Persisted custom types must still suppress duplicate reminders after upgrade.
 export const HANDOFF_TYPE = "pi-astra-guard:handoff";
 export const TURN_WARNING_TYPE = "pi-astra-guard:turn-warning";
@@ -46,7 +46,11 @@ export function waitWarning(a: Assessment) {
 
 /** 只提示当前路径；参数细则由工具声明提供，纠错按实际拒收结果提示。 */
 export function handoffInstruction(a: Assessment, route: HandoffRoute = "tool") {
-  const header = `${route === "tool" ? HANDOFF_MARKER : "【pi-auto 收尾】"}${threshold(a)}。`;
+  const header = `${route === "tool" || route === "worker" ? HANDOFF_MARKER : "【pi-auto 收尾】"}${threshold(a)}。`;
+  if (route === "worker") {
+    return header + "已完成按原约定验收回报；无授权、预算不足或真阻塞时回报停止。到线本身不是 block 理由。\n" +
+      "否则单独调用 session_handoff({goal, brief, acceptance}) 接续原任务，写明改动、实测、下一步和剩余预算，不抄旧回报命令。受理即停，不重领、不派单。";
+  }
   if (route === "report") {
     return header + "只向派发方报告改动、实测结果、缺口和副作用；不换会话、不派发。";
   }
@@ -81,11 +85,13 @@ export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, met
     child
       ? "- 受派任务遵守授权、只读及输出约定；到线只回报进展、证据、缺口和副作用。不换会话、不写共享交接文件、不派发。"
       : submitted ? `- ${submitted}`
+      : route === "worker"
+        ? "- 只做受派任务，遵守原授权、预算及输出约定。到线未完成且预算允许时单独调用 session_handoff 接续同一任务；不重领、不派单、不写共享交接文件。"
       : route === "tool"
         ? "- 收到交接提醒即收尾。仅在授权工作未完成且预算允许时单独调用 session_handoff。"
         : "- 到线按提醒收尾；需手动交接时只回复五节内容，不另写 HANDOFF.md。",
     "- 保护凭据和私有代码。",
-    ...(!child && !submitted ? ["- 子任务设预算与检查点；在途等待，完成验收，失败先核查，不重派。"] : []),
+    ...(!child && route !== "worker" && !submitted ? ["- 子任务设预算与检查点；在途等待，完成验收，失败先核查，不重派。"] : []),
     ...(meter ? ["- 本地用量查 context_usage。"] : []),
     `- 上游要求（按需）：${policyDoc}`,
   ].join("\n");

@@ -1,8 +1,8 @@
 /** `session_handoff` 工具注册面（schema / 文案 / execute）。 */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import type { HandoffSubmitResult } from "../../src/provider.ts";
+import type { HandoffSubmitResult, WorkerTransfer } from "../../src/provider.ts";
 import type { HandoffRuntime } from "./runtime.ts";
 
 function refusal(result: Extract<HandoffSubmitResult, { ok: false }>, first: boolean, currentModel?: string) {
@@ -40,7 +40,31 @@ function refusal(result: Extract<HandoffSubmitResult, { ok: false }>, first: boo
 	};
 }
 
+// The session-local bus lets Auto discover the joint capability without a
+// dependency on either package. A plain print host, missing/old Taskboard,
+// or inherited Hub environment must never accidentally route to Hub.
+function workerTransfer(pi: ExtensionAPI, ctx: ExtensionContext) {
+	if (ctx.mode !== "print" || process.env.PI_TASKBOARD_WORKER !== "1") return;
+	const query = { mode: ctx.mode, cwd: ctx.cwd, sessionId: ctx.sessionManager.getSessionId(), transfer: undefined as WorkerTransfer | undefined };
+	pi.events?.emit?.("pi-taskboard:worker-handoff:v1", query);
+	if (typeof query.transfer === "function") return query.transfer;
+}
+
+function standalone(ctx: ExtensionContext, id: string) {
+	const last = ctx.sessionManager.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant");
+	if (last?.type !== "message" || last.message.role !== "assistant") return false;
+	const calls = last.message.content.filter(c => c.type === "toolCall");
+	return calls.length === 1 && calls[0].id === id && calls[0].name === "session_handoff";
+}
+
 export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): void {
+	if (process.env.PI_TASKBOARD_WORKER === "1") {
+		pi.events?.on?.("pi-agent-handoff:worker:v1", data => {
+			if (data && typeof data === "object" && "ctx" in data && data.ctx && workerTransfer(pi, data.ctx as ExtensionContext)) {
+				Object.assign(data, { available: true });
+			}
+		});
+	}
 	pi.registerTool({
 		name: "session_handoff",
 		label: "Session Handoff",
@@ -83,7 +107,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				}),
 			),
 		}),
-		async execute(_id, params, _signal, _onUpdate, ctx) {
+		async execute(id, params, signal, _onUpdate, ctx) {
 			const brief = String(params.brief ?? "").trim();
 			const done = String(params.done ?? "").trim();
 			const todo = String(params.todo ?? "").trim();
@@ -97,7 +121,16 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
 			// brief 优先；只有 done/todo/human 时走 kind:"renew"（brief 由本包按三段事实合成）；全空 ⇒ provider 报 no-brief。
 			const kind = brief ? "tool" : done || todo || human ? "renew" : "tool";
+			let transfer: WorkerTransfer | undefined;
+			if (process.env.PI_TASKBOARD_WORKER === "1") {
+				transfer = workerTransfer(pi, ctx);
+				if (!transfer || !standalone(ctx, id)) {
+					return refusal({ ok: false, reason: transfer ? "worker-not-standalone" : "worker-unbound",
+						message: "仅绑定有效的独立 worker 可单独交接。未转移任务，停手核查并按原约定回报。" }, false);
+				}
+			}
 			const result = await runtime.provider.submit(ctx, {
+				...(transfer ? { worker: { transfer, signal } } : {}),
 				kind,
 				brief,
 				goal,
@@ -113,6 +146,14 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				return refusal(result, first, ctx.model && `${ctx.model.provider}/${ctx.model.id}`);
 			}
 			runtime.usedThisRun = true;
+			if (result.provider === "taskboard") {
+				const text = result.delivered ? "已换绑并写入接班进程的启动指针。" : "已换绑，启动指针投递未确认；由派发方核查。";
+				return {
+					content: [{ type: "text" as const, text: `${text}接班会话：${result.sessionId}。旧会话立即停手，勿再回报或重派。` }],
+					details: { provider: result.provider, toSessionId: result.sessionId, briefFile: result.briefFile, delivered: result.delivered },
+					terminate: true,
+				};
+			}
 			if (result.provider === "hub") {
 				const target = result.sessionId ?? "unknown";
 				const lines = [`Handoff accepted: kickoff delivered to session ${target}${result.model ? ` (model ${result.model})` : ""}.`];

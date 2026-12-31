@@ -194,6 +194,14 @@ worker brief 落盘：
 - brief 路径写入 lease/event，`show` 可查。
 - worker 必须自行 `done/fail/block`；未收口由 lease TTL reap。
 
+### Headless worker 交接
+
+独立的 `pi -p` worker 到线、有授权的工作未完成且预算允许时，按 Auto 提示单独调用 `session_handoff({goal, brief, acceptance})`，不指定新模型。brief 交代实测、未提交改动、下一步、范围和剩余预算，不复制旧回报命令。已完成按原约定验收回报；不能把到线本身当作阻塞，也不允许再派单。需同一 Pi 中加载兼容的 Taskboard、Agent Handoff 和 Auto，且工具可用。手动认领、成员槽、peer、普通 print 和子代理没有此通道。
+
+- [交接实现](../src/core/worker-handoff.mjs) 核对当前本机进程、cwd、Pi 会话、运行标记、派发编号、任务和有效租约。从数据库重建原指令和验收，附本次交接内容与新编号（不叠加历次 brief）。只给接班进程写一个文件指针，接手先按新命令 heartbeat，失败停手。自定义 Pi 启动器须保留 PID、接受 stdin 提示，且不能在空输入时自行执行任务。
+- 旧会话在 `BEGIN IMMEDIATE` 内复核原绑定、任务版本和时限，原子换掉会话、PID、编号及内部租约值，按原 TTL 续租，记录 `dispatch.handoff`。不改变 attempt、进度、资源占用、派发方或回调目标，不产生另一次领取通知。日志仍按 attempt 追加。旧会话失去回报权限，只有最终接手者收口；`show`、`report` 和 `inbox` 跟随最新 worker。
+- 事务提交后才经 stdin 写入指针。失败或竞争落败的进程收到空输入；提交后投递不明则旧会话也不得再写或重派。写入管道不证明接班模型执行成功；核查任务板、日志与实际产物，异常退出沿用 PID / TTL 回收规则。换手审计、标题或父会话关系均不是领取凭据。
+
 ## 6. 触发面
 
 1. **`taskboard` 工具新增 `action:"dispatch"`**（第一版机械入口，在 `execute(ctx)` 内取 `ctx.executeTool`）。

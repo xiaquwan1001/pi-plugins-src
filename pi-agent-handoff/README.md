@@ -307,7 +307,12 @@ version and route configuration. None of these statuses causes a second request 
 
 ## Security and limits
 
-- Session replacement in interactive (TUI) sessions uses `ctx.newSession()`; print and RPC modes without a
+- An independent [Taskboard headless worker](../pi-taskboard/docs/DISPATCH.md#headless-worker-交接) can use
+  the tool alone to continue its own active lease. It inherits the model; no Hub, TUI swap, project marker
+  or general-purpose dispatch is involved. The Taskboard event records the change of writer. A `swapped`
+  audit with `provider:"taskboard"` records the lease transfer, not proof the new model ran. The single
+  brief lives under the Taskboard state root. Old or missing bindings cannot fall back to Hub.
+- Session replacement in interactive (TUI) sessions uses `ctx.newSession()`; other print and RPC modes without a
   hub provider get a clear `not-tui` error. The refusal is not silent and does not cost the brief: the tool
   archives it under `<agentDir>/state/agent-handoff/briefs/` and writes a `via:"tool"` `refuse reason=not-tui`
   audit line. Hub / pi-web sessions run `pi --mode rpc` but use the hub provider below (generic hub sessions

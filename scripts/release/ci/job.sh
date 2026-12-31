@@ -56,7 +56,7 @@ case "$job" in
       scripts/check-installed-versions.test.mjs scripts/bench/test/*.test.mjs
     audit catalog node scripts/check-catalog.mjs --check
     audit doctor python3 bin/pi-plugins doctor --self-test --offline
-    audit handoff node --test pi-auto-unified/autostart/*.test.mjs tests/contracts/handoff-retry.test.mjs
+    audit handoff node --test pi-auto-unified/autostart/*.test.mjs tests/contracts/handoff-retry.test.mjs tests/contracts/worker-handoff.test.mjs
     # A standalone checkout has no sibling repositories. Only their explicit skips are optional.
     if [[ $mode == offline ]]; then
       audit contracts node tests/contracts/contract-check.mjs

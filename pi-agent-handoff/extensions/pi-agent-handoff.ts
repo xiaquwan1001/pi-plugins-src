@@ -13,7 +13,7 @@
  *   4. Lineage is recorded via `parentSession` in the new session header (`--resume` walks back).
  *
  * Boundaries:
- *   - Session replacement only in `ctx.mode === "tui"`; print/RPC modes get a clear error.
+ *   - Only TUI can use newSession. Hub RPC and bound Taskboard print workers have separate transports.
  *   - Subagent child processes do not register the tool (a child must never replace the parent).
  *   - One handoff per run, 15 s debounce, brief between `minBriefChars` and 32 KiB on both channels;
  *     same-session window 30 min (`src/last-handoff.ts`).

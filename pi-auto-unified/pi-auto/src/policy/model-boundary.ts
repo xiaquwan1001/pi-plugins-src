@@ -87,7 +87,7 @@ export function decideModelBoundary(f: ModelBoundaryFacts): Decision {
 	}
 	// Only suggest a project entry point when there is no current task.
 	// A missing user turn alone cannot be made up by an extension message.
-	const canDraft = settle && f.route !== "report" && f.hasUser && canRemind;
+	const canDraft = settle && f.route !== "report" && f.route !== "worker" && f.hasUser && canRemind;
 	if (canDraft && !f.unfinished && f.projectHintAvailable && !a.needsHandoff && a.active && a.short && a.shortReasons.some(r => r !== "user_turns")) {
 		return { action: "continue", reason: "short" };
 	}
@@ -95,7 +95,8 @@ export function decideModelBoundary(f: ModelBoundaryFacts): Decision {
 	if (a.needsHandoff) {
 		if (f.handoffSeen) return { action: "none", reason: "handoff" };
 		if (f.unfinished || follow || (!settle && f.hasToolCalls)) {
-			return { action: "handoff", reason: "threshold", route: f.route === "tool" && lastTurn ? "manual" : f.route };
+			const route = lastTurn && f.route === "worker" ? "report" : lastTurn && f.route === "tool" ? "manual" : f.route;
+			return { action: "handoff", reason: "threshold", route };
 		}
 	} else if (canDraft && f.unfinished) {
 		return { action: "continue", reason: "unfinished" };

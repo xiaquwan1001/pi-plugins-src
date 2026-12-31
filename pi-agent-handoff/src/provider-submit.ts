@@ -118,7 +118,8 @@ export async function submitHandoff(
 	const humanAudit = humanProvided ? { humanProvided: true } : {};
 	const baseFacts = runtime.facts(ctx, input.usedThisRun);
 	// hub 代管 + rpc：能力来自 `GET /v1/sessions`，提交走 `POST /v1/sessions` → prompt →（stopOld）abort（原子）。
-	const hub = await runtime.hubReady(ctx);
+	const worker = input.worker;
+	const hub = worker ? undefined : await runtime.hubReady(ctx);
 	const pending = runtime.getPending();
 	// 已挂着一份待派发的交棒时再提交：**允许覆盖**（上一份是不是刚被取消/失败后回滚放回来的，
 	// 这里分不清），但把「被替换」落一条审计 —— 旧实现里这条覆盖是静默的，事后查不出谁盖了谁。
@@ -157,7 +158,11 @@ export async function submitHandoff(
 		}
 	}
 	// hub 路径把「结构门」换成交接服务本身（`not-tui` 不再否决），brief/去抖/同会话窗仍按本包口径先判。
-	const facts = hub ? { ...baseFacts, mode: "tui" } : baseFacts;
+	// Local workers share a cwd with their dispatcher and siblings. Debounce this
+	// assignment's own chain; don't take or update the workspace TUI clock.
+	const facts = worker ? { ...baseFacts, worker: true, sameSessionAt: undefined,
+		lastHandoffAt: Number((deps.env ?? process.env).PI_TASKBOARD_HANDOFF_AT) || 0,
+	} : hub ? { ...baseFacts, mode: "tui" } : baseFacts;
 	const result = submitOf(facts, { brief });
 	if (!result.ok) {
 		// 结构性不可用（子进程 / 非 TUI）：brief 本身是好的，拒收也要保住它 —— 事后能人工接手。
@@ -187,6 +192,26 @@ export async function submitHandoff(
 		const correctable = inputRefusal && !facts.usedThisRun && !pending && capability(facts).available;
 		return { ok: false, reason: result.reason, message: result.message, briefFile,
 			...(correctable ? { retryAfterCorrection: "brief" as const } : {}) };
+	}
+
+	if (worker) {
+		const model = ctx.model?.provider && ctx.model.id ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+		const inherited = parseHandoffModel(model);
+		const audit = { via, cwd: ctx.cwd, sessionId, provider: "taskboard" as const, briefBytes: result.briefBytes,
+			briefSource: composed.source, goal: clampGoal(input.goal), model, ...humanAudit };
+		if (!inherited || (input.model !== undefined && input.model.trim() !== model)) {
+			appendHandoffAudit(deps.stateDir, { ...audit, event: "refuse", reason: "invalid-model" });
+			return { ok: false, reason: "invalid-model", message: "Worker handoff must inherit the current model.",
+				...(inherited ? { retryAfterCorrection: "model" as const } : {}) };
+		}
+		const moved = await worker.transfer({ brief: result.brief, model: inherited, signal: worker.signal });
+		if (!moved.ok) {
+			appendHandoffAudit(deps.stateDir, { ...audit, event: "refuse", reason: moved.reason });
+			return { ok: false, reason: moved.reason, message: "未转移任务绑定。先核查原租约和派发状态，按原约定回报，不自行派单。" };
+		}
+		appendHandoffAudit(deps.stateDir, { ...audit, event: "swapped", replacementSessionId: moved.sessionId,
+			briefFile: moved.briefFile, kickoffMode: "pointer", modelSource: "inherited", promptFailed: !moved.delivered });
+		return { ...moved, queued: true, provider: "taskboard", model, briefBytes: result.briefBytes };
 	}
 
 	let model: string | undefined;

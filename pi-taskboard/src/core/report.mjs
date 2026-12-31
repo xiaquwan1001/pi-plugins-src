@@ -38,9 +38,9 @@ function parseDetail(raw) {
 export function currentReportRef(db, taskId) {
 	const row = db.prepare(
 		`SELECT event, attempt, detail FROM events WHERE task_id = ? AND event IN
-		 ('claim','dispatch.spawned','dispatch.reserved','release','retry','unblock') ORDER BY id DESC LIMIT 1`,
+		 ('claim','dispatch.spawned','dispatch.handoff','dispatch.reserved','release','retry','unblock') ORDER BY id DESC LIMIT 1`,
 	).get(taskId);
-	if (row?.event === "dispatch.spawned") return reportRefOfRow(row).ref;
+	if (row?.event === "dispatch.spawned" || row?.event === "dispatch.handoff") return reportRefOfRow(row).ref;
 	if (row?.event !== "claim") return null;
 	const session = parseDetail(row.detail)?.sessionId;
 	// An arbitrary --session-id is not a file selector for last_report.
@@ -50,7 +50,7 @@ export function currentReportRef(db, taskId) {
 
 function dispatchRows(db, taskId) {
 	return db
-		.prepare("SELECT attempt, detail FROM events WHERE task_id = ? AND event = 'dispatch.spawned' ORDER BY id DESC")
+		.prepare("SELECT attempt, detail FROM events WHERE task_id = ? AND event IN ('dispatch.spawned','dispatch.handoff') ORDER BY id DESC")
 		.all(taskId);
 }
 
@@ -70,7 +70,7 @@ function reportRefOfRow(row) {
 
 /**
  * 从持久 events 读「最新一条成功派发」的 worker session，供 lease 删除后仍可查汇报。
- * 只看最新一条 dispatch.spawned：若它的 transport 不支持汇报（如 subagent 的 runId 不是 pi
+ * 只看最新一次 dispatch.spawned / dispatch.handoff：若它的 transport 不支持汇报（如 subagent 的 runId 不是 pi
  * sessionId），返回 null，不向更早事件回退（旧 attempt 的会话不能冒充当前 attempt 的汇报）。
  */
 export function taskReportRef(db, taskId) {
@@ -85,9 +85,9 @@ export function taskReportRef(db, taskId) {
  *
  * attempt 语义：
  * - 传入 attempt：只看行内 attempt（detail.attempt ?? row.attempt）等于该值的事件，取其中
- *   最新一条「可汇报」的 dispatch.spawned（同一 attempt 内若最新事件不可汇报，可继续找更早的
+ *   最新一条「可汇报」的派发或换手（同一 attempt 内若最新事件不可汇报，可继续找更早的
  *   同 attempt 事件）；没有匹配则返回 null。
- * - 未传 attempt：只看最新一条 dispatch.spawned 且必须可汇报，否则返回 null（与
+ * - 未传 attempt：只看最新一次派发或换手且必须可汇报，否则返回 null（与
  *   taskReportRef 同口径，不向更早事件回退）。
  */
 export function reportForTask(db, taskId, { attempt } = {}) {

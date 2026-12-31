@@ -133,7 +133,7 @@ function workerKickoff(briefPath) {
 }
 
 /** 本地独立 pi 进程（`pi -p` detached）：用普通消息，避免 Pi 展开 @文件。 */
-async function spawnHeadless({ task, briefPath, attempt, env, bin }) {
+export async function spawnHeadless({ task, briefPath, attempt, workerRef, env, bin, replacement }) {
 	const resolved = bin ?? resolveHeadlessBin(env);
 	if (!resolved) {
 		return { kind: "failure", retryable: false, reasonCode: "pi-missing", message: "pi binary not found (set PI_TASKBOARD_PI_BIN)" };
@@ -165,16 +165,26 @@ async function spawnHeadless({ task, briefPath, attempt, env, bin }) {
 		PI_TASKBOARD_TASK_ID: task.id,
 		PI_TASKBOARD_ATTEMPT: String(attempt),
 		PI_TASKBOARD_RUN_ID: sessionId,
+		PI_TASKBOARD_WORKER_REF: workerRef,
 		...(task.board ? { PI_TASKBOARD_BOARD: task.board } : {}),
 	});
-	const args = ["-p", "--session-id", sessionId, "--name", `taskboard:${task.id}:a${attempt}`, workerKickoff(briefPath)];
+	// A replacement gets *no prompt* until the old owner has committed the swap.
+	// Pi -p consumes stdin before runPrintMode. EOF alone starts no model turn.
+	const args = ["-p", "--session-id", sessionId, "--name", `taskboard:${task.id}:a${attempt}`];
+	if (replacement) {
+		workerEnv.PI_TASKBOARD_HANDOFF_AT = String(replacement.at);
+		args.push("--provider", replacement.provider, "--model", replacement.id);
+	} else {
+		delete workerEnv.PI_TASKBOARD_HANDOFF_AT;
+		args.push(workerKickoff(briefPath));
+	}
 	let child;
 	try {
 		child = spawn(resolved, args, {
 			cwd: task.cwd,
 			env: workerEnv,
 			detached: true,
-			stdio: ["ignore", fd, fd],
+			stdio: [replacement ? "pipe" : "ignore", fd, fd],
 		});
 	} catch (error) {
 		try {
@@ -184,6 +194,8 @@ async function spawnHeadless({ task, briefPath, attempt, env, bin }) {
 		}
 		return { kind: "failure", retryable: true, reasonCode: "spawn-error", message: String(error?.message ?? error) };
 	}
+	// A failed exec / early exit can also close the input pipe asynchronously.
+	child.stdin?.on("error", () => {});
 	const spawned = await new Promise((resolve) => {
 		let settled = false;
 		const finish = (value) => {
@@ -229,6 +241,14 @@ async function spawnHeadless({ task, briefPath, attempt, env, bin }) {
 		workerProcStart: proc ?? null,
 		workerSessionId: sessionId,
 		logPath: logFile,
+		...(replacement ? {
+			cancel: () => child.stdin.end(),
+			deliver: () => new Promise(resolve => {
+				if (!child.stdin.writable) return resolve(false);
+				child.stdin.once("error", () => resolve(false));
+				child.stdin.end(workerKickoff(briefPath), error => resolve(!error));
+			}),
+		} : {}),
 	};
 }
 
@@ -292,15 +312,22 @@ export async function autoDispatchAfterWrite(input = {}, opts = {}) {
 }
 
 /** All transports share this model-visible brief. Only pass a public dispatch generation. */
-export function buildWorkerBrief(task, { attempt, workerRef }) {
+export function buildWorkerBrief(task, { attempt, workerRef, transport, continuation }) {
 	const cliPath = path.resolve(import.meta.dirname, "../../bin/taskboard.mjs");
 	const lines = [
 		`# ${task.title}`,
 		`${task.role ?? "worker"} · attempt=${attempt} · cwd: ${task.cwd}`,
 		"已绑定，不重领、不等锁或依赖、不再派单或启动子代理。绑定失效或非 doing，立即停手并报告派发方，勿改文件或换身份。",
 	];
+	if (transport === "headless") {
+		lines.push("到线本身不是阻塞。若提醒允许交接且任务未完、授权与预算允许，单独调用 session_handoff 接续本任务；不要复制回报命令。受理即停。");
+	}
 	if (task.spec) lines.push("", String(task.spec));
 	if (task.acceptance) lines.push("", `验收判据：${task.acceptance}`);
+	if (continuation) {
+		lines.push("", `## 上一会话交接（进度 ${task.progress}%）`, continuation,
+			"", "仍受原任务范围与预算限制。先用下方新绑定 heartbeat 核验归属，成功后再继续；只用本次的回报命令。");
+	}
 	lines.push(
 		"",
 		`本会话 bash：taskboard <动作> ${task.id} --worker ${workerRef} [参数]`,
@@ -1000,7 +1027,7 @@ function reserveCandidate(db, {
 		const token = crypto.randomBytes(16).toString("hex");
 		const workerRef = newWorkerRef(attempt);
 		const briefPath = workerBriefPath(env, task.id, workerRef);
-		const briefContent = buildWorkerBrief(task, { attempt, workerRef });
+		const briefContent = buildWorkerBrief(task, { attempt, workerRef, transport });
 		const changed = db
 			.prepare(
 				"UPDATE tasks SET state = 'reserved', attempt = ?, last_token = ?, queue_reason = NULL, version = version + 1, updated_at = ? WHERE id = ? AND state = 'todo' AND version = ?",
@@ -1077,6 +1104,7 @@ function reserveCandidate(db, {
 				token,
 				briefPath,
 				briefContent,
+				workerRef,
 				owner: identity.owner,
 				sessionId: identity.sessionId,
 				pid: identity.pid,
@@ -1092,7 +1120,7 @@ function reserveCandidate(db, {
 		};
 	});
 }
-function writeBriefFile(file, content) {
+export function writeBriefFile(file, content) {
 	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
 	fs.writeFileSync(file, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
 }
@@ -1357,6 +1385,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 					task: reservationTask,
 					briefPath: reservation.briefPath,
 					attempt: reservation.attempt,
+					workerRef: reservation.workerRef,
 					env,
 					bin: headlessBin,
 				});

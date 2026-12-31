@@ -35,6 +35,16 @@ function check(base, rows) {
   }
 }
 
+test("bound worker: hand off only at a safe threshold, never extend into unrelated work", () => {
+  check({ route: "worker" }, [
+    [{ rounds: 3 }, none("no-work")], [{ unfinished: true }, none("no-work")],
+    [{ ...threshold }, handoff("worker")], [{ ...follow, rounds: 92 }, handoff("worker")],
+    [{ ...follow, rounds: 99 }, handoff("report")], [{ ...follow, rounds: 100 }, none("budget")],
+    [{ ...threshold, handoff: "submitted" }, none("handoff")],
+    [{ ...threshold, waitingForTask: true }, warning("waiting-task")],
+  ]);
+});
+
 test("real budget assessment: before, at and beyond the thresholds; reserve one last report", () => {
   check(follow, [
     [{ rounds: 91, tokens: 209999 }, none("no-work")],

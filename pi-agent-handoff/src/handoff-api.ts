@@ -34,6 +34,8 @@ export interface HandoffFacts {
 	mode: string;
 	/** 子 agent / async runner：换的是别人的会话，一律不可用。 */
 	child: boolean;
+	/** Independent print worker with an explicitly bound replacement transport. */
+	worker?: boolean;
 	sessionId: string;
 	cwd: string;
 	/** 当前时刻（毫秒）；测试可注入。 */
@@ -92,6 +94,7 @@ function structuralGate(facts: HandoffFacts): Gate {
 			message: "A subagent child must never replace its parent's session; run the handoff in the parent.",
 		};
 	}
+	if (facts.mode === "print" && facts.worker) return { ok: true };
 	if (String(facts.mode ?? "").trim() !== "tui") {
 		const mode = String(facts.mode ?? "").trim() || "unknown";
 		return {

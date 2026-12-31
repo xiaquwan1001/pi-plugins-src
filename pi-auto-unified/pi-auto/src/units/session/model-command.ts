@@ -24,7 +24,15 @@ export function reportOnly(ctx: ExtensionContext) {
 	return inChildProcess() || ctx.mode === "print" || ctx.mode === "json";
 }
 export function route(pi: ExtensionAPI, ctx: ExtensionContext, config: ModelPolicy): HandoffRoute {
-	if (reportOnly(ctx)) return "report";
+	if (reportOnly(ctx)) {
+		if (!inChildProcess() && ctx.mode === "print" && process.env.PI_TASKBOARD_WORKER === "1" && config.autoHandoff &&
+			pi.getActiveTools?.().includes("session_handoff")) {
+			const probe = { ctx, available: false };
+			pi.events?.emit?.("pi-agent-handoff:worker:v1", probe);
+			if (probe.available) return "worker";
+		}
+		return "report";
+	}
 	return config.autoHandoff && pi.getActiveTools?.().includes("session_handoff") ? "tool" : "manual";
 }
 

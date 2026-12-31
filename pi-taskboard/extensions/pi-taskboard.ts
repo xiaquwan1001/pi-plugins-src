@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import * as coreRaw from "../src/core.mjs";
 import * as cliRaw from "../src/cli.mjs";
 import { workspaceInbox, formatInbox } from "../src/core/inbox.mjs";
+import { workerHandoff } from "../src/core/worker-handoff.mjs";
 
 // .mjs 无手写 .d.mts：TS 对 .mjs 的推断按 any 收口，不复制协议类型。
 const core: any = coreRaw;
@@ -41,6 +42,11 @@ function parseCommandArgs(args: string): string[] {
 export default function (pi: ExtensionAPI) {
 	// 子代理进程：不注册工具/命令（子代理要用就调 CLI，避免工具面膨胀）。
 	if (inChildProcess()) return;
+	if (process.env.PI_TASKBOARD_WORKER === "1") {
+		pi.events?.on?.("pi-taskboard:worker-handoff:v1", data => {
+			if (data && typeof data === "object") Object.assign(data, { transfer: workerHandoff(data) });
+		});
+	}
 
 	pi.registerTool({
 		name: "taskboard",

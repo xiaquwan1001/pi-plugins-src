@@ -64,7 +64,14 @@ export interface PendingHandoff {
 export type HandoffKind = "tool" | "renew" | "auto" | "relay";
 
 /** `submit` 的入参：三选一决定 brief 从哪来。 */
+export type WorkerTransfer = (input: { brief: string; model: { provider: string; id: string }; signal?: AbortSignal }) => Promise<
+	| { ok: false; reason: string }
+	| { ok: true; sessionId: string; briefFile?: string; delivered: boolean }
+>;
+
 export type HandoffSubmitInput = {
+	/** Local extension capability, supplied only by the standalone tool, never parsed from its arguments. */
+	worker?: { transfer: WorkerTransfer; signal?: AbortSignal };
 	kind: HandoffKind;
 	/** 现成的 brief（tool 路径、调用方自己写好时用）。非空时优先于 `done/todo/human`。 */
 	brief?: string;
@@ -115,7 +122,8 @@ export type HandoffSubmitResult =
 			briefBytes: number;
 			briefFile?: string;
 			queued: true;
-			provider?: "tui" | "hub";
+			provider?: "tui" | "hub" | "taskboard";
+			delivered?: boolean;
 			sessionId?: string;
 			dedupe?: boolean;
 			createDedupe?: boolean;
@@ -280,7 +288,7 @@ export function createHandoffProvider(deps: ProviderDeps): HandoffProvider {
 	 */
 	const hubReady = async (ctx: HandoffCallerContext): Promise<{ endpoint: HubEndpoint; cap: HubCapability } | undefined> => {
 		if (String(ctx.mode ?? "").trim() === "tui") return undefined;
-		if (!hubManaged(env)) return undefined;
+		if (env.PI_TASKBOARD_WORKER === "1" || !hubManaged(env)) return undefined;
 		if (hubCache && now() - hubCache.at < hubTtl) return hubCache;
 		const endpoint = resolveHubEndpoint(env);
 		if (!endpoint) return undefined;

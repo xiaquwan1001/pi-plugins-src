@@ -67,6 +67,8 @@ taskboard ack <inbox 给出的回执>
 
 ## 核心语义
 
+- **[headless worker 交接](docs/DISPATCH.md#headless-worker-交接)**：有授权工作未完且预算允许，收到交接提示后单独调用 `session_handoff`。在同一任务和 attempt 内换绑新会话，保留进度、锁和通知目标，不必 `block` 或让主会话重派。验收看最新 `task.report.session`。
+
 - **状态机**：`new`（待分拣）→ `todo` → `reserved`（dispatch 预留）→ `doing` → `done` / `failed` / `blocked` / `cancelled`；`release` / 租约回收 / `block` / `unblock` / `retry` 按表回退（旧库的 `reserved` 行仍可按 legacy 状态读取）。
 - **可领取**：`state=todo` 且所有 `depends_on` 均 `done` 且未 stale；`claim --cwd` 按 `(priority DESC, level ASC, seq ASC)` 选第一个满足的。
 - **原子与 fencing**：每次 claim / dispatch reservation 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`（读模型不回显 token/last_token）；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。

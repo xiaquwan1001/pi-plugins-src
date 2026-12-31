@@ -46,7 +46,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 
 **换手后先核对任务归属。** 核实 `swapped` 只能确认会话切换，不能证明子任务已移交。按 brief 中的标识核对在途工作、交付物和写者；已完成只验收，归属不明先只读，不重派、不改 owner、不唤醒旧父。
 
-- **任务板**：用 `taskboard show <id> --json` 核对工单、attempt、状态、通道和本次派发回执。headless 的 `runId` 是实际 worker 会话（`task.report.session`），不是派发方的 `sessionId`。重试可能复用 attempt，不沿用旧回执。对照 `taskboard report <id>`、工单证据、Git 提交与工作树差异验收。缺报不等于未执行。平级会话另按会话 ID 核对回报和产物。
+- **任务板**：用 `taskboard show <id> --json` 核对工单、attempt、状态、通道和本次派发回执。headless 的 `task.report.session` 是当前 worker 会话，不是派发方的 `sessionId`；同一 attempt 交接后不沿用首次派发的 `runId`。重试可能复用 attempt，不沿用旧回执。对照 `taskboard report <id>`、工单证据、Git 提交与工作树差异验收。缺报不等于未执行。平级会话另按会话 ID 核对回报和产物。
 - **后续派单或独立复核**：先确认前序结果、副作用、无重叠写者及授权。由派发方核对自动补槽已关和整板候选范围后，只对获准的剩余工作用本地 `taskboard dispatch --transport headless`。受派 worker 只按原 brief 回报；Auto 的提醒、换手和守卫都不转移租约或授予派单权。
 - **已有 pi-subagents 记录**：按保存的父会话和最新 run 回执核查。0.91.0 仅发起会话或同进程实际继承者可控制该 run。Auto 不转移 run；`parentSession`、同目录、`swapped` 或可读状态不是授权，查不到也不代表结果丢失。已有续接另记新 run ID，旧状态不变；共用会话文件时不重复累加用量。旧工具说明仅供追溯：在本仓查看 `git show e06e2c7a:pi-auto-unified/pi-auto/docs/model-policy.md`。
 
@@ -86,7 +86,8 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 - 可选：在**启动父 Pi 的进程环境**将 `PI_AUTO_SUBAGENTS_DIR`（兼容 `PI_ASTRA_GUARD_SUBAGENTS_DIR`）设为可信的、与运行中 pi-subagents 相同的绝对包目录（由 `pi list` 人工确认）。默认不注册，不修改全局配置。依赖 pi-subagents 提供公开子路径 `pi-subagents/required-child-extensions`；父 TUI/RPC 启动时调用 `registerRequiredChildExtensions`，用仅含策略的入口、当前 sessionId 和 `requireForAllRunners: true`。同一父会话只有一个注册槽；已有统一注册器时应由它列入本扩展，**不要**再开此选项。重复 `session_start` 先释放，`session_shutdown` 释放。必载与 `denyExtensions` 冲突、加载失败或非本机原生 runner 应由支持此 API 的宿主拒绝。注册本身失败时本包拦 `subagent`、`subagent_resume`、`subagent_workflow` 工具启动；斜杠命令或其他启动器不在这个兜底范围。
 - 无该 API 时，在具体角色的 `subagentOnlyExtensions` 中追加 Auto 包内 `src/units/session/standalone.ts` 的绝对路径，即 `pi-auto-unattended/model-policy` 的解析结果。`subagents.defaultSubagentOnlyExtensions` 只作默认值，可被覆盖；不得放宽其它工具限制。
 - 先检查本次 `launchResolvedExtensions.required` 等列表有没有 `pi-astra-guard`（其它条目可能是不可识别的 opaque ID）。再看 `runtimeAcknowledgedExtensions` 是否为 v1、`source: "child-runtime"` 且 `ids` 有 `pi-astra-guard`。最后看是否另有 `pi-astra-guard:request`：这是本包在受控 `before_provider_request` 实际触发时发出的第二个自报信号，不证明网关配置、工具权限、出站成功或检测结果。回执可能截断、缺失或在 `agent_end` 后封存；精简 wait 结果也可能不含这些字段。父侧只汇总当前能观察到的结构化结果，不读取子会话文件。**证据不全按保护未确认，明确指定预算与提前检查点**。在途等待、完成验收、失败核查、已交接不重派。
-- 子进程和 print/json（包括同进程 print 子代理）只做一次阶段回报：已完成、验证证据、缺口、副作用。到线不写共享交接文件、不自派、不切换会话；守卫不为完成的任务额外唤醒。插件不是文件系统或工具权限沙箱。
+- [任务板独立 headless worker](../../../pi-taskboard/docs/DISPATCH.md#headless-worker-交接) 是 print 模式的例外。启用自动交接、工具可用且交接包与任务板共同确认当前绑定后，到线可单独用 `session_handoff` 接续原任务。换绑由任务板在同一 attempt 内完成，授权、验收和任务预算不重置。剩最后一轮只回报，不提示换手；不追加短会话待办或续做草稿。
+- 其他子进程和 print/json（包括同进程 print 子代理）只做一次阶段回报：已完成、验证证据、缺口、副作用。到线不写共享交接文件、不自派、不切换会话；守卫不为完成的任务额外唤醒。插件不是文件系统或工具权限沙箱。
 
 ## 结算与预算
 
@@ -96,7 +97,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 
 - 主入口按模型选择一种结算逻辑。命中策略后不再叠加通用 `PI_AUTO_LOOP`、`PI_AUTO_HANDOFF` 百分比交接或 `PI_ERROR_NUDGE` 错误轻推。计时器、后台任务或已提交交接在等待时不续做；显式收工不再要求报告。未命中的模型保留原有行为。
 - 仍在执行的长任务到线时，`turn_end` 在工具结果落盘后用 `pi.sendMessage`（`deliverAs: "steer"`）插队，下一次模型请求即可看到。若到 `agent_before_settle` 才有未完成证据，也走同一队列。每条分支最多一次，落为 `pi-astra-guard:handoff` 自定义消息，不增加 user 计数，不再同时追加草稿或请求 `continue`。手动会话（`keepAlive=false`）仅在已有工具结果时附上提示，不主动开启下一轮。主会话可请求单独调用 `session_handoff`，工具提交仅为 `settling`，实际换手须核查交接方审计后显式 `/astra-guard confirmed`。无工具或无权限则人工报告。没有本机证据不宣称换手成功。
-- 到线只提示触发项和当前操作，不附累计读数（模型查 `context_usage`，用户查 `/context` 或 `/astra-guard`）。已完成、无授权或需人工决定时回报并停止。有授权工作未完成时：主会话仅在启用自动交接、工具可用且预算允许时单独调用 `session_handoff`，否则直接回复交接内容；子会话只向派发方报告。
+- 到线只提示触发项和当前操作，不附累计读数（模型查 `context_usage`，用户查 `/context` 或 `/astra-guard`）。已完成、无授权或需人工决定时回报并停止。有授权工作未完成时：主会话仅在启用自动交接、工具可用且预算允许时单独调用 `session_handoff`，否则直接回复交接内容；独立 headless worker 按上述绑定规则处理，普通子会话只向派发方报告。
 - `goal` 写一句话目标，`acceptance` 写验收命令和预期结果。`brief` 自包含，分五节：目标与验收、改动（绝对路径和关键符号）、实测命令与结果、待办与下一步、约束与已排除的方案。不要包含凭据或私有代码。默认省略 `model`，指定时写完整的 `provider/model`。失败时按[工具反馈](#交接后在哪个会话继续)处理，不盲目重试。
 - `agent_before_settle` 的有界草稿共用 `maxAutoContinue` 上限，均记为 `pi-astra-guard:continue`，不算用户输入。到交接线时让位给交接。
   - **短会话待办指针**：有效助手 < 15 轮或工具调用 < 1 次，且没有当前任务记录时，每次用户输入后最多提示一次（手动会话也适用）。只缺用户发言不提示，查阅产生的工具结果不重复触发。可信工作区按 `TODO.md`、`BACKLOG.md`、`PLAN.md` 顺序检查根目录及 `docs/`，只给一个相对路径，不读正文；无匹配时泛指 TODO 或任务板。提示不授予执行权限，在忙或等回调可忽略。

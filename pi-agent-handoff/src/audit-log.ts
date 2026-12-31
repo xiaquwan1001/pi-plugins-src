@@ -74,7 +74,7 @@ export interface HandoffAuditEvent {
 	/** Inherited parent model could not be applied; delivery continued with the hub default. */
 	modelFallback?: { requested: string; actual: string | null };
 	/** Hub provider targeting / lineage / delivery fields (generic API has no persisted parentId). */
-	provider?: "hub";
+	provider?: "hub" | "taskboard";
 	relation?: "handoff" | "spawn" | "relay" | "fork";
 	toSessionId?: string;
 	parentId?: string | null;
