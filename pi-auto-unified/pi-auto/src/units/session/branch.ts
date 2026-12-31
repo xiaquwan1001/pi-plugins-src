@@ -48,6 +48,10 @@ export function stalledHandoff(entries: any[]): "model" | "brief" | undefined {
 
 /** A safe cut must not split a parallel batch, accept orphaned results or include a failed tail. */
 export function completeBoundary(entries: any[]) {
+	return pairedTools(entries) && !["error", "aborted"].includes(entries.findLast(e => e.message)?.message.stopReason);
+}
+
+export function pairedTools(entries: any[]) {
 	const pending = new Set<string>();
 	for (const entry of entries) {
 		const message = entry.message;
@@ -62,7 +66,7 @@ export function completeBoundary(entries: any[]) {
 			}
 		}
 	}
-	return !pending.size && !["error", "aborted"].includes(entries.findLast(e => e.message)?.message.stopReason);
+	return !pending.size;
 }
 
 export function usage(ctx: ExtensionContext) {

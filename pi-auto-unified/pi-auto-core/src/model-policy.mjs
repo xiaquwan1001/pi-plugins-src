@@ -1,4 +1,6 @@
 /** Pure session limits and request inspection. No host, file access or model-specific defaults. */
+import { maskTextBlocks, maskUserinfo } from "./url-userinfo.mjs";
+
 const flags = ["enabled", "blockCompaction", "blockModelSwitch", "redactSecrets", "blockDuplicateDispatch", "autoHandoff"];
 const limits = ["minUserTurns", "minAssistantTurns", "minToolCalls", "handoffAssistantTurns",
   "handoffContextTokens", "maxAssistantTurns", "maxAutoContinue"];
@@ -186,12 +188,19 @@ function mediaKind(node, content) {
   }
 }
 
-/** 仅在内存构建副本。tool 模式隔离不兼容媒体；请求中不删除媒体后代发。 */
-export function inspectContent(value, { secrets = [], modalities = ["text"], tool = false, credentials = true } = {}) {
-  const counts = { exact: 0, structure: 0, candidate: 0, media: 0, unchecked: 0 };
+// An untrusted result can be a sparse array or a small DAG that would take
+// exponential work to expand. Budget visits, not string length or URL length.
+const maxOutputNodes = 250_000;
+
+/** 仅在内存构建副本。tool 模式隔离不兼容媒体；请求中不删除媒体后代发。
+ * URL-only: { tool: true, urlUserinfo: true, credentials: false, modalities: null }. */
+export function inspectContent(value, { secrets = [], modalities = ["text"], tool = false, credentials = true, urlUserinfo = tool && credentials } = {}) {
+  const counts = { exact: 0, structure: 0, candidate: 0, media: 0, unchecked: 0, urlUserinfo: 0 };
   const known = credentials ? secrets.filter(s => typeof s === "string" && s.length >= 8 && s !== isolated) : [];
   const ancestors = new Set();
-  function clean(text, field = "") {
+  let remaining = maxOutputNodes;
+  function clean(text, field = "", masked) {
+    if (urlUserinfo) text = masked ?? maskUserinfo([text], counts)[0];
     if (!credentials) return text;
     const exact = known.some(s => text.includes(s));
     const r = redactText(text, known);
@@ -213,12 +222,20 @@ export function inspectContent(value, { secrets = [], modalities = ["text"], too
       return prefix + check(raw);
     });
   }
-  function visit(node, field, depth) {
+  function visit(node, field, depth, blockText) {
+    if (urlUserinfo && --remaining < 0) throw new RangeError();
     if (typeof node === "string") return clean(node, field);
+    if (urlUserinfo && ["function", "symbol", "bigint"].includes(typeof node)) throw new TypeError();
     if (node === null || typeof node !== "object") return node;
     if (ancestors.has(node) || depth > 128) { counts.unchecked++; return isolated; }
     const array = Array.isArray(node);
-    if (!array) {
+    // Reject dynamic serialization: the value checked here must be the one
+    // subsequently returned to the host, not a second getter/toJSON result.
+    if (urlUserinfo) {
+      if (array && node.length > remaining) throw new RangeError();
+      if (typeof node.toJSON === "function" || (!array && ![Object.prototype, null].includes(Object.getPrototypeOf(node)))) throw new TypeError();
+    }
+    if (!array && modalities) {
       const kind = mediaKind(node, field === "content" || field === "input" || field === "images");
       if (kind && !modalities.includes(kind)) {
         counts.media++;
@@ -226,12 +243,17 @@ export function inspectContent(value, { secrets = [], modalities = ["text"], too
       }
     }
     ancestors.add(node);
+    const runs = array && urlUserinfo && node.length > 1 ? maskTextBlocks(node, counts) : undefined;
     const copy = array ? [] : {};
-    let changed = false;
-    for (const [key, val] of Object.entries(node)) {
-      let name = array ? key : clean(key);
-      if (name !== key) while (Object.hasOwn(node, name) || Object.hasOwn(copy, name)) name += "_";
-      const next = visit(val, array ? field : key, depth + 1);
+    let changed = false, collision = 0;
+    for (const key of Object.keys(node)) {
+      if (urlUserinfo && !Object.hasOwn(Object.getOwnPropertyDescriptor(node, key), "value")) throw new TypeError();
+      const val = node[key];
+      const base = array ? key : clean(key);
+      let name = base;
+      if (name !== key) while (Object.hasOwn(node, name) || Object.hasOwn(copy, name)) name = `${base}_${++collision}`;
+      const next = key === "text" && blockText !== undefined ? clean(val, key, blockText)
+        : visit(val, array ? field : key, depth + 1, runs?.get(key));
       changed ||= name !== key || next !== val;
       Object.defineProperty(copy, name, { value: next, enumerable: true, writable: true, configurable: true });
     }
@@ -241,6 +263,7 @@ export function inspectContent(value, { secrets = [], modalities = ["text"], too
   let copy;
   try { copy = visit(value, "", 0); }
   catch { counts.unchecked++; copy = undefined; }
+  counts.structure += counts.urlUserinfo;
   const category = counts.exact || counts.structure || counts.unchecked ? "credential_risk" : counts.media ? "unsupported_modality" : null;
   const action = category ? (tool ? "isolate" : "stop") : counts.candidate ? "review" : "allow";
   return { value: copy, changed: copy !== value, decision: { action, category, counts } };

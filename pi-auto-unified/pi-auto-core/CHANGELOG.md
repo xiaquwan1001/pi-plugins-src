@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 待发布
+
+- `inspectContent` 新增独立 `urlUserinfo` 选项与命中计数，支持跨文本块、结构化输出和检查失败隔离。
+
 ## 0.7.1 — 2026-12-30（重复能力下沉：等待锁与审计委托 pi-plugin-kit）
 
 - `src/waiting-lock.mjs` 改为 `pi-plugin-kit` 文件锁的薄包装：token + 陈旧回收 + TOCTOU 复核算法不再本地实现。

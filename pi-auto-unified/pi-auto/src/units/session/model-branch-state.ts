@@ -1,9 +1,10 @@
 /** Per-installation facts indexed by active-branch entry, never by the process. */
 import type { ExtensionContext, ToolCallEvent, ToolResultEvent } from "@earendil-works/pi-coding-agent";
+import { ownSessionEntries } from "pi-session-jsonl";
 import { findDuplicateDispatch, matchesModel, normalizeDispatchText, type ModelPolicy } from "pi-auto-core/model-policy";
 import { CONTINUE_TYPE, HANDOFF_TYPE, submittedGuidance } from "../../policy/model-text.ts";
-import { finalError, verdict, type Cause, type Verdict } from "../../policy/pool-error.ts";
-import { callsOf, path, project, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
+import { failureSignal, SESSION_STOP, verdict, type Cause, type Verdict } from "../../policy/pool-error.ts";
+import { callsOf, pairedTools, path, project, TASK, taskEvidence, usage, type Phase, type Task } from "./branch.ts";
 import { childRunId, observeChild, readChildResult, type Child } from "./children.ts";
 import { guidance, notify } from "./model-command.ts";
 
@@ -26,6 +27,9 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 	let submitted = false;
 	let lastLeaf: unknown, lastCount = 0;
 	let sessionId: string | undefined;
+	// The provider can explicitly stop a session, not just reject a request.
+	// This one fact survives navigation. Never merge sibling tasks or counts.
+	let sessionStop: Verdict | undefined;
 	let current = fresh();
 	const memory = new Map<unknown, Local>();
 	// Unpersisted preflights belong to the current batch, not to the path we can revisit.
@@ -38,8 +42,17 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 	const left = new Map<unknown, { phase: Phase; users: number; turns: number }>();
 	const controlled = (model?: Target) => matchesModel(model, config);
 
-	function reset(id?: string) {
-		sessionId = id;
+	function reset(ctx?: ExtensionContext) {
+		sessionId = ctx?.sessionManager.getSessionId?.();
+		sessionStop = undefined;
+		if (ctx) {
+			const sm = ctx.sessionManager;
+			const own = ownSessionEntries(sm.getEntries?.() ?? sm.getBranch?.() ?? [], sm.getHeader?.());
+			if (own.some(e => e.type === "message" && e.message.role === "assistant" && e.message.stopReason === "error" &&
+				controlled({ id: e.message.model, provider: e.message.provider }) && failureSignal(e.message) === SESSION_STOP)) {
+				sessionStop = verdict(SESSION_STOP);
+			}
+		}
 		submitted = false;
 		lastLeaf = undefined;
 		lastCount = 0;
@@ -102,8 +115,9 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 				if (!recorded || run.phase !== "waiting") p.runs.set(id, run);
 			}
 		}
-		const tail = finalError(p.lastAssistant);
+		const tail = failureSignal(p.lastAssistant);
 		if (tail && !terminal && controlled({ id: p.lastAssistant.model, provider: p.lastAssistant.provider })) terminal = verdict(tail);
+		if (sessionStop && p.a.active) terminal = sessionStop;
 		const blocked = !!terminal && stops.has(terminal.classification);
 		const phase: Phase = blocked ? "blocked" : terminal ? "interrupted" : task?.state === "handed-off" ? "handed-off"
 			: handoff === "submitted" ? "settling" : task?.state ?? (handoff === "requested" ? "settling" : "active");
@@ -124,9 +138,12 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 	}
 
 	function stop(ctx: ExtensionContext, reason: Verdict, source: string, abort = false) {
-		if (current.terminal?.classification !== reason.classification && (!current.terminal || !stops.has(current.terminal.classification))) {
+		const stopped = reason.request_scoped === false;
+		if (stopped) sessionStop = reason;
+		if ((stopped && current.terminal?.request_scoped !== false) ||
+			(current.terminal?.classification !== reason.classification && (!current.terminal || !stops.has(current.terminal.classification)))) {
 			current.terminal = reason;
-			notify(ctx, source + " · " + reason.classification + "。" + guidance(reason.classification, guards));
+			notify(ctx, source + " · " + reason.classification + "。" + guidance(reason, guards));
 		}
 		if (abort) ctx.abort?.(); // best effort, NOT a transport cancellation contract
 	}
@@ -173,7 +190,14 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 
 	return {
 		reset, controlled, snapshot, stop, previous, observe, review, preflight, duplicate, recordResult,
-		navigate: (ctx: ExtensionContext) => snapshot(ctx, ctx.model, true),
+		navigate(ctx: ExtensionContext) {
+			const s = snapshot(ctx, ctx.model, true);
+			if (s.a.active && !pairedTools(ctx.sessionManager.getBranch?.() ?? [])) {
+				notify(ctx, "工具调用边界不完整：去掉结果仍保留调用参数，回退不撤销副作用。请先核查整批调用和结果，勿重放。");
+			}
+			if (s.a.active && sessionStop) notify(ctx, guidance(sessionStop, guards));
+			return s;
+		},
 		get submitted() { return submitted; },
 		setTask(task: Task) { current.task = task; },
 		isBlocking: (cause: Cause) => stops.has(cause),

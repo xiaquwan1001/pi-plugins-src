@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -98,13 +99,18 @@ function createHost(opts = {}) {
     },
   };
   const previous = process.env.PI_AUTO_MODEL_GUARDS;
+  const previousUrls = process.env.PI_AUTO_REDACT_TOOL_URLS;
   try {
+    if (opts.urls) process.env.PI_AUTO_REDACT_TOOL_URLS = "1";
+    else delete process.env.PI_AUTO_REDACT_TOOL_URLS;
     if (opts.guards === false) delete process.env.PI_AUTO_MODEL_GUARDS;
     else process.env.PI_AUTO_MODEL_GUARDS = "1";
     extension(api, { config: { redactSecrets: false, ...opts.config }, loadSecrets: opts.loadSecrets ?? (() => opts.markers ?? []), register: opts.register, childPackage: "" });
   } finally {
     if (previous === undefined) delete process.env.PI_AUTO_MODEL_GUARDS;
     else process.env.PI_AUTO_MODEL_GUARDS = previous;
+    if (previousUrls === undefined) delete process.env.PI_AUTO_REDACT_TOOL_URLS;
+    else process.env.PI_AUTO_REDACT_TOOL_URLS = previousUrls;
   }
   const emit = async (event, payload = {}) => {
     const out = [];
@@ -430,6 +436,103 @@ test("工具结果统一隔离，read/codemode/其它均封住 details 和 struc
     assert.ok(!await one(h, "tool_result", { ...event, ...patch }));
     assert.ok(event.toolCallId === "call-1" && event.content[1].type === "image");
     assert.ok(!await one(h, "tool_result", { toolName, content: [text("image_url input_file")], details: { type: "file" } }));
+  }
+});
+
+const syntheticUrl = () => ["https:", "", [["reader", crypto.randomUUID()].join(":"), "example.invalid/item?q=fixture"].join("@")].join("/");
+const urlMask = "[REDACTED:URL_USERINFO]";
+
+test("URL_USERINFO: four switch combinations, one notice per result, never read credentials in isolated mode", async t => {
+  for (const guards of [false, true]) for (const urls of [false, true]) {
+    const link = syntheticUrl(), marker = crypto.randomUUID();
+    const loadSecrets = t.mock.fn(() => [marker]);
+    const { h } = fake(t, { guards, urls, loadSecrets });
+    await h.emit("session_start");
+    const enabled = guards || urls;
+    assert.ok((await status(h)).includes("工具 URL 脱敏" + (enabled ? "开" : "关")));
+    for (const toolName of ["read", "bash", "codemode", "mcp__fixture__lookup"]) {
+      const event = { toolName, toolCallId: "keep", isError: toolName === "bash", input: { query: link },
+        content: [text("keep " + link), picture()], details: { nested: [link, marker] }, structuredContent: { result: link } };
+      const original = structuredClone(event);
+      const before = h.calls.notify.length;
+      const patch = await one(h, "tool_result", event);
+      assert.ok(isDeepStrictEqual(event, original));
+      assert.equal(!!patch, enabled);
+      if (!enabled) continue;
+      const merged = { ...event, ...patch };
+      assert.equal(merged.isError, event.isError);
+      assert.equal(merged.toolCallId, "keep");
+      assert.ok(merged.input.query === link);
+      assert.ok(patch.content[0].text === "keep " + urlMask);
+      assert.ok(patch.details.nested[0] === urlMask);
+      assert.ok(isDeepStrictEqual(patch.structuredContent, { result: urlMask }));
+      assert.equal(patch.content[1].type, guards ? "text" : "image");
+      assert.equal(JSON.stringify(patch).includes(marker), !guards);
+      assert.equal(patch.content.filter(b => b.text?.includes("展示已脱敏")).length, 1);
+      assert.ok(/URL_USERINFO ×3.*磁盘原文未变.*不可用于精确替换/.test(patch.content.at(-1).text));
+      assert.ok(await one(h, "tool_result", merged) === undefined);
+      assert.equal(h.calls.notify.length, before + 1);
+      assert.ok(!JSON.stringify([patch, h.calls]).includes(link));
+    }
+    const nested = { parentToolCallId: "outer", toolName: "read", content: [text(link)], details: { marker } };
+    const patch = await one(h, "tool_result", nested);
+    assert.equal(!!patch, guards); // original known-value guard is still active on inner calls
+    assert.ok((patch ?? nested).content[0].text === link);
+    assert.equal(loadSecrets.mock.callCount(), Number(guards));
+    if (!guards) {
+      assert.ok(!h.regs.events.tool_call && !h.regs.events.session_before_fork && !h.regs.events.context);
+      assert.ok(await one(h, "input", { source: "rpc", text: link }) === undefined);
+      assert.ok(await one(h, "before_provider_request", { payload: { messages: [{ role: "user", content: link }] } }) === undefined);
+      assert.ok(h.calls.aborts === undefined);
+      assert.equal(loadSecrets.mock.callCount(), 0);
+    }
+  }
+});
+
+test("independent switch works with credential inspection disabled; history projection only touches tool results", async t => {
+  const link = syntheticUrl();
+  for (const guards of [true, false]) {
+    const { h } = fake(t, { guards, urls: true, config: { redactSecrets: false } });
+    const messages = [{ role: "system", content: link }, { role: "user", content: [text(link)] },
+      { role: "assistant", content: [{ type: "toolCall", arguments: { link } }] },
+      { role: "toolResult", toolCallId: "id", content: [text(link)], details: { link }, structuredContent: { link },
+        nestedCalls: { complete: true, calls: [{ name: "read", arguments: { link } }] }, isError: true }];
+    const original = structuredClone(messages);
+    const result = (await one(h, "context_with_system", { messages })).messages;
+    assert.ok(isDeepStrictEqual(result.slice(0, 3), original.slice(0, 3)));
+    assert.ok(!JSON.stringify(result.at(-1)).includes(link));
+    assert.equal(result.at(-1).toolCallId, "id");
+    assert.equal(result.at(-1).isError, true);
+    assert.ok(result.at(-1).nestedCalls === undefined);
+    assert.ok(await one(h, "context_with_system", { messages: result }) === undefined);
+    assert.ok(isDeepStrictEqual(messages, original));
+    assert.equal(h.calls.notify.length, 0);
+    assert.ok(h.calls.aborts === undefined);
+    const fallback = await one(h, "message_end", { message: messages.at(-1) });
+    assert.ok(isDeepStrictEqual(fallback.message.nestedCalls, original.at(-1).nestedCalls));
+    assert.ok(fallback.message.content[0].text === urlMask);
+    assert.ok(await one(h, "message_end", fallback) === undefined);
+    assert.equal(h.calls.notify.length, 1);
+    h.ctx.model = { id: "other" };
+    assert.ok(await one(h, "tool_result", { content: [text(link)] }) === undefined);
+    assert.ok(await one(h, "context_with_system", { messages }) === undefined);
+  }
+});
+
+test("URL inspection failure isolates all outputs with explicit error, never leaks an exception or retries", async t => {
+  const link = syntheticUrl(), self = {}; self.loop = self;
+  for (const guards of [false, true]) {
+    const { h } = fake(t, { guards, urls: true });
+    for (const details of [self, { get runId() { throw new Error(link); } }, { toJSON() { return link; } }]) {
+      const event = { toolName: "subagent", toolCallId: "same", content: [text(link)], details, structuredContent: { link } };
+      const patch = await one(h, "tool_result", event);
+      assert.equal(patch.isError, true);
+      assert.ok(isDeepStrictEqual(patch.details, {}));
+      assert.ok(patch.structuredContent === null);
+      assert.ok(/检查失败.*已隔离.*副作用/.test(patch.content[0].text));
+      assert.ok(!JSON.stringify([patch, h.calls]).includes(link));
+      assert.ok(isDeepStrictEqual(h.calls.sent, []));
+    }
   }
 });
 
@@ -822,6 +925,76 @@ test("直连上游 400 轮次耗尽：只指导新会话核查，不回显错误
   assert.deepEqual(h.calls.sent, []);
   assert.match(await status(h), /conversation_limit.*新会话.*核对已完成.*不重放/);
   assert.doesNotMatch(JSON.stringify(h.calls.notify), /100 turns|压缩|回退|整理上下文/);
+});
+
+test("风险回退：去掉结果仍保留参数；只有明确会话停用才跨叶停止自动续轮", async t => {
+  const prompt = { ...userMsg("work"), id: "user" };
+  const call = { ...assistantMsg({ tools: 1 }), id: "call" };
+  const result = { type: "message", id: "result", message: { role: "toolResult", toolName: "edit", toolCallId: "tc0", content: [] } };
+  const marker = crypto.randomUUID();
+  for (const guards of [false, true]) {
+    const { h } = fake(t, { entries: [prompt, call, result], guards });
+    await h.emit("session_start");
+    async function fail(reason) {
+      const message = { ...assistantMsg({ stopReason: "error" }).message,
+        errorMessage: "400: " + JSON.stringify({ code: "invalid_request_error", message: reason + " " + marker }) };
+      await h.emit("before_provider_request", { payload: {} });
+      const patch = await one(h, "message_end", { message });
+      if (guards) assert.ok(patch && !JSON.stringify(patch).includes(marker));
+      else assert.equal(patch, undefined);
+      const saved = patch?.message ?? message;
+      h.state.entries.push({ type: "message", message: saved });
+      await h.emit("turn_end", { message: saved, outcome: "error" });
+      assert.equal(await one(h, "agent_before_settle"), undefined);
+    }
+    await fail("Request blocked before forwarding. Check the conversation and tool output for the following possible issues: database URL with password.");
+    assert.match(await status(h), /credential_risk.*不等于泄露/);
+    h.setEntries([prompt, call]);
+    await h.emit("session_tree");
+    assert.ok(h.calls.notify.some(n => n.message.includes("仍保留调用参数")));
+    assert.match(await status(h), /状态 · active/);
+    h.setEntries([prompt, call, result, userMsg("check")]);
+    await fail("This session was stopped due to a possible key, token or sign-in credential.");
+    const stopped = h.state.entries;
+    h.ctx.sessionManager.getEntries = () => stopped;
+    h.setEntries([prompt]);
+    await h.emit("session_tree");
+    for (const reload of [false, true]) {
+      if (reload) await h.emit("session_start", { reason: "reload" });
+      const state = await status(h);
+      assert.match(state, /credential_risk.*会话已停止.*不.*回退试发.*新会话/);
+      assert.equal(state.includes("状态 · blocked"), guards);
+      assert.equal(!!await one(h, "input", { source: "rpc", text: "check" }), guards);
+      assert.equal(await one(h, "agent_before_settle"), undefined);
+    }
+    assert.ok(!JSON.stringify(h.calls).includes(marker));
+    assert.deepEqual(h.calls.sent, []);
+    assert.deepEqual(h.calls.steers, []);
+    h.ctx.sessionManager.getHeader = () => ({ timestamp: new Date(1000).toISOString(), parentSession: "prev" });
+    for (const e of stopped) e.timestamp = new Date(10).toISOString();
+    await h.emit("session_start", { reason: "fork" });
+    assert.match(await status(h), /状态 · active/);
+  }
+});
+
+test("URL_USERINFO: 完整守卫识别已入历史的编辑参数；只开结果脱敏不拦调用", async t => {
+  for (const guards of [false, true]) {
+    const link = syntheticUrl();
+    const input = { edits: [{ oldText: "x", newText: link }] };
+    const batch = assistantMsg({ tools: 1 });
+    Object.assign(batch.message.content[0], { name: "edit", arguments: input });
+    const { h } = fake(t, { guards, urls: true, entries: [userMsg("work"), batch] });
+    const gate = await one(h, "tool_call", { toolName: "edit", toolCallId: "tc0", input });
+    assert.equal(!!gate?.block, guards);
+    assert.equal((await status(h)).includes("状态 · blocked"), guards);
+    assert.ok(input.edits[0].newText === link);
+    const { h: fresh } = fake(t, { guards, urls: true });
+    const payload = { messages: [{ role: "assistant", tool_calls: [{ function: { arguments: JSON.stringify(input) } }] }] };
+    const replacement = await one(fresh, "before_provider_request", { payload });
+    assert.equal(!!fresh.calls.aborts, guards);
+    assert.equal(!!replacement, guards);
+    assert.ok(!JSON.stringify([h.calls, gate, replacement, fresh.calls]).includes(link));
+  }
 });
 
 test("网关限额结束本轮，不重放、不锁下一条 RPC；安全拒绝仍锁定分支", async (t) => {

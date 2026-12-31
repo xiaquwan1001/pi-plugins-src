@@ -62,6 +62,7 @@ test("常驻提示只给按需入口，保留安全与分角色交接指引，�
     assert.doesNotMatch(fixed, /92|210000|100|250K|审计仓库/);
     assert.match(fixed, /不读图.*不压缩.*不切换到未受控模型/s);
     assert.match(fixed, /保护凭据和私有代码/);
+    assert.match(fixed, /风险会话只查元数据/);
     assert.match(fixed, /context_usage/);
     assert.doesNotMatch(g.guardSystemSection(route, c, false), /context_usage/);
     if (route === "tool") assert.match(fixed, /交接提醒.*授权工作未完成.*单独调用 session_handoff/);

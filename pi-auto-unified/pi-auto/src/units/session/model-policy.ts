@@ -1,6 +1,7 @@
 /** Thin Pi 1.12 adapter. No session writes, retries, child control or handoff dispatch. */
 import type {
-	AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ContextEvent, ContextWithSystemEvent, ExtensionAPI, ExtensionContext, TurnEndEvent,
+	AgentBeforeSettleEvent, AgentBeforeSettleEventResult, ContextEvent, ContextWithSystemEvent, ExtensionAPI, ExtensionContext,
+	MessageEndEventResult, TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ import { boundaryHold, boundaryScope, decideModelBoundary, type BoundaryMode, ty
 import { callsOf, canContinue, stalledHandoff, TASK } from "./branch.ts";
 import { createBranchState } from "./model-branch-state.ts";
 import { notify, paint, registerModelCommand, route } from "./model-command.ts";
-import { createModelGuards, type GuardOptions } from "./model-guards.ts";
+import { createModelGuards, protectOutput, quarantineOutput, redactToolMessage, type GuardOptions } from "./model-guards.ts";
 import { createInputSources } from "./model-input.ts";
 import { createRequestObserver, requestMessage, requestTarget } from "./model-request.ts";
 import { resolveConfig } from "./model-resource.ts";
@@ -68,6 +69,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	// Admission is opt-in and separate from turn accounting, reminders and settlement.
 	// Neither model selection nor an old policy file should silently re-enable it.
 	const guardsEnabled = process.env.PI_AUTO_MODEL_GUARDS === "1";
+	const redactUrls = process.env.PI_AUTO_REDACT_TOOL_URLS === "1" || (guardsEnabled && config.redactSecrets);
 	if (!guardsEnabled) config.blockDuplicateDispatch = false;
 	// UI only, once per run and reason, including sibling and nested preflights.
 	const notices = new Set<string>();
@@ -94,7 +96,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		guards?.dispose();
 		leaveBranch();
 		inputs.forgetHistory();
-		branch.reset(ctx?.sessionManager.getSessionId?.());
+		branch.reset(ctx);
 	}
 	pi.on("session_shutdown", () => resetSession());
 	pi.on("session_start", async (_event, ctx) => {
@@ -131,8 +133,14 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		const projected = event.messages.map(requestMessage);
 		// Even without guards, nested call audit records belong only to local history.
 		const stripAudit = event.type === "context_with_system" && projected.some((m, i) => m !== event.messages[i]);
-		if (!guards) return stripAudit ? { messages: projected } : undefined;
-		return guards.context(event, ctx, projected, stripAudit);
+		const guarded = guards?.context(event, ctx, projected, stripAudit);
+		// Only change old tool results on the final request copy. Replacing the
+		// earlier context would collapse mid-conversation system patches.
+		if (redactUrls && event.type === "context_with_system") {
+			const messages = (guarded?.messages ?? projected).map(m => redactToolMessage(m));
+			if (messages.some((m, i) => m !== event.messages[i])) return { messages };
+		}
+		return guarded ?? (stripAudit ? { messages: projected } : undefined);
 	};
 	if (guards) pi.on("context", inspectContext);
 	pi.on("context_with_system", inspectContext);
@@ -146,10 +154,16 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.on("after_provider_response", request.response);
 	pi.on("provider_stream_event", request.stream);
 	pi.on("turn_start", request.reset);
-	pi.on("message_end", (event, ctx) => {
+	pi.on("message_end", (event, ctx): MessageEndEventResult | undefined => {
 		const m = event.message;
 		if (m.role === "custom" && m.customType === queuedReminder) queuedReminder = undefined;
 		if (m.role === "user") inputs.delivered(m);
+		// Pi 1.12 preflight failures can bypass tool_result. Cover the finalized
+		// error before persistence without changing local nested call records.
+		if (redactUrls && m.role === "toolResult" && m.isError && controlled(request.target ?? ctx.model)) {
+			const message = redactToolMessage(m, ctx);
+			if (message !== m) return { message };
+		}
 		if (m.role !== "assistant") return;
 		const pending = request.messageEnd(m, ctx);
 		return guards?.assistant(m, pending);
@@ -169,9 +183,16 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.on("tool_result", (event, ctx) => {
 		const target = request.target ?? ctx.model;
 		if (!target || !controlled(target)) return;
-		snapshot(ctx, target);
-		const runs = branch.recordResult(event);
-		return guards?.toolResult(event, ctx, target, runs);
+		const urls = redactUrls && event.parentToolCallId === undefined;
+		try {
+			snapshot(ctx, target);
+			const runs = branch.recordResult(event);
+			if (guards) return guards.toolResult(event, ctx, target, urls, runs);
+			if (urls) return protectOutput(event, ctx);
+		} catch (error) {
+			if (!guards && !urls) throw error;
+			return quarantineOutput(ctx);
+		}
 	});
 
 	// Both boundaries run while Pi is streaming. The queue supplies the next turn;
@@ -265,7 +286,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.on("session_tree", (_event, ctx) => {
 		paint(ctx, branch.navigate(ctx).a, config);
 	});
-	registerModelCommand(pi, config, branch, guards);
+	registerModelCommand(pi, config, branch, redactUrls, guards);
 	pi.events?.on?.(ownerChannel, data => { if (data && typeof data === "object") Object.assign(data, { owner: hooks }); });
 	return hooks;
 }
