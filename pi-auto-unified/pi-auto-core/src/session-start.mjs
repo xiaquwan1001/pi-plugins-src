@@ -18,17 +18,18 @@ export function sessionStartPolicy(event, ctx) {
 }
 
 /**
- * 收养计划（fork / 交棒 `new`+parentSession）：别的会话的、非显式共享的条目改写成本会话的。
+ * 仅收养直接来源的非共享件；null 表示来源未知，不收养。省略第三参保留旧调用语义。
  * 无候选时 `entries` 原样返回、`ids`/`from` 为空数组（调用方据此跳过写盘与审计）。
  */
-export function planAdoptWaiting(entries, sessionId) {
+export function planAdoptWaiting(entries, sessionId, sourceSessionId) {
 	const list = Array.isArray(entries) ? entries : [];
-	const targets = list.filter((e) => e.origin !== "shared" && Boolean(e.sessionId) && e.sessionId !== sessionId);
+	const targets = list.filter((e) => e.origin !== "shared" && Boolean(e.sessionId) && e.sessionId !== sessionId &&
+		(sourceSessionId === undefined || sourceSessionId === e.sessionId));
 	const ids = [...new Set(targets.map((e) => e.id))];
 	if (!ids.length) return { entries: list, ids: [], from: [] };
-	const matched = new Set(ids);
+	const matched = new Set(targets);
 	return {
-		entries: list.map((e) => (matched.has(e.id) ? { ...e, sessionId } : e)),
+		entries: list.map((e) => (matched.has(e) ? { ...e, sessionId } : e)),
 		ids,
 		from: [...new Set(targets.map((e) => e.sessionId))],
 	};

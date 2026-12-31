@@ -153,7 +153,8 @@ export function installAuto(pi: ExtensionAPI) {
 		// 归谁：宿主给的 reason + 新会话头的 parentSession（`/handoff-new` 也是 reason:"new"）。
 		const { reason, parentSession, policy } = sessionStartPolicy(event, ctx);
 		// 换会话（/new、交棒、/reload）只 reload 扩展实例，pid 不变：先按 pid 回灌跨会话字段再写盘。
-		const resumed = rt.rehydrate(ctx, readState(process.pid));
+		const prior = readState(process.pid);
+		const resumed = rt.rehydrate(ctx, prior);
 		const now = rt.touch(ctx, { phase: "start" });
 		audit(sessionStartAudit({ cwd: now.cwd, resumed, sessionId: now.sessionId, policy, parentSession }));
 		// 同 cwd 换上了新会话（`/new`、`/fork`、交棒）且开关还开着 = 盘上那个「下一批」意图已经由这个会话
@@ -162,7 +163,9 @@ export function installAuto(pi: ExtensionAPI) {
 		// 跨 /new / 交棒残留的待响错误轻推一律作废
 		rt.cancelNudge("session-start");
 		rt.resetErrorChain("session-start");
-		units.start(reason, policy, now.cwd);
+		// 仅使用本次通过 pid、cwd、进程身份校验的回灌来源；touch 已写入新会话。
+		const source = resumed && prior?.sessionId !== "unknown" && now.sessionId !== "unknown" ? prior?.sessionId : null;
+		units.start(reason, policy, now.cwd, source ?? null);
 		// 死进程留下的 session-<pid>.json 无人回收（实测样本里绝大多数是死件）：起始时扫一次，跳过本进程。
 		const statePruned = pruneDeadSessionStates();
 		const statePrune = statePruneAudit(statePruned.removed, ctx.cwd);

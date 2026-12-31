@@ -63,8 +63,8 @@ function escalate(job: BgJob, onFailure: (reason: string) => void): void {
 export interface BgUnit {
 	statusSegments(): string[];
 	count(): number;
-	/** `fork` / `new+parentSession` 收养：把别的会话的命令改写成本会话的（同一段对话的分支在等同一件事）。 */
-	adoptWaiting(by: string): number;
+	/** `fork` / `new+parentSession` 收养：只改写直接来源的私有命令。 */
+	adoptWaiting(by: string, source: string | null): number;
 	/** 有活任务就挂轮询，没有就停掉。 */
 	refresh(): void;
 	/** `off`：撤掉本实例的轮询（不杀进程、不删索引/现场；`on` / 换会话的 refresh 再装载）。 */
@@ -114,10 +114,10 @@ export function createBgUnit(
 		return result;
 	};
 
-	/** 收养：别的会话的非共享条目改写成本会话（收工/换会话后交棒与 fork 是同一段对话）。 */
-	const adoptWaiting = (by: string): number => {
+	/** 只收养直接来源的非共享条目。 */
+	const adoptWaiting = (by: string, source: string | null): number => {
 		const sessionId = selfScope().sessionId;
-		const plan = planAdoptWaiting(readJobs(), sessionId);
+		const plan = planAdoptWaiting(readJobs(), sessionId, source);
 		if (!plan.ids.length) return 0;
 		writeJobs(plan.entries);
 		audit(bgAdoptedAudit(by, plan.ids, sessionId));

@@ -14,6 +14,19 @@ import {
 	waitAdoptedAudit,
 } from "../index.mjs";
 
+test("收养仅限直接来源，未知来源不收养；同 id 的 shared 不串归属，旧二参 API 仍可用", () => {
+	const entries = [
+		{ id: "x", sessionId: "A" },
+		{ id: "x", sessionId: "B" },
+		{ id: "x", sessionId: "B", origin: "shared" },
+	];
+	const plan = planAdoptWaiting(entries, "C", "B");
+	assert.deepEqual(plan.entries.map(e => e.sessionId), ["A", "C", "B"]);
+	assert.deepEqual(plan.from, ["B"]);
+	assert.equal(planAdoptWaiting(entries, "C", null).entries, entries);
+	assert.deepEqual(planAdoptWaiting(entries, "C").from, ["A", "B"]);
+});
+
 const ctxWith = (parentSession) => ({ sessionManager: { getHeader: () => ({ parentSession }) } });
 
 test("sessionStartPolicy：reason 缺省归一 startup，parentSession 只认非空字符串", () => {

@@ -24,7 +24,7 @@ export interface SessionStartAuditInput {
 }
 
 export function sessionStartPolicy(event: { reason?: string } | undefined, ctx: unknown): SessionStartPolicy;
-export function planAdoptWaiting<T extends { id: string; sessionId?: string; origin?: string }>(entries: T[], sessionId: string): AdoptWaitingPlan<T>;
+export function planAdoptWaiting<T extends { id: string; sessionId?: string; origin?: string }>(entries: T[], sessionId: string, sourceSessionId?: string | null): AdoptWaitingPlan<T>;
 export function sessionStartAudit(input: SessionStartAuditInput): Record<string, unknown>;
 export function waitAdoptedAudit(by: string, adopted?: { timers?: number; jobs?: number }, cwd?: string): Record<string, unknown> | null;
 export function timerAdoptedAudit(by: string, ids: string[], sessionId: string, from: string[]): Record<string, unknown>;

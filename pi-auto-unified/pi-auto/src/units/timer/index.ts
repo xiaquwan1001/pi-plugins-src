@@ -34,8 +34,8 @@ export interface TimerUnit {
 	nextDue(): number | null;
 	/** 撤掉本会话的待响计时器（`auto_switch off` 清场）；`origin:"shared"` 留在盘上但撤掉本实例的句柄。 */
 	dropWaiting(scope: WaitScope & { cwd: string }): DroppedWaiting;
-	/** `session_start` 的收养策略（fork / new+parentSession）：把别的会话的条目改写成本会话的。 */
-	adoptWaiting(by: string): number;
+	/** `session_start` 的收养策略（fork / new+parentSession）：把直接来源的条目改写成本会话的。 */
+	adoptWaiting(by: string, source: string | null): number;
 	/** 以磁盘为准对齐句柄（session_start / `/reload` 后调用）。 */
 	reconcile(): void;
 	/** 恢复磁盘计时器前的清理：删掉死进程的残留件。 */
@@ -74,6 +74,7 @@ export function createTimerUnit(
 
 	const fire = (entry: StoredTimerEntry): void => {
 		handles.delete(entry.id);
+		if (!receiving() || !isOwnTimer(entry, selfScope().sessionId)) return;
 		writeTimers(readTimers().filter((t) => t.id !== entry.id));
 		onChange();
 		wake({
@@ -170,15 +171,18 @@ export function createTimerUnit(
 	};
 
 	/** `fork` / `new+parentSession`（交棒、克隆）：同一段对话的分支，等待的是同一件事 ⇒ 改写成认领。 */
-	const adoptWaiting = (by: string): number => {
+	const adoptWaiting = (by: string, source: string | null): number => {
 		const scope = selfScope();
-		const plan = planAdoptWaiting(readTimers(), scope.sessionId);
+		retireLegacyTimers();
+		const plan = planAdoptWaiting(readTimers(), scope.sessionId, source);
 		if (!plan.ids.length) return 0;
 		writeTimers(plan.entries);
 		audit(timerAdoptedAudit(by, plan.ids, scope.sessionId, plan.from));
 		reconcile();
 		return plan.ids.length;
 	};
+
+	const delivery = () => receiving() ? "到点会叫醒本会话" : "当前 auto off，仅保存；on 后恢复唤醒";
 
 	const unit: TimerUnit = {
 		statusSegments() {
@@ -231,7 +235,7 @@ export function createTimerUnit(
 			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
 			const describe = (t: StoredTimerEntry) =>
-				`  ${t.id}  ${formatLocal(new Date(t.dueAt))}${t.dueAt <= Date.now() ? "（已到点，下一轮会叫）" : ""}\n      ${t.note.replace(/\s+/g, " ").slice(0, 160)}`;
+				`  ${t.id}  ${formatLocal(new Date(t.dueAt))}${t.dueAt <= Date.now() ? "（已到点）" : ""}\n      ${t.note.replace(/\s+/g, " ").slice(0, 160)}`;
 
 			if (action === "list") {
 				const scope = selfScope();
@@ -308,7 +312,7 @@ export function createTimerUnit(
 				handles.delete(t.id);
 			}
 			writeTimers([...others, ...sup.list]);
-			arm(entry);
+			reconcile();
 			if (sup.replaced.length) {
 				audit({ kind: "timer-superseded", by: entry.id, ids: sup.replaced.map((t) => t.id), cwd: ctx.cwd });
 			}
@@ -322,8 +326,8 @@ export function createTimerUnit(
 							(sup.replaced.length
 								? `  已替换本 cwd 之前排的 ${sup.replaced.length} 个计时器（${sup.replaced.map((t) => formatLocal(new Date(t.dueAt))).join("、")}）——同一单只留一次唤醒，要并存用 stack:true。\n`
 								: "") +
-							`  到点会叫醒本会话：${entry.note}\n` +
-							"  现在可以直接结束这一轮（不要再 `bash sleep`）；开关仍开就 auto_switch 不管它。",
+							`  ${delivery()}：${entry.note}\n` +
+							(receiving() ? "  现在可以直接结束这一轮（不要再 `bash sleep`）；开关仍开就 auto_switch 不管它。" : "  如需唤醒，请先 auto_switch on。"),
 					},
 				],
 				details: { timer: entry, replaced: sup.replaced },
@@ -382,7 +386,7 @@ export function createTimerUnit(
 			writeTimers([...readTimers(), entry]);
 			reconcile();
 			audit({ kind: "timer-set", id: entry.id, dueAt: formatLocal(due), note: entry.note.slice(0, 120), source: "tui", cwd: ctx.cwd });
-			ctx.ui?.notify?.(`计时器已排：${formatLocal(due)}（${entry.id}）${entry.note}\n到点会叫醒本会话。`, "info");
+			ctx.ui?.notify?.(`计时器已排：${formatLocal(due)}（${entry.id}）${entry.note}\n${delivery()}。`, "info");
 		},
 	});
 

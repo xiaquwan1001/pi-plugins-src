@@ -27,10 +27,10 @@ export function createWaitingUnits(pi: ExtensionAPI, wake: Waker["wake"], state:
 			timer?.reconcile();
 			bg?.refresh();
 		},
-		start(reason: string, policy: string, cwd: string) {
+		start(reason: string, policy: string, cwd: string, source: string | null) {
 			if (policy === "adopt") {
-				const timers = timer?.adoptWaiting(reason) ?? 0;
-				const jobs = bg?.adoptWaiting(reason) ?? 0;
+				const timers = timer?.adoptWaiting(reason, source) ?? 0;
+				const jobs = bg?.adoptWaiting(reason, source) ?? 0;
 				const adopted = waitAdoptedAudit(reason, { timers, jobs }, cwd);
 				if (adopted) audit(adopted);
 			}
