@@ -74,7 +74,9 @@ export function selectLastReport(entries, opts = {}) {
 
   const assistants = [];
   const unknownStops = new Set();
+  let lastCompactionIndex = -1;
   branch.forEach((entry, branchIndex) => {
+    if (entry?.type === "compaction") lastCompactionIndex = branchIndex;
     if (entry?.type !== "message" || entry.message?.role !== "assistant") return;
     const message = entry.message;
     const stopReason = typeof message.stopReason === "string" ? message.stopReason : null;
@@ -84,7 +86,6 @@ export function selectLastReport(entries, opts = {}) {
     const isStop = stopReason === "stop";
     const isLength = stopReason === "length";
     const qualified = hasText && (isStop || (isLength && !strict));
-    const degraded = hasText && !isStop && !(isLength && !strict);
     assistants.push({
       entry,
       branchIndex,
@@ -94,19 +95,18 @@ export function selectLastReport(entries, opts = {}) {
       text,
       hasText,
       qualified,
-      degraded,
     });
   });
 
   const qualifiedList = assistants.filter((a) => a.qualified);
-  const degradedList = assistants.filter((a) => a.degraded);
 
   const finish = (selected, degradedMode) => {
     const skipped = assistants.filter((a) => a.branchIndex > selected.branchIndex);
     const skippedTail = skipped.length;
     const skippedStopReasons = skipped.map((a) => a.stopReason);
-    const compactionAt = compactionAfter(branch, selected.branchIndex);
-    const staleAfterCompaction = compactionAt !== null;
+    // v1 线性记录可能连时间戳也没有；缺少标识不等于没有压缩。
+    const staleAfterCompaction = lastCompactionIndex > selected.branchIndex;
+    const compactionAt = staleAfterCompaction ? compactionAfter(branch, selected.branchIndex) : null;
     const truncatedStop = selected.stopReason === "length";
     if (strict && staleAfterCompaction) {
       return {
@@ -156,12 +156,19 @@ export function selectLastReport(entries, opts = {}) {
     };
   };
 
-  if (qualifiedList.length >= pick) {
+  // 有正式候选时 pick 只在其中计数，越界不是「只有降级正文」。
+  if (qualifiedList.length) {
+    if (pick > qualifiedList.length) {
+      return { ok: false, reason: "no_report", candidates: qualifiedList.length, tailSignals, warnings: [] };
+    }
     return finish(qualifiedList[qualifiedList.length - pick], false);
   }
 
-  if (allowDegraded && degradedList.length >= pick) {
-    return finish(degradedList[degradedList.length - pick], true);
+  // strict 拒绝的 length 仍计入 only_degraded 诊断，但不能参与降级选取。
+  const degradedList = assistants.filter((a) => a.hasText);
+  if (allowDegraded) {
+    const eligible = degradedList.filter((a) => a.stopReason !== "length");
+    if (eligible.length >= pick) return finish(eligible[eligible.length - pick], true);
   }
 
   return {

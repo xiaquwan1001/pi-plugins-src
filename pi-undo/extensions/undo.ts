@@ -14,7 +14,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { injectCommand } from "pi-session-inject";
-import { findLastUserEntry, resolveUndoStep, type BranchEntryLike } from "../src/undo.ts";
+import { findLastUserEntry, resolveUndoStep } from "../src/undo.ts";
 
 /** 硬撤销后追加的哨兵条目：不进 LLM 上下文、不渲染，只把分支终点钉进磁盘（resume 按文件末条重建 leaf） */
 const PIN_ENTRY = "pi-undo-pin";
@@ -38,9 +38,9 @@ export default function (pi: ExtensionAPI) {
    */
   const sidOf = (ctx: { sessionManager: { getSessionId(): string | null } }): string => {
     try {
-      return ctx.sessionManager.getSessionId() ?? "__global__";
+      return ctx.sessionManager.getSessionId() ?? "";
     } catch {
-      return "__global__";
+      return "";
     }
   };
 
@@ -53,76 +53,69 @@ export default function (pi: ExtensionAPI) {
       } catch {}
     };
 
-    // 1) 执行中：navigateTree 不接受活跃轮，先 abort 再等 idle
-    if (!ctx.isIdle()) {
-      try {
-        ctx.abort();
-      } catch {}
-      try {
-        await ctx.waitForIdle();
-      } catch {}
+    // 只读预检：拒绝时不能打断正在执行的任务。读失败也不能假定编辑器或队列为空。
+    const preflight = (previousLeaf?: string) => {
+      if (!sid) return "Undo unavailable: cannot identify session";
+      if (ctx.hasPendingMessages()) return "Queued messages pending — press alt+up to recall them, then retry";
+      const draft = ctx.ui.getEditorText();
+      if (draft.trim() !== "" && draft !== filledByUndo.get(sid)) return "Editor has draft, clear it first";
+      const branch = ctx.sessionManager.getBranch();
+      const found = findLastUserEntry(branch);
+      if (!found?.entryId) return "No message to undo";
+      const leaf = ctx.sessionManager.getLeafId();
+      if (!leaf || leaf !== branch.at(-1)?.id || typeof ctx.navigateTree !== "function" ||
+          typeof ctx.ui.setEditorText !== "function" || typeof pi.appendEntry !== "function" ||
+          (found.parentId !== null && !branch.some((entry) => entry.id === found.parentId))) {
+        return "Undo unavailable, try again";
+      }
+      // abort 可追加助手/工具尾条，但不能已切换到另一分支。
+      if (previousLeaf && !branch.some((entry) => entry.id === previousLeaf)) return "Undo branch changed, try again";
+      return { draft, found, leaf };
+    };
+
+    try {
+      const plan = preflight();
+      if (typeof plan === "string") return notify(plan);
+      const { found, draft } = plan;
       if (!ctx.isIdle()) {
-        notify("Abort did not settle, try again");
-        return;
+        if (typeof ctx.waitForIdle !== "function") return notify("Undo unavailable, try again");
+        ctx.abort();
+        await ctx.waitForIdle();
+        if (!ctx.isIdle()) return notify("Abort did not settle, try again");
+        if (!ctx.hasUI || sidOf(ctx) !== sid) return notify("Undo session changed, try again");
+        const current = preflight(plan.leaf);
+        if (typeof current === "string") return notify(current);
+        if (current.draft !== draft || current.found.entryId !== found.entryId ||
+            current.found.parentId !== found.parentId || current.found.text !== found.text) {
+          return notify("Undo target or draft changed, try again");
+        }
       }
-    }
 
-    // 2) 队列里有待发文本：交给官方 dequeue（alt+up），不动会话树
-    try {
-      if (ctx.hasPendingMessages()) {
-        notify("Queued messages pending — press alt+up to recall them, then retry");
-        return;
-      }
-    } catch {}
-
-    // 3) 草稿守卫：空编辑器，或内容正是上次撤销的回填（我们自己写的）
-    let draft = "";
-    try {
-      draft = ctx.ui.getEditorText() ?? "";
-    } catch {}
-    if (draft.trim() !== "" && draft !== filledByUndo.get(sid)) {
-      notify("Editor has draft, clear it first");
-      return;
-    }
-
-    // 4) 找当前分支上最后一条 user 消息
-    let branch: readonly BranchEntryLike[] = [];
-    try {
-      branch = ctx.sessionManager.getBranch();
-    } catch {
-      branch = [];
-    }
-    const found = findLastUserEntry(branch);
-    if (!found) {
-      notify("No message to undo");
-      return;
-    }
-
-    const leafBefore = ctx.sessionManager.getLeafId();
-    const step = resolveUndoStep(found);
-
-    // 5) 导航；`cancelled` 不可信（no-op 早退同样返回 cancelled:false），以 leaf 是否实际移动为准
-    try {
+      const step = resolveUndoStep(found);
       const result = await ctx.navigateTree(step.targetId, { summarize: false });
-      if (result.cancelled || ctx.sessionManager.getLeafId() === leafBefore) {
-        notify("Undo did not take effect, try again");
-        return;
+      if (result.cancelled || sidOf(ctx) !== sid || ctx.sessionManager.getLeafId() !== found.parentId) {
+        return notify("Undo did not take effect, try again");
       }
+
+      // 导航期间也可能有输入；只替换未变化的编辑器，或认领宿主已完成的回填。
+      filledByUndo.delete(sid);
+      try {
+        const now = ctx.ui.getEditorText();
+        if (ctx.isIdle() && !ctx.hasPendingMessages() && (now === draft || now === found.text)) {
+          if (now !== found.text) ctx.ui.setEditorText(found.text);
+          filledByUndo.set(sid, found.text);
+        } else {
+          notify("Editor changed during undo, kept draft");
+        }
+      } catch {
+        notify("Undo moved the branch but could not restore editor text");
+      }
+
+      // 即使保留了新草稿，真实移动后仍需钉住落点，防止 resume 复活旧消息。
+      pi.appendEntry(PIN_ENTRY, { v: 1, at: found.parentId ?? null });
     } catch (e) {
       notify(`Undo failed: ${errText(e)}`);
-      return;
     }
-
-    // 6) 回填编辑器（宿主的 navigateTree 只在编辑器为空时回填，这里显式覆盖上次回填）
-    try {
-      ctx.ui.setEditorText(found.text);
-      filledByUndo.set(sid, found.text);
-    } catch {}
-
-    // 7) 哨兵落盘：不落的话 resume 会按旧末条重建 leaf，被撤消息复活
-    try {
-      pi.appendEntry(PIN_ENTRY, { v: 1, at: found.parentId ?? null });
-    } catch {}
   };
 
   pi.registerCommand("undo", {

@@ -42,10 +42,11 @@ export function crossed(percent: number | null, thresholds: readonly number[] = 
 export function report(s: Snapshot, thresholds: readonly number[] = THRESHOLDS): string {
   const hit = s.known ? crossed(s.percent, thresholds) : null;
   const window = s.contextWindow > 0 ? fmt(s.contextWindow) : "未知";
-  const usage = s.known && s.tokens !== null && s.remainingTokens !== null
-    ? `上下文 ${s.percent}% · ${fmt(s.tokens)} / ${window} tokens · 剩余 ${fmt(s.remainingTokens)}${hit === null ? "" : ` · ≥${hit}%`}`
+  const usage = s.known && s.tokens !== null && s.percent !== null && s.remainingTokens !== null
+    ? `上下文 ${round1(s.percent)}% · ${fmt(s.tokens)} / ${window} tokens · 剩余 ${fmt(s.remainingTokens)}${hit === null ? "" : ` · ≥${hit}%`}`
     : `上下文未知 · 窗口 ${window}`;
   const t = s.turns;
+  if (t === null) return `${usage}\n轮次与工具拟调用数未知`;
   if (!t) return usage;
   const split = t.nestedToolCalls ? `（顶层 ${t.toolCalls} + 嵌套 ${t.nestedToolCalls}）` : "";
   return `${usage}\nuser ${t.userTurns} · 助手 ${t.assistantTurns}（有效 ${t.validAssistantTurns}）· 工具拟调用 ${t.allToolCalls}${split}`;

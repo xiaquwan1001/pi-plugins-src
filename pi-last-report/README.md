@@ -49,7 +49,7 @@ cwd 兜底会自动跳过自己，取最新的别人；目录里只有自己则 
 - `stopReason === "length"` 默认收下并警告 `truncatedStop: true`；`strict` 下不合格。
 - 汇报之后出现 `compaction` 时标 `staleAfterCompaction: true` 并警告；`strict` 下不合格。
 - 坏行 / 活写尾半行跳过并计数 `badLines`，不崩；最后一条非空行坏掉时标 `incompleteTail` 并触发尾部提示。
-- `pick` 可选：`pick: 2` 取从后往前第 2 条合格正式汇报，方便快速定位更早已完成的汇报。
+- `pick` 可选：`pick: 2` 取从后往前第 2 条合格正式汇报，有正式候选但越界时返回 `no_report`，不切换到降级列表。只有无正式候选且开启 `allowDegraded` 才从降级正文倒数；`strict` 下仍不返回 `length` 或压缩前的正文。
 
 ## 只读边界
 

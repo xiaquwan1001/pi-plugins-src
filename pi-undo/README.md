@@ -19,7 +19,7 @@ pi install npm:pi-undo-stack                 # 从 npm 装
 
 - 撤回 = 把 **该 user 条目自己的 id** 交给 `ctx.navigateTree(id, {summarize:false})`；宿主把它翻译成「leaf 移到它的 parent」，并把它的文本回填进编辑器（一系列守卫都在导航之前）
 - **可连按**：第一次回填的文本算「插件自己的产物」，允许被下一次撤销覆盖；用户自己敲的草稿一律拦截（`Editor has draft, clear it first`）
-- 执行中：先 `abort()` 再 `await waitForIdle()`，然后撤刚发的那条
+- 执行中：先检查待发队列、编辑器和撤销目标，不能撤时不调用 `abort()`。通过后才中止并等待空闲，再检查会话、队列、草稿和分支，目标变化则不导航。导航期间新输入的草稿也不会被插件覆盖。
 - 队列里有待发文本（steer/followUp）：提示按官方 `alt+up` 取回，不动会话树
 - 每次真正移动后追加一条 `pi-undo-pin` 哨兵（`customType`，不进 LLM 上下文、不渲染），把分支终点钉进磁盘，否则 resume 会按文件末条重建 leaf 导致被撤消息复活；没有移动（导航被取消/无 user 消息）时**不写**哨兵
 
