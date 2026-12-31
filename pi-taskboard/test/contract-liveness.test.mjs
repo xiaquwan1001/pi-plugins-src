@@ -12,6 +12,7 @@ import {
 	TASKBOARD_CONTRACT_API_VERSION,
 	listTaskboardClaims,
 	readTaskboardClaim,
+	readTaskboardClaims,
 	taskboardDbFile,
 } from "../src/contract.mjs";
 import * as contractModule from "../src/contract.mjs";
@@ -344,6 +345,33 @@ test("终态、归档、已释放/残留租约、删除任务与已回收/非 do
 	);
 });
 
+test("batch selects exactly the single-read results, even across chunks and PID reuse", t => {
+	const { cwd, env } = board(t);
+	const opts = { env, now: 1000, host: HOST };
+	const { id } = createTask({ cwd, title: "worker" }, opts).task;
+	const team = createTask({ cwd, title: "team", members: [{ id: "slot" }] }, opts).task;
+	const expired = createTask({ cwd, title: "old" }, opts).task;
+	assert.ok(claimTask({ id, sessionId: "A", pid: 91000, procStart: "p1" }, opts).ok);
+	assert.ok(claimTask({ id: team.id, member: "slot", sessionId: "B", pid: 91000, procStart: "p2" }, opts).ok);
+	assert.ok(claimTask({ id: expired.id, sessionId: "C", ttl: "1s" }, opts).ok);
+	const targets = [
+		{ sessionId: "A" }, { sessionId: "B" }, { sessionId: "C" }, { sessionId: "A" }, {},
+		{ pid: 91000, procStart: "p1" }, { pid: 91000, procStart: "p2" }, { pid: 91000, procStart: "old" },
+		{ pid: 91000 }, { sessionId: "other", pid: 91000, procStart: "p1" },
+	];
+	let ticks = 0;
+	const padding = Array.from({ length: 501 }, (_, i) => ({ sessionId: "absent-" + i }));
+	const rows = readTaskboardClaims([...padding, ...targets], { env, now: () => 2000 + ticks++ });
+	assert.equal(ticks, 1);
+	assert.ok(rows.slice(0, padding.length).every(r => r === null));
+	const hits = rows.slice(padding.length);
+	assert.deepEqual(hits.map(r => r?.taskId ?? null), [id, team.id, null, id, null, id, team.id, null, null, null]);
+	assert.equal(hits[6].memberId, "slot");
+	assert.deepEqual(hits, targets.map(target => readTaskboardClaim(target, { env, now: 2000 })));
+	const diagnostic = { env, now: 2000, includeInactive: true };
+	assert.deepEqual(readTaskboardClaims(targets, diagnostic), targets.map(target => readTaskboardClaim(target, diagnostic)));
+});
+
 test("schema 识别：现行/旧 v9 库只读正常，未知更高版本返回不可用状态且不建表不写库", (t) => {
 	const g = board(t);
 	const file = taskboardDbFile(g.env);
@@ -375,6 +403,8 @@ test("schema 识别：现行/旧 v9 库只读正常，未知更高版本返回�
 	assert.equal(v9.schemaVersion, 9);
 	assert.equal(v9.claims.length, 1);
 	assert.equal(v9.claims[0].taskId, created.task.id);
+	const targets = [{ sessionId: "sid-schema" }, { sessionId: "other" }];
+	assert.deepEqual(readTaskboardClaims(targets, { env: g.env, now: 1002 }), [v9.claims[0], null]);
 	assert.deepEqual(snapshotDb(file), v9Before);
 	assert.equal(openRead(file, (db) => Number(db.prepare("PRAGMA user_version").get().user_version)), 9);
 
@@ -392,6 +422,7 @@ test("schema 识别：现行/旧 v9 库只读正常，未知更高版本返回�
 	assert.equal(future.supportedSchemaVersion, SCHEMA_VERSION);
 	assert.equal(future.observedAt, new Date(1002).toISOString());
 	assert.deepEqual(future.claims, []);
+	assert.deepEqual(readTaskboardClaims(targets, { env: g.env, now: 1002 }), [null, null]);
 	assert.deepEqual(listTaskboardClaims({ sessionId: "sid-schema" }, { env: g.env, now: 1002 }), []);
 	assert.equal(readTaskboardClaim({ sessionId: "sid-schema" }, { env: g.env, now: 1002 }), null);
 	assert.deepEqual(snapshotDb(file), before);
@@ -403,6 +434,7 @@ test("schema 识别：现行/旧 v9 库只读正常，未知更高版本返回�
 	const missingEnv = { ...g.env, PI_TASKBOARD_STATE: path.join(g.dir, "state-missing") };
 	assert.equal(readTaskboardClaim({ sessionId: "sid-schema" }, { env: missingEnv, now: 1002 }), null);
 	assert.deepEqual(listTaskboardClaims({ sessionId: "sid-schema" }, { env: missingEnv, now: 1002 }), []);
+	assert.deepEqual(readTaskboardClaims(targets, { env: missingEnv, now: 1002 }), [null, null]);
 	const missing = inspect({ sessionId: "sid-schema" }, { env: missingEnv, now: 1002 });
 	assert.equal(missing.available, false);
 	assert.equal(missing.status, "unavailable");

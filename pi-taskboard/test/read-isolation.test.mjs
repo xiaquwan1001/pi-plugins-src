@@ -119,6 +119,26 @@ for (const entry of ["cli", "tool", "board"]) {
 	});
 }
 
+test("unsubscribed review is visible across CLI, tool and /board without sending or migrating v10", async t => {
+	const g = setup(t);
+	const { id } = createTask({ cwd: g.cwd, title: "silent", locks: ["repo"] }, { env: g.env }).task;
+	assert.ok(claimTask({ id, pid: null, ttl: "1s" }, { env: g.env, now: 1000 }).ok);
+	const { eventId } = g.run.cli("reap").reaped[0];
+	const db = new DatabaseSync(g.file);
+	t.after(() => db.close());
+	db.exec("ALTER TABLE tasks DROP COLUMN model; PRAGMA user_version = 10");
+	const before = db.prepare("PRAGMA data_version").get().data_version;
+	const cliView = g.run.cli("inbox");
+	assert.equal(cliView.pending, 1);
+	assert.equal(cliView.items[0].reviewEventId, eventId);
+	assert.equal(cliView.items[0].delivery, null);
+	assert.deepEqual(await g.run.tool(null, { action: "inbox" }), cliView);
+	assert.deepEqual(await g.run.board("inbox"), cliView);
+	assert.equal(db.prepare("PRAGMA data_version").get().data_version, before);
+	assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
+	g.noEffects();
+});
+
 for (const version of [9, 10, 11, 99]) {
 	test("queries leave v" + version + " untouched across CLI, tool and /board", async t => {
 		const g = setup(t);

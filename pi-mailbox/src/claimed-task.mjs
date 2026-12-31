@@ -4,7 +4,7 @@
  * `mailbox-send --list` 展示与 `mailbox-send --avoid-claimed` 路由过滤使用。
  *
  * 语义（API v2）：
- *   - `claimedTask` **只**来自 `pi-taskboard/contract#readTaskboardClaim` 的当前有效认领
+ *   - `claimedTask` **只**来自 `pi-taskboard/contract` 的当前有效认领
  *     （doing/reserved 有效租约或成员槽）；保留 `observedAt` / `expiresAt` / `status` / `matchedBy`。
  *     过期租约、终态/释放/归档/另一会话的认领由任务板契约过滤，本模块只接受 active 形状。
  *   - `handoffContext` 是独立字段，来自 `pi-agent-handoff/contract` 的历史交接上下文（`historical:true`、
@@ -24,6 +24,7 @@ const TASKBOARD_SOURCE = {
 	source: "taskboard",
 	specifier: "pi-taskboard/contract",
 	exportName: "readTaskboardClaim",
+	batchExportName: "readTaskboardClaims",
 };
 const HANDOFF_SOURCE = {
 	source: "handoff",
@@ -186,6 +187,41 @@ export async function readHandoffContext(entry, opts = {}) {
 	}
 }
 
+async function collectClaims(entries, opts) {
+	const env = opts.env ?? process.env;
+	const result = Array(entries.length).fill(null);
+	if (!enabled(env)) return result;
+	const unique = new Map();
+	entries.forEach((entry, index) => {
+		const target = buildTarget(entry);
+		if (!target.sessionId && !target.pid) return;
+		const key = target.sessionId ? "sid:" + target.sessionId : "pid:" + target.pid + ":" + (target.procStart ?? "");
+		if (!unique.has(key)) unique.set(key, { target, indices: [] });
+		unique.get(key).indices.push(index);
+	});
+	if (!unique.size) return result;
+	const groups = [...unique.values()];
+	const batch = opts.loaders ? null : (await defaultModule(TASKBOARD_SOURCE))?.[TASKBOARD_SOURCE.batchExportName];
+	let claims;
+	if (typeof batch === "function") {
+		try {
+			const raw = await batch(groups.map(g => g.target), { env, now: opts.now });
+			if (!Array.isArray(raw) || raw.length !== groups.length) return result;
+			claims = raw.map(normalizeClaim);
+		} catch {
+			// An unavailable board is not a reason to reopen it once per session.
+			return result;
+		}
+	} else {
+		// Older optional peers and injected single-target readers.
+		claims = await Promise.all(groups.map(g => readClaimedTask(g.target, opts)));
+	}
+	groups.forEach(({ indices }, i) => {
+		for (const index of indices) result[index] = claims[i] ?? null;
+	});
+	return result;
+}
+
 async function collectHandoffContexts(entries, opts = {}) {
 	const env = opts.env ?? process.env;
 	const result = new Map();
@@ -247,17 +283,7 @@ async function collectHandoffContexts(entries, opts = {}) {
  */
 export async function annotateClaimedTasks(entries, opts = {}) {
 	if (!Array.isArray(entries)) return [];
-	const pending = new Map();
-	const claimed = await Promise.all(
-		entries.map(async (entry) => {
-			const key =
-				typeof entry?.sessionId === "string" && entry.sessionId.trim()
-					? `sid:${entry.sessionId.trim()}`
-					: `pid:${entry?.pid ?? ""}:${entry?.procStart ?? ""}`;
-			if (!pending.has(key)) pending.set(key, readClaimedTask(entry, opts));
-			return await pending.get(key);
-		}),
-	);
+	const claimed = await collectClaims(entries, opts);
 	const handoffContexts = await collectHandoffContexts(entries, opts);
 	return entries.map((entry, index) => {
 		const sessionId = typeof entry?.sessionId === "string" ? entry.sessionId.trim() : "";

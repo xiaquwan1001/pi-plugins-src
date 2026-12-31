@@ -73,6 +73,10 @@ export function listTaskboardClaims(
 	target?: TaskboardClaimTarget,
 	opts?: TaskboardClaimOptions,
 ): TaskboardClaim[];
+export function readTaskboardClaims(
+	targets: readonly TaskboardClaimTarget[],
+	opts?: TaskboardClaimOptions,
+): (TaskboardClaim | null)[];
 export function readTaskboardClaim(
 	target?: TaskboardClaimTarget,
 	opts?: TaskboardClaimOptions,

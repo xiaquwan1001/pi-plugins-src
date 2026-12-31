@@ -4,6 +4,7 @@
 //   - 非当前有效/历史形状不进入 claimedTask；来源缺失/读失败/未来 schema 一律 fail-open null；
 //   - kill switch 零调用；annotate 按会话去重且不改入参。
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
 
 import {
@@ -12,6 +13,29 @@ import {
 	readClaimedTask,
 	readHandoffContext,
 } from "../src/claimed-task.mjs";
+
+test("old peer falls back to deduplicated single reads; a broken batch never fans out or loses history", async t => {
+	const entries = [{ sessionId: "a" }, { sessionId: "a" }, { sessionId: "b" }];
+	const source = code => ({ shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(code) });
+	let peer = "export let calls = 0; export function readTaskboardClaim(t) { calls++; return {title: t.sessionId}; }";
+	const hooks = registerHooks({
+		resolve(specifier, context, next) {
+			if (specifier === "pi-taskboard/contract") return source(peer);
+			if (specifier === "pi-agent-handoff/contract") return source('export function readHandoffContext() { return {title: "history"}; }');
+			return next(specifier, context);
+		},
+	});
+	t.after(() => hooks.deregister());
+	const old = await import("../src/claimed-task.mjs?old-peer");
+	const rows = await old.annotateClaimedTasks(entries);
+	assert.deepEqual(rows.map(r => r.claimedTask.title), ["a", "a", "b"]);
+	assert.equal((await import(source(peer).url)).calls, 2);
+	peer += ' export function readTaskboardClaims() { throw new Error("unavailable"); }';
+	const broken = await import("../src/claimed-task.mjs?broken-batch");
+	const fallback = await broken.annotateClaimedTasks(entries);
+	assert.equal((await import(source(peer).url)).calls, 0);
+	assert.ok(fallback.every(r => r.claimedTask === null && r.handoffContext.title === "history"));
+});
 
 test("claimedTask 只来自 taskboard 有效认领并保留观测/过期信息；taskboard 空时不回退 handoff", async () => {
 	assert.equal(CLAIMED_TASK_API_VERSION, 2);

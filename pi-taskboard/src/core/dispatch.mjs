@@ -769,7 +769,7 @@ function finalizeReservationExpired(db, env, now, reservation, { transport, reas
 }
 
 // Once spawn may have succeeded, a late response is NOT a pre-spawn rollback.
-function holdLateSpawn(db, task, lease, classification, now, host) {
+function holdLateSpawn(db, task, lease, classification, now, host, notifications) {
 	const reason = Date.parse(lease.expires_at) <= now ? "reservation-expired" : "task-stale";
 	const writer = {
 		...lease, dispatch_state: classification.kind === "success" ? "spawned" : "unknown",
@@ -777,20 +777,20 @@ function holdLateSpawn(db, task, lease, classification, now, host) {
 		pid: classification.workerPid ?? null, proc_start: classification.workerProcStart ?? null,
 		host, log_path: classification.logPath ?? null,
 	};
-	const hold = freezeWriters(db, task, [writer], { now, actor: lease.owner, reason });
+	const hold = freezeWriters(db, task, [writer], { now, actor: lease.owner, reason, notifications });
 	return { ok: true, board: task.board, requeued: true,
 		entry: { taskId: task.id, attempt: task.attempt, state: hold.state, reason, eventId: hold.eventId, transport: lease.transport } };
 }
 
 function finalizeSuccess(db, env, clock, reservation, classification, { ttlSec, transport, host }) {
-	return runWrite(db, env, clock, (_, now) => {
+	return runWrite(db, env, clock, (pending, now) => {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
 		const lease = leaseOf(db, reservation.taskId);
 		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
 			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
 		}
 		if (!(Date.parse(lease.expires_at) > now) || (task.expires_at && Date.parse(task.expires_at) <= now)) {
-			return holdLateSpawn(db, task, lease, classification, now, host);
+			return holdLateSpawn(db, task, lease, classification, now, host, pending);
 		}
 		const expiresAt = iso(now + ttlSec * 1000);
 		// Hub peers may outlive their dispatcher; its reservation PID must not fence their lease.
@@ -953,14 +953,14 @@ function finalizeFailure(db, env, clock, reservation, classification, { transpor
 }
 
 function finalizeUnknown(db, env, clock, reservation, classification, { transport, host }) {
-	return runWrite(db, env, clock, (_, now) => {
+	return runWrite(db, env, clock, (pending, now) => {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
 		const lease = leaseOf(db, reservation.taskId);
 		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
 			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
 		}
 		if (!(Date.parse(lease.expires_at) > now) || (task.expires_at && Date.parse(task.expires_at) <= now)) {
-			return holdLateSpawn(db, task, lease, classification, now, host);
+			return holdLateSpawn(db, task, lease, classification, now, host, pending);
 		}
 		const message = String(classification.message ?? "spawn result unknown").slice(0, 1000);
 		db.prepare("UPDATE leases SET dispatch_state = 'unknown', spawn_error = ? WHERE task_id = ?").run(message, task.id);

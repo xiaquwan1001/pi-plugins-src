@@ -14,6 +14,7 @@ import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFil
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { annotateClaimedTasks } from "../src/claimed-task.mjs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -190,6 +191,34 @@ function stubCalls(box) {
 	}
 	return chunks;
 }
+
+test("100/200 entries share one board connection, schema check and lease/member lookup per batch", async t => {
+	const box = makeSandbox(t);
+	const id = claimTaskboard(box, "sid-0");
+	const connections = new Set();
+	const prepare = DatabaseSync.prototype.prepare;
+	const statements = [];
+	t.mock.method(DatabaseSync.prototype, "prepare", function (sql, ...args) {
+		connections.add(this);
+		statements.push(sql);
+		return prepare.call(this, sql, ...args);
+	});
+	const close = t.mock.method(DatabaseSync.prototype, "close");
+	for (const n of [100, 200]) {
+		connections.clear();
+		statements.length = 0;
+		close.mock.resetCalls();
+		const entries = Array.from({ length: n }, (_, i) => ({ sessionId: "sid-" + i }));
+		const rows = await annotateClaimedTasks(entries, { env: box.env });
+		assert.equal(connections.size, 1);
+		assert.equal(close.mock.callCount(), 1);
+		assert.equal(statements.filter(s => /PRAGMA user_version/i.test(s)).length, 1);
+		assert.equal(statements.filter(s => /FROM (leases|task_members) /i.test(s)).length, 2);
+		assert.equal(rows.length, n);
+		assert.equal(rows[0].claimedTask.taskId, id);
+		assert.ok(rows.slice(1).every(r => r.claimedTask === null));
+	}
+});
 
 test("--list 展示 taskboard 当前认领；handoff 历史单独标注、不进入 claimedTask（不落盘）", (t) => {
 	const box = makeSandbox(t);
