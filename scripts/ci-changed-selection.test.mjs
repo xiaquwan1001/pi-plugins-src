@@ -97,6 +97,7 @@ test('真实仓：嵌套 workspace 与目录名≠npm 包名（context-meter / p
     'pi-auto',
     'pi-auto-core',
     'pi-mailbox',
+    'pi-peer-agent', // optional consumer of pi-agent-handoff/contract
     'pi-taskboard',
   ]);
 });
