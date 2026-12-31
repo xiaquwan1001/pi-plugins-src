@@ -46,8 +46,9 @@ function checkWorkerBrief(g, entry, ...outputs) {
 	assert.doesNotMatch(body, /token=|--token|claim|--wait/);
 	const refs = [...body.matchAll(/--worker (\S+)/g)].map(m => m[1]);
 	assert.equal(refs.length, 1);
+	assert.ok(body.includes(`id=${entry.taskId}`));
 	assert.equal(body.indexOf(entry.taskId), body.lastIndexOf(entry.taskId));
-	assert.ok(body.includes(`<动作> ${entry.taskId} --worker ${refs[0]} [参数]`));
+	assert.ok(body.includes(`<动作> --worker ${refs[0]} [参数]`));
 	assert.ok(body.includes(path.resolve(import.meta.dirname, "../bin/taskboard.mjs")));
 	assert.match(body, /progress --percent .* --note .*heartbeat/);
 	assert.match(body, /done --gate pass --summary .* --evidence /);
@@ -63,7 +64,7 @@ function childEnv(g, runId) {
 }
 
 async function worker(env, now, action, id, ref, ...args) {
-	const result = await main([action, id, "--worker", ref, ...args, "--json"], { env, now });
+	const result = await main([action, ...(id === undefined ? [] : [id]), "--worker", ref, ...args, "--json"], { env, now });
 	assert.equal(result.stderr, "");
 	return JSON.parse(result.stdout);
 }
@@ -234,8 +235,12 @@ test("dispatch success: subagent receives a pointer, bound CLI renews and finish
 	assert.ok(Date.parse(afterProg.lease.expires_at) > Date.parse(before));
 	const note = await worker(env, now + 2000, "note", task.id, ref, "still running");
 	assert.equal(note.ok, true);
+	const omitted = await worker(env, now + 2100, "note", undefined, ref, "new", "message");
+	assert.equal(omitted.task.progress_note, "new message");
+	const corrected = await worker(env, now + 2200, "note", task.id.slice(0, -1), ref, "next step");
+	assert.equal(corrected.task.progress_note, "next step");
 	assert.equal(progressTask(task.id, ref, { percent: 80 }, { env, now: now + 2000 }).reason, "invalid-token");
-	const done = await worker(env, now + 3000, "done", task.id, ref, "--gate", "pass", "--summary", "ok", "--evidence", "tests");
+	const done = await worker(env, now + 3000, "done", undefined, ref, "--gate", "pass", "--summary", "ok", "--evidence", "tests");
 	assert.equal(done.ok, true);
 	assert.equal(done.task.state, "done");
 	assert.ok(!JSON.stringify([prog, note, done]).includes(fence));
@@ -245,9 +250,9 @@ test("worker binding: no cross-task, identity override, stale generation or manu
 	const g = ctx(t);
 	const now = 20_000;
 	const opts = { env: g.env, now };
-	const make = title => createTask({ title, cwd: g.cwd }, opts).task.id;
-	const id = make("first");
-	const other = make("second");
+	const id = createTask({ title: "first", cwd: g.cwd }, opts).task.id;
+	// A dropped character can form an existing id. Never redirect that command.
+	const other = createTask({ id: id.slice(0, -1), title: "second", cwd: g.cwd }, opts).task.id;
 	const spawn = fakeSpawn((_name, _args, n) => ({ details: { runId: `child-${n}` } }));
 	const run = () => dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { ...opts, executeTool: spawn.fn });
 	const res = await run();
@@ -259,6 +264,12 @@ test("worker binding: no cross-task, identity override, stale generation or manu
 		assert.equal((await beat(caller, id, ref)).reason, "invalid-token");
 	}
 	assert.equal((await beat(childEnv(g, second.runId), other, ref)).reason, "invalid-token");
+	assert.equal((await beat(env, other, ref)).reason, "invalid-token");
+	assert.equal((await beat(env, "unrelated", ref)).reason, "invalid-worker");
+	assert.equal((await beat(childEnv(g, second.runId), undefined, ref)).reason, "invalid-worker");
+	const missing = path.join(g.dir, "missing-state");
+	assert.equal((await beat({ ...env, PI_TASKBOARD_STATE: missing }, undefined, ref)).reason, "invalid-worker");
+	assert.equal(fs.existsSync(missing), false);
 	for (const bad of [ref.replace(/^a1/, "a2"), "../board.db", "", fence]) {
 		const denied = await beat(env, id, bad);
 		assert.equal(denied.reason, "invalid-token");
@@ -268,6 +279,16 @@ test("worker binding: no cross-task, identity override, stale generation or manu
 		assert.equal((await worker(env, now, "fail", id, ref, ...extra)).reason, "invalid-worker");
 	}
 	assert.equal((await worker(env, now, "release", id, ref)).reason, "invalid-worker");
+	assert.equal((await beat(env, undefined, ref)).ok, true);
+	// Simulate two valid leases with identical generation and run. No first-row fallback.
+	const db = openDb(opts);
+	try {
+		db.prepare("UPDATE leases SET brief_path = ?, run_id = ? WHERE task_id = ?")
+			.run(path.join(path.dirname(first.brief_path), `${other}-${ref}.md`), first.runId, other);
+		assert.equal((await beat(env, undefined, ref)).reason, "invalid-worker");
+	} finally {
+		db.close();
+	}
 	assert.equal((await beat(env, id, ref)).ok, true);
 	assert.equal(reopenTask(id, "retry", { ...opts, force: true }).ok, true);
 	const [fresh] = (await run()).dispatched;
@@ -276,6 +297,7 @@ test("worker binding: no cross-task, identity override, stale generation or manu
 	const next = checkWorkerBrief(g, fresh, spawn.calls);
 	const current = childEnv(g, fresh.runId);
 	assert.equal((await beat(current, id, ref)).reason, "invalid-token"); // even with the new run
+	assert.equal((await beat(current, undefined, ref)).reason, "invalid-worker");
 	assert.equal((await beat(env, id, next.ref)).reason, "invalid-token"); // even with the new public ref
 	assert.equal(progressTask(id, fence, {}, opts).reason, "invalid-token");
 	assert.equal((await beat(current, id, next.ref)).ok, true);
@@ -305,7 +327,12 @@ test("worker binding: a live run still requires matching DB fences and an unexpi
 	} finally {
 		db.close();
 	}
-	assert.equal((await fail(now + 1000)).ok, false);
+	assert.equal((await worker(env, now + 1000, "heartbeat", undefined, ref)).reason, "invalid-worker");
+	assert.equal(showTask(id, opts).task.state, "doing", "failed lookup must not reap the expired lease");
+	// The lease can expire after read-only resolution, before BEGIN IMMEDIATE.
+	let tick = now + 999;
+	const late = await worker(env, () => tick++, "fail", undefined, ref, "--error", "too late");
+	assert.equal(late.reason, "review-required");
 	// The failed write must not roll back the prior expiry transaction.
 	assert.equal(reapExpired({ ...opts, now: now + 1000 }).reaped.length, 0);
 	assert.equal((await fail(now + 1001)).ok, false);
@@ -658,9 +685,13 @@ test("headless transport: local Pi worker gets no raw fence, uses bound bash, re
 	for (const field of ["PI_SESSION_ID", "PI_TASKBOARD_RUN_ID", "PI_TASKBOARD_TASK_ID", "PI_TASKBOARD_ATTEMPT", "PI_TASKBOARD_WORKER"]) {
 		assert.equal((await worker({ ...env, [field]: "wrong" }, now, "heartbeat", task.id, ref)).ok, false);
 	}
-	const beat = await worker(env, now, "heartbeat", task.id, ref);
-	assert.equal(beat.ok, true);
-	assert.ok(!JSON.stringify(beat).includes(fence));
+	for (const supplied of [task.id, undefined, task.id.slice(0, -1)]) {
+		const beat = await worker(env, now + 1000, "heartbeat", supplied, ref);
+		assert.equal(beat.ok, true);
+		assert.equal(beat.id, task.id);
+		assert.ok(!JSON.stringify(beat).includes(fence));
+	}
+	assert.equal(showTask(task.id, { env, now }).task.lease.heartbeat_at, new Date(now + 1000).toISOString());
 
 	// PID exit fences the worker, but does not prove that all its children exited.
 	await new Promise((r) => setTimeout(r, 150));

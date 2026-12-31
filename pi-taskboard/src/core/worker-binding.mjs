@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { discoverHeader } from "pi-session-jsonl";
 import { canonPath, procAncestors, procStart } from "pi-plugin-kit";
+import { withQueryDb, withRead } from "../db.mjs";
+import { inputError } from "../errors.mjs";
 import { briefsDir } from "../paths.mjs";
 
 export function newWorkerRef(attempt) {
@@ -41,8 +43,35 @@ export class WorkerBinding {
 		this.#env = env;
 	}
 
-	// Called inside the write transaction, after reap. Compare paths only:
-	// never open a caller-supplied file or use session overrides from argv.
+	// Resolve the address, not permission to write. An existing id always
+	// wins, even for another task; requireLease will reject mismatched refs.
+	resolveTaskId(suppliedId, now = Date.now()) {
+		const unresolved = () => inputError("invalid-worker", "--worker could not resolve a unique active binding; check the current brief");
+		return withQueryDb({ env: this.#env }, db => withRead(db, () => {
+			if (!db) return unresolved();
+			if (suppliedId && db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(suppliedId)) {
+				return { ok: true, id: suppliedId };
+			}
+			const rows = db.prepare(`
+				SELECT t.id, t.attempt, t.cwd, l.expires_at, l.run_id, l.session_id,
+					l.host, l.pid, l.proc_start, l.transport, l.brief_path, l.dispatch_state
+				FROM leases l JOIN tasks t ON t.id = l.task_id
+				WHERE l.dispatch_state IN ('spawned', 'resumed') AND t.state = 'doing'
+					AND t.attempt = l.attempt AND t.last_token = l.token
+			`).iterate();
+			const at = typeof now === "function" ? now() : now;
+			let id = null;
+			for (const row of rows) {
+				if (!(Date.parse(row.expires_at) > at) || !this.matches(row, row)) continue;
+				if (id !== null) return unresolved();
+				id = row.id;
+			}
+			return id ? { ok: true, id } : unresolved();
+		}));
+	}
+
+	// Rechecked in the write transaction after reap. Compare brief paths only:
+	// never open a caller-supplied brief or use session overrides from argv.
 	matches(task, lease) {
 		const env = this.#env;
 		if (!lease?.run_id || !env.PI_SESSION_ID) return false;

@@ -178,15 +178,16 @@ worker brief 落盘：
 
 [派发文件](../src/core/dispatch.mjs) 保留标题、角色、attempt、cwd、原始任务与验收判据。任务已绑定，无需等锁或依赖，不重领、不派单或启动子代理。绑定失效或非 `doing`，立即停手停止业务操作并报告；仅原会话因 `pid-gone` 冻结时可先 `show` 取 `review.eventId`，再在同一会话执行 `/board resume <任务ID> --event <冻结事件号>` 申请一次续接，成功后用新绑定 heartbeat 核验再继续，且先检查断流前副作用、不重放。
 
-只在本次 Pi 会话的 bash 回报。文件只列一次 `taskboard <动作> <id> --worker <ref> [参数]`，以下按动作代入：
+只在本次 Pi 会话的 bash 回报。文件在开头保留任务 ID，回报命令只列一次 `taskboard <动作> --worker <ref> [参数]`，无需再抄 ID。以下按动作代入：
 
-- 进度兼续租：`progress` 加 `--percent N --note "..."`，仅续租用 `heartbeat`。
+- 进度兼续租：`progress` 加 `--percent N --note "..."`，仅续租用 `heartbeat`。只写备注可用 `note --worker <ref> "正文"`；若正文可能与任务 ID 混淆，用 `--note "正文"`。
 - 通过验收：`done` 加 `--gate pass --summary "..." --evidence "..."`，可附 `--artifact`。
 - 失败：`fail` 加 `--error "..."`；缺条件：`block` 加 `--needs "..."`。
 
 **绑定校验**
 
 - `--worker` 只接受上述动作和 `note`，不能与 `--token`、`--force`、成员或会话覆盖参数混用。`ref` 是公开编号 `a<attempt>-<随机批次>`，对应 `leases.brief_path`，不接受文件路径，不读外部文件。即使 `retry` 重置 attempt，新旧 brief 也不共用编号或路径。
+- 兼容旧命令 `<动作> <id> --worker <ref> [参数]`。显式 ID 已存在时只检查该任务，绝不改投。省略 ID 或输入的 ID 不存在且恰好漏了一个字符时，CLI 用只读快照查找与派发编号、会话和运行环境完整匹配的唯一有效租约。无匹配、歧义、过期或无法读取时拒绝恢复。解析结果只用于定位任务，不代替写事务校验。
 - 在写事务回收过期租约后，CLI 要求本次派发编号匹配，另核对 Pi bash 环境：`spawned` 的 headless / peer 的 `PI_SESSION_ID` 必须匹配 worker session 与 run，headless 还核对启动环境中的任务、attempt、run；使用 pi-subagents 时，单任务 `fresh` 后台运行要求子进程标记、会话 ID 与 `PI_SESSION_FILE` 的 `<runId>/run-0/session.jsonl` 布局；`resumed` 使用新编号，核对 `PI_SESSION_ID`/`PI_SESSION_FILE` 头与原会话及工作区一致，且当前进程祖先链包含续接事务绑定的宿主 PID（`/proc` 不可用或宿主不匹配即拒绝）。缺会话环境、不同布局或不同状态根均拒绝，不靠 task id 自动取用新租约。
 - 绑定通过后仍校验 `tasks.last_token` 与活动 lease、doing 和 attempt。租约释放即解除绑定，无额外凭据文件需清理；手动 `claim` / `--token` 和同 token 完成重放保持原语义。此机制防旧 worker 误写，不防同用户篡改环境或数据库。
 - `role` 是 brief 中的角色，不是权限隔离。仅可选的 `subagent` 通道映射 agent：`worker`→`worker`，`researcher`→`researcher`，`reviewer`→`reviewer`；未知 role 校验失败或 non-retryable 失败。

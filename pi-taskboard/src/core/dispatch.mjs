@@ -333,7 +333,7 @@ export function buildWorkerBrief(task, { attempt, workerRef, transport, continua
 	const cliPath = path.resolve(import.meta.dirname, "../../bin/taskboard.mjs");
 	const lines = [
 		`# ${task.title}`,
-		`${task.role ?? "worker"} · attempt=${attempt} · cwd: ${task.cwd}`,
+		`${task.role ?? "worker"} · id=${task.id} · attempt=${attempt} · cwd: ${task.cwd}`,
 		"已绑定，不重领、不等锁或依赖、不再派单或启动子代理。绑定失效或非 doing，立即停手并停止业务操作。若为原会话因 pid-gone 冻结，可先 show 查看 review.eventId，并在同一会话执行 /board resume <任务ID> --event <冻结事件号> 申请一次续接；成功后用新绑定 heartbeat 核验再继续，先核对断流前副作用，勿重放。否则报告派发方，勿改文件、强制接管或重新领取。",
 	];
 	if (transport === "headless") {
@@ -347,7 +347,7 @@ export function buildWorkerBrief(task, { attempt, workerRef, transport, continua
 	}
 	lines.push(
 		"",
-		`先用 heartbeat 核验绑定，再开工。只用本次派发的 CLI：node ${shellQuote(cliPath)} <动作> ${task.id} --worker ${workerRef} [参数]`,
+		`先用 heartbeat 核验绑定，再开工。只用本次派发的 CLI：node ${shellQuote(cliPath)} <动作> --worker ${workerRef} [参数]`,
 		'进度：progress --percent N --note "..."（续租）或 heartbeat',
 		'验收通过：done --gate pass --summary "..." --evidence "..." [--artifact ...]',
 		'失败：fail --error "..."；缺条件：block --needs "..."',

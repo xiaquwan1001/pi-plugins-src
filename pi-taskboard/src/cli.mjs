@@ -88,6 +88,7 @@ function toArray(v) {
 export function parseArgv(argv) {
 	const positionals = [];
 	const flags = {};
+	let workerAt;
 	for (let i = 0; i < argv.length; i += 1) {
 		const tok = argv[i];
 		if (tok === "--") {
@@ -119,6 +120,7 @@ export function parseArgv(argv) {
 				}
 				i += 1;
 			}
+			if (key === "worker") workerAt = positionals.length;
 			if (key === "model" && Object.hasOwn(flags, key)) return { error: "duplicate --model" };
 			if (REPEAT_FLAGS.has(key)) {
 				flags[key] = [...(Array.isArray(flags[key]) ? flags[key] : flags[key] ? [flags[key]] : []), value];
@@ -129,7 +131,7 @@ export function parseArgv(argv) {
 		}
 		positionals.push(tok);
 	}
-	return { positionals, flags };
+	return { positionals, flags, workerAt };
 }
 
 // 独立 CLI 进程是短命的：默认不记录 pid（pid=null，租约只按 TTL 回收）；显式 --pid 才记录并探活该 pid。
@@ -184,7 +186,7 @@ function usage() {
 		"  dispatch [--board B|--cwd DIR] [--model PROVIDER/ID] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # 显式 <id> 优先，--board/--cwd 仅校验归属；--force on doing = takeover",
-		"  派发 worker：heartbeat/progress/note/done/fail/block 用 brief 中的 --worker REF 代替 --token T（限本次 Pi 运行）",
+		"  派发 worker：heartbeat/progress/note/done/fail/block 用 brief 中的 --worker REF 代替 <id> --token T（限本次 Pi 运行）",
 		"  heartbeat <id> --token T [--ttl 30m]",
 		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
 		"  note <id> --token T <text>",
@@ -207,10 +209,34 @@ function usage() {
 	].join("\n");
 }
 
-function findTaskId(positionals) {
-	const id = positionals[0];
-	if (!id) return null;
-	return /^t-[0-9a-z-]+$/i.test(id) || id.length > 0 ? String(id) : null;
+// Only repair one dropped character in an explicit id, never an unrelated id.
+function missingOneChar(input, id) {
+	if (!input || input.length + 1 !== id.length) return false;
+	let i = 0;
+	while (i < input.length && input[i] === id[i]) i++;
+	return input.slice(i) === id.slice(i + 1);
+}
+
+function bindWorker({ positionals, flags, workerAt }, env, now) {
+	const [cmd, supplied] = positionals;
+	const override = ["token", "force", "member", "session-id", "session-file", "owner", "pid"].some(k => Object.hasOwn(flags, k));
+	if (!WORKER_ACTIONS.has(cmd) || override) {
+		return inputError("invalid-worker", "--worker requires a worker action, without token, force or identity overrides");
+	}
+	const binding = new WorkerBinding(flags.worker, env);
+	const resolved = binding.resolveTaskId(supplied, now);
+	if (!resolved.ok) return resolved;
+	const { id } = resolved;
+	if (supplied !== undefined && supplied !== id && !missingOneChar(supplied, id)) {
+		// Only `note --worker REF <text>` has positional text instead of an id.
+		if (cmd !== "note" || workerAt !== 1 || flags.note !== undefined) {
+			return inputError("invalid-worker", "task id does not match the worker binding");
+		}
+		positionals.splice(1, 0, id);
+	} else {
+		positionals[1] = id;
+	}
+	flags.token = binding;
 }
 
 async function runWrapped(positionals, flags, env, opts = {}) {
@@ -705,12 +731,8 @@ export async function main(argv, opts = {}) {
 			opts.workspace ??= callerWorkspace(env, opts.cwdDefault);
 		}
 		if (Object.hasOwn(flags, "worker")) {
-			const override = ["token", "force", "member", "session-id", "session-file", "owner", "pid"].some(k => Object.hasOwn(flags, k));
-			if (!WORKER_ACTIONS.has(cmd) || !positionals[1] || override) {
-				const err = inputError("invalid-worker", "--worker requires a worker action and task id, without token, force or identity overrides");
-				return { code: 2, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };
-			}
-			flags.token = new WorkerBinding(flags.worker, env);
+			const err = bindWorker(parsed, env, now);
+			if (err) return { code: err.exitCode, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };
 		}
 		const outcome = await handler({ env, now, opts, positionals, flags, identity, id: positionals[1], asJson });
 		if (outcome && typeof outcome === "object" && Object.hasOwn(outcome, "__cliResponse")) return outcome.__cliResponse;
