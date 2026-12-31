@@ -30,6 +30,7 @@ import {
 	promoteTask,
 	reapExpired,
 	reviewTask,
+	resumeTask,
 	releaseTask,
 	reopenTask,
 	rotateTasks,
@@ -201,6 +202,7 @@ function usage() {
 		"  config <board> --max-parallel N | --enabled|--disabled | --auto-dispatch on|off | --pointer-file F|none",
 		"  reap | brief [--board B]",
 		"  review <id> --event N --owner REVIEWER --evidence TEXT  # confirm all writers exited; retain blocked state",
+		"  resume <id> --event N  # original Pi session only: /board resume after a pid-gone freeze",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
 	].join("\n");
 }
@@ -583,6 +585,13 @@ const COMMANDS = {
 		if (!id || !flags.owner || !flags.evidence) return cliFail("review requires <id> --event N --owner REVIEWER --evidence TEXT\n");
 		return reviewTask(id, { eventId: Number(flags.event), actor: flags.owner, evidence: flags.evidence.join("; ") }, { env, now });
 	},
+	resume({ id, flags, env, now, opts }) {
+		if (!id || flags.event === undefined) return cliFail("resume requires <id> --event N\n");
+		if (!opts.hostIdentity) {
+			return inputError("host-required", "resume must be invoked from the original Pi session (/board resume <id> --event N)");
+		}
+		return resumeTask(id, { eventId: Number(flags.event), host: opts.hostIdentity }, { env, now });
+	},
 	reap({ flags, env, now }) {
 		return reapExpired({ env, now, force: flags.force === true });
 	},
@@ -628,6 +637,8 @@ function formatCommandResult(cmd, result) {
 			return formatResultText(result);
 		case "block":
 			return `blocked ${result.task.id} needs=${result.task.needs}`;
+		case "resume":
+			return `resumed ${result.task.id} attempt=${result.task.attempt} expires=${result.expiresAt} worker=${result.workerRef} brief=${result.briefFile}`;
 		case "review":
 		case "release":
 		case "promote":

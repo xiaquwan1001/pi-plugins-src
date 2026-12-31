@@ -38,9 +38,9 @@ function parseDetail(raw) {
 export function currentReportRef(db, taskId) {
 	const row = db.prepare(
 		`SELECT event, attempt, detail FROM events WHERE task_id = ? AND event IN
-		 ('claim','dispatch.spawned','dispatch.handoff','dispatch.reserved','release','retry','unblock') ORDER BY id DESC LIMIT 1`,
+		 ('claim','dispatch.spawned','dispatch.handoff','dispatch.resumed','dispatch.reserved','release','retry','unblock') ORDER BY id DESC LIMIT 1`,
 	).get(taskId);
-	if (row?.event === "dispatch.spawned" || row?.event === "dispatch.handoff") return reportRefOfRow(row).ref;
+	if (row?.event === "dispatch.spawned" || row?.event === "dispatch.handoff" || row?.event === "dispatch.resumed") return reportRefOfRow(row).ref;
 	if (row?.event !== "claim") return null;
 	const session = parseDetail(row.detail)?.sessionId;
 	// An arbitrary --session-id is not a file selector for last_report.
@@ -50,7 +50,7 @@ export function currentReportRef(db, taskId) {
 
 function dispatchRows(db, taskId) {
 	return db
-		.prepare("SELECT attempt, detail FROM events WHERE task_id = ? AND event IN ('dispatch.spawned','dispatch.handoff') ORDER BY id DESC")
+		.prepare("SELECT attempt, detail FROM events WHERE task_id = ? AND event IN ('dispatch.spawned','dispatch.handoff','dispatch.resumed') ORDER BY id DESC")
 		.all(taskId);
 }
 

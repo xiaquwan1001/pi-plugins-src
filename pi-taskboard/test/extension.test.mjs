@@ -47,6 +47,7 @@ const EXPECTED_ACTIONS = [
 	"rotate",
 	"index",
 	"report",
+	"resume",
 ];
 
 const EXPECTED_PARAMETERS = [
@@ -73,6 +74,7 @@ const EXPECTED_PARAMETERS = [
 	"dueAt",
 	"enabled",
 	"error",
+	"event",
 	"evidence",
 	"expiresAt",
 	"file",

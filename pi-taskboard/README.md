@@ -37,7 +37,7 @@ CLI、扩展工具、`/board` 和核心查询只读打开 v9/v10/v11：`list/sho
 
 | 入口 | 说明 |
 |---|---|
-| 工具 `taskboard` | `exposure:"deferred"` + namespace：`create / list / inbox / ack / show / report / dispatch / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / dep / resource / config / rotate / index / brief / reap / update` |
+| 工具 `taskboard` | `exposure:"deferred"` + namespace：`create / list / inbox / ack / show / report / dispatch / claim / heartbeat / progress / note / done / fail / block / release / promote / unblock / retry / cancel / resume / dep / resource / config / rotate / index / brief / reap / update` |
 | 命令 `/board` | 直接把参数转给 CLI（`/board list --ready`、`/board claim ...`） |
 | CLI `taskboard` | `pi-taskboard/bin/taskboard.mjs`；`--json` 单行输出。退出码 `0` 成功 / `1` 指针漂移（仅 `index --check`）/ `2` 输入非法 / `3` 前置不满足 / `4` 存储或环境不可用 |
 
@@ -89,11 +89,12 @@ taskboard dispatch --board <board> --transport headless --dry-run --json
 ## 核心语义
 
 - **[headless worker 交接](docs/DISPATCH.md#headless-worker-交接)**：有授权工作未完且预算允许，收到交接提示后单独调用 `session_handoff`。在同一任务和 attempt 内换绑新会话，保留进度、锁和通知目标，不必 `block` 或让主会话重派。验收看最新 `task.report.session`。
+- **原会话显式续接**：本机 headless worker 因断流进程消失被 `pid-gone` 冻结、原租约未到期时，由同一 Pi 会话在原工作区执行 `/board resume <id> --event <eventId>`（或工具 `action:"resume"`）换绑新宿主进程；保留 attempt、进度、检查点、锁和通知目标，轮换 token / `--worker` 编号并记录 `dispatch.resumed`。旧 PID 仍存活、其他写者、租约到期、非 `pid-gone` 或发生后续派发/交接/核销/重试均拒绝；续接后先核对断流前副作用再继续。
 
 - **状态机**：`new`（待分拣）→ `todo` → `reserved`（dispatch 预留）→ `doing` → `done` / `failed` / `blocked` / `cancelled`；`release` / 租约回收 / `block` / `unblock` / `retry` 按表回退（旧库的 `reserved` 行仍可按 legacy 状态读取）。
 - **可领取**：`state=todo` 且所有 `depends_on` 均 `done` 且未 stale；`claim --cwd` 按 `(priority DESC, level ASC, seq ASC)` 选第一个满足的。
 - **原子与 fencing**：每次 claim / dispatch reservation 在 SQLite `BEGIN IMMEDIATE` 事务内完成「选任务 + 拿锁 + 写 lease」，并发只有一个赢家。任务保留 `attempt` 与 `last_token`（读模型不回显 token/last_token）；旧 attempt/旧 token 拒绝；`done` 同 token 重放幂等。
-- **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展工具仅在普通写操作前自动续本会话租约（查询、`ack` 和建草稿不续租）；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
+- **租约**：默认 `30m`（`--ttl`），`heartbeat` 续租；扩展工具仅在普通写操作前自动续本会话租约（查询、`ack` 和建草稿不续租；headless/resumed 租约必须匹配当前绑定的宿主进程 PID/proc_start，不凭相同 session id 续租）；`taskboard run` 按 TTL/3 自心跳。回收判据 = TTL 到期，或本机 pid 已死超过 5s 宽限（`pidAlive` 核 `procStart` 防 PID 复用）；跨 host 只按 TTL。
 - **Push 派发（dispatch，主路径）**：`todo` 且 deps 完成、未 stale、无 spawn cooldown、锁可用、约束通过、并发槽可用时，`dispatch` 机械选任务（`priority DESC, level ASC, seq ASC`）→ 事务 reservation（`attempt+1`、随机 token、锁、`dispatch.reserved`）→ 落 brief 到 `<stateRoot>/briefs/<taskId>-a<attempt>-<随机批次>.md` → 事务外拉起 worker：默认 `auto` 优先使用 **headless** 本地独立 `pi -p` 进程（`--session-id` 为 `run_id`、`--name taskboard:<id>:a<n>`、首条消息与 handoff 共用文件指针，不展开正文、detached、日志 `<stateRoot>/logs/<id>-a<n>.log`，注入 `PI_TASKBOARD_TASK_ID/ATTEMPT/RUN_ID/WORKER`，不传原租约值，不依赖 pi-subagents / pi-hub；可用 `PI_TASKBOARD_PI_BIN` 指定 pi），另支持 `peer`（`pi-peer-agent` + hub）与[扩展上下文可选通道](docs/DISPATCH.md#43-事务外-spawn) `subagent` → 成功转 `doing` 并记录 lease `transport/run_id/agent/brief_path/dispatch_state/log_path`；headless 路径同时把 lease `pid/proc_start/host/session_id` 记成 worker 进程（死进程在 5s 宽限后由 reap 按 `pid-gone` 回收）；非重试失败 `failed`（释放锁/lease），可重试失败回 `todo` + `queue_reason=spawn:<reason>@<until>` cooldown，未知/超时保持 `reserved`（`dispatch_state=unknown`）到 TTL 等 reap，绝不重复拉起。worker 在本次 Pi 会话内用 brief 中的 `--worker REF` 执行 `heartbeat/progress/note/done/fail/block`（`progress/note` 顺带续租），**不再 claim / claim --wait**；`claim`/`claim --wait` 保留为手动 fallback。启动前确认未发出的预留可回退；已派发或结果不明的预留到期进入 `review-required`。`show` 展示 `task.dispatch`（无 token，含 log_path）；`list --dispatchable` 输出 `queue_reason`/`constraint_check`；`brief` 提供 `queued` 原因摘要。
 - **过期待核对**：过期即失去写板权。派发后失联、未确认退出的手动领取、有锁的领取及多方任务回收时，保留锁和并发槽，撤销绑定；成员共享资源，一起冻结。`show --json` 的 `task.review` 给出事件号、原写者与资源；`--force` 不能解锁。按[核销步骤](docs/DISPATCH.md#44-回收与重试扩展-reap)检查进程和子作业后再处理。升级时暂停派发并统一升级所有写端，旧版不认识此保护。
 - **[派发 worker 绑定](docs/DISPATCH.md#5-worker-契约与-brief-模板)**：每次派发生成独立编号，编号本身不是凭据。CLI 在写事务内核对本机 Pi bash 的会话或子代理运行身份、本次派发编号、任务状态、attempt 与原租约。编号、会话或版本不匹配时停手报告，不改用 `--force`。租约值不写进 brief、子代理参数或 headless 环境。需 Pi 提供会话环境、派发方和 worker 共用状态根和兼容的 CLI。
@@ -143,6 +144,7 @@ taskboard index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]
 taskboard run --cwd . -- <cmd...>                # claim→注入 TASK_ID/TASK_ATTEMPT/TASK_TOKEN→跑→done/fail
 taskboard reap ; taskboard brief [--board B]
 taskboard review <id> --event <eventId> --owner <reviewer> --evidence "所有写者已退出的核对记录"
+# 原会话显式续接（在恢复的同一 Pi 会话里）：/board resume <id> --event <冻结事件号>
 ```
 
 `--json` 成功 `{ok:true,...}`，失败 `{ok:false,reason,message,exitCode}`；仅手动 `claim` 的人类输出带领取凭据：

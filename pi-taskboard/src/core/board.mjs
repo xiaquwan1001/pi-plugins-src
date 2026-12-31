@@ -1,6 +1,8 @@
 // core/board.mjs —— 板配置、资源容量、概览与租约续租。
 import path from "node:path";
 
+import { procStart } from "pi-plugin-kit";
+
 import { openDb, withQueryDb, withRead, withTx } from "../db.mjs";
 import { inputError } from "../errors.mjs";
 import { realCwd } from "../paths.mjs";
@@ -11,6 +13,7 @@ import {
 	DEFAULT_LEVEL,
 	LIMITS,
 	iso,
+	hostName,
 	boardForCwd,
 	parseCheckpointsJson,
 	waitingOn,
@@ -301,11 +304,23 @@ export function touchSessionLeases(sessionId, opts = {}) {
 	try {
 		return withTx(db, () => {
 			const now = clock();
+			const host = opts.host ?? hostName();
+			const identity = opts.identity ?? {};
+			const pid = Number.isInteger(identity.pid) ? identity.pid : process.pid;
+			const proc = identity.procStart ?? (pid === process.pid ? procStart(process.pid) : undefined);
 			const leases = db.prepare(`SELECT l.* FROM leases l JOIN tasks t ON t.id=l.task_id
 				WHERE l.session_id=? AND t.state='doing' AND t.archived_at IS NULL AND l.attempt=t.attempt AND l.token=t.last_token
-				AND (l.dispatch_state IS NULL OR (l.dispatch_state='spawned' AND l.run_id=l.session_id))`).all(sessionId);
+				AND (l.dispatch_state IS NULL OR (l.dispatch_state IN ('spawned','resumed') AND l.run_id=l.session_id))`).all(sessionId);
 			let renewed = 0;
 			for (const lease of leases) {
+				// A dispatched headless/resumed worker may only refresh its lease from
+				// the exact bound process. A resumed Pi process with the same session id
+				// must first pass explicit /board resume.
+				if (lease.dispatch_state != null) {
+					const headless = lease.transport === "headless" && ["spawned", "resumed"].includes(lease.dispatch_state);
+					const peer = lease.transport === "peer" && lease.dispatch_state === "spawned";
+					if (!peer && !(headless && lease.host === host && lease.pid === pid && (!lease.proc_start || lease.proc_start === proc))) continue;
+				}
 				if (!(Date.parse(lease.expires_at) > now)) continue;
 				const expires = iso(now + Number(lease.ttl_sec) * 1000);
 				db.prepare("UPDATE leases SET heartbeat_at = ?, expires_at = ? WHERE task_id = ?").run(iso(now), expires, lease.task_id);

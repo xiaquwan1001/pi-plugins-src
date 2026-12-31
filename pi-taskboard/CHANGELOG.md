@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 未发布
+
+- 新增原会话显式续接 `/board resume <id> --event <冻结事件号>`（CLI `resume` 仅由宿主身份调用）。仅允许本机 headless worker 在 `review-required` 且原因 `pid-gone`、原租约未到期时，由同一 Pi 会话（完整 session id、会话文件头、cwd 一致）原子换绑到新宿主进程：轮换 token 与 worker ref、同步资源锁 token、恢复 `doing`，保留 attempt、进度、检查点、锁与通知目标，记录 `dispatch.resumed`。旧 PID 仍存活、其他写者打开会话文件、事件不匹配、租约已过期或发生后续派发/交接/核销/重试均拒绝。
+- `touchSessionLeases` 不再仅凭 session id 为 headless/resumed 租约隐式续租，必须匹配当前绑定的宿主进程 PID/proc_start。`--worker` 绑定新增 resumed 模式，按原会话文件头与宿主进程祖先链核验。
+- worker brief 指引原会话在 `pid-gone` 冻结后申请一次续接，并提醒先核对断流前副作用、不要重放。无 schema 变更。
+
+
 ## 0.14.0 — 2026-12-31
 
 - `review-required` 按冻结事件生成收件箱摘要和回执，并向已订阅目标尝试一次通知。确认已读不代替核销。

@@ -60,7 +60,7 @@ ALTER TABLE leases ADD COLUMN transport TEXT;      -- headless | subagent | peer
 ALTER TABLE leases ADD COLUMN run_id TEXT;         -- headless/subagent runId 或 peer sessionId
 ALTER TABLE leases ADD COLUMN agent TEXT;          -- subagent agent 名（role 映射）
 ALTER TABLE leases ADD COLUMN brief_path TEXT;     -- 本次 worker brief 落盘路径
-ALTER TABLE leases ADD COLUMN dispatch_state TEXT; -- reserved | spawned | unknown
+ALTER TABLE leases ADD COLUMN dispatch_state TEXT; -- reserved | spawned | unknown | resumed
 ALTER TABLE leases ADD COLUMN spawn_error TEXT;
 ALTER TABLE leases ADD COLUMN log_path TEXT;       -- headless worker stdout/stderr 日志
 ```
@@ -160,6 +160,7 @@ worker brief 落盘：
 - 多方任务任一在途成员到期，会冻结同一锁组的全部在途成员。仅本机已退出且无共享锁的手动单人领取沿用自动重试或用尽后阻塞。v10 的 `lease.review_required` 事件记录代次，普通写入、轮换和强制操作均不能核销。请先统一所有写端版本，禁止混跑旧 CLI。
 - 核销：用 `taskboard show <id> --json` 查 `task.review.eventId`、写者、进度、产物和原报告。核实原会话、本机进程及独立子作业均已退出；远端或未知结果不能仅凭 TTL、PID 消失或名册缺席放行。不能确定则保持冻结。
 - 经授权的核对人在 CLI 执行 `taskboard review <id> --event <eventId> --owner <核对人> --evidence "退出证据"`。本机写者仍存活、旧事件、缺证据均拒绝。成功只解锁至 `blocked`，不补槽。再根据已有交付明确选择复验、`unblock` 或 `retry`。
+- 原会话显式续接：`review-required` 且冻结原因为 `pid-gone`、原租约未到期时，同一 Pi 会话可在原工作区执行 `/board resume <id> --event <eventId>`（CLI `resume` 仅接受宿主内进程身份，独立 CLI 报 `host-required`）。写事务核对冻结事件号、attempt、无后续派发/交接/核销/取消/重试事件（通知事件除外）、唯一本机 headless 写者、原 PID 已退出、完整 session id 与会话文件头（id/cwd）一致、当前 cwd 一致、没有其他本地进程以写方式打开会话文件。成功后原子换绑新宿主 PID/proc_start，轮换 token 与 `--worker` 编号、同步资源锁 token，恢复 `doing` 并记录 `dispatch.resumed`；保留 attempt、进度、检查点、锁和通知目标，不新增派发、不重置预算。旧 PID 仍存活、租约到期、并发第二人、非 `pid-gone` 冻结或其他会话/目录一律拒绝，维持冻结走核销或重试。续接只恢复写入权，worker 仍须先核对断流前副作用，不能重放未确认操作。
 - worker 正常 `done/fail/block` 校验绑定后：释放锁/lease，终态通知/回调沿现有逻辑。
 - `progress` / `note` 成功且 token 匹配时顺带续租（刷新 `heartbeat_at/expires_at`）；`heartbeat` 仍保留。
 
@@ -175,7 +176,7 @@ worker brief 落盘：
 
 本地 `headless` 和 `subagent` 的首条消息只给 `【pi:taskboard:task】` 阅读提示和 [handoff 共用的文件指针](../../pi-plugin-kit/src/kickoff.mjs)。不要用 `@文件`，Pi 会把正文直接展开。文件写入失败不启动；worker 读不到文件时停手报告。`peer` 仍把原文件交给 `pi-peer-agent --kickoff-file`，由它决定发指针还是全文，避免指针再指向指针。
 
-[派发文件](../src/core/dispatch.mjs) 保留标题、角色、attempt、cwd、原始任务与验收判据。任务已绑定，无需等锁或依赖，不重领、不派单或启动子代理。绑定失效或非 `doing`，立即停手报告，不改文件、不换身份。
+[派发文件](../src/core/dispatch.mjs) 保留标题、角色、attempt、cwd、原始任务与验收判据。任务已绑定，无需等锁或依赖，不重领、不派单或启动子代理。绑定失效或非 `doing`，立即停手停止业务操作并报告；仅原会话因 `pid-gone` 冻结时可先 `show` 取 `review.eventId`，再在同一会话执行 `/board resume <任务ID> --event <冻结事件号>` 申请一次续接，成功后用新绑定 heartbeat 核验再继续，且先检查断流前副作用、不重放。
 
 只在本次 Pi 会话的 bash 回报。文件只列一次 `taskboard <动作> <id> --worker <ref> [参数]`，以下按动作代入：
 
@@ -186,7 +187,7 @@ worker brief 落盘：
 **绑定校验**
 
 - `--worker` 只接受上述动作和 `note`，不能与 `--token`、`--force`、成员或会话覆盖参数混用。`ref` 是公开编号 `a<attempt>-<随机批次>`，对应 `leases.brief_path`，不接受文件路径，不读外部文件。即使 `retry` 重置 attempt，新旧 brief 也不共用编号或路径。
-- 在写事务回收过期租约后，CLI 要求 `spawned` 和本次派发编号匹配，另核对 Pi bash 环境：headless / peer 的 `PI_SESSION_ID` 必须匹配 worker session 与 run，headless 还核对启动环境中的任务、attempt、run；使用 pi-subagents 时，单任务 `fresh` 后台运行要求子进程标记、会话 ID 与 `PI_SESSION_FILE` 的 `<runId>/run-0/session.jsonl` 布局。缺会话环境、不同布局或不同状态根均拒绝，不靠 task id 自动取用新租约。
+- 在写事务回收过期租约后，CLI 要求本次派发编号匹配，另核对 Pi bash 环境：`spawned` 的 headless / peer 的 `PI_SESSION_ID` 必须匹配 worker session 与 run，headless 还核对启动环境中的任务、attempt、run；使用 pi-subagents 时，单任务 `fresh` 后台运行要求子进程标记、会话 ID 与 `PI_SESSION_FILE` 的 `<runId>/run-0/session.jsonl` 布局；`resumed` 使用新编号，核对 `PI_SESSION_ID`/`PI_SESSION_FILE` 头与原会话及工作区一致，且当前进程祖先链包含续接事务绑定的宿主 PID（`/proc` 不可用或宿主不匹配即拒绝）。缺会话环境、不同布局或不同状态根均拒绝，不靠 task id 自动取用新租约。
 - 绑定通过后仍校验 `tasks.last_token` 与活动 lease、doing 和 attempt。租约释放即解除绑定，无额外凭据文件需清理；手动 `claim` / `--token` 和同 token 完成重放保持原语义。此机制防旧 worker 误写，不防同用户篡改环境或数据库。
 - `role` 是 brief 中的角色，不是权限隔离。仅可选的 `subagent` 通道映射 agent：`worker`→`worker`，`researcher`→`researcher`，`reviewer`→`reviewer`；未知 role 校验失败或 non-retryable 失败。
 - brief 路径写入 lease/event，`show` 可查。
@@ -199,6 +200,7 @@ worker brief 落盘：
 - [交接实现](../src/core/worker-handoff.mjs) 核对当前本机进程、cwd、Pi 会话、运行标记、派发编号、任务和有效租约。从数据库重建原指令和验收，附本次交接内容与新编号（不叠加历次 brief）。只给接班进程写一个文件指针，接手先按新命令 heartbeat，失败停手。自定义 Pi 启动器须保留 PID、接受 stdin 提示，且不能在空输入时自行执行任务。
 - 旧会话在 `BEGIN IMMEDIATE` 内复核原绑定、任务版本和时限，原子换掉会话、PID、编号及内部租约值，按原 TTL 续租，记录 `dispatch.handoff`。不改变 attempt、进度、资源占用、派发方或回调目标，不产生另一次领取通知。日志仍按 attempt 追加。旧会话失去回报权限，只有最终接手者收口；`show`、`report` 和 `inbox` 跟随最新 worker。
 - 事务提交后才经 stdin 写入指针。失败或竞争落败的进程收到空输入；提交后投递不明则旧会话也不得再写或重派。写入管道不证明接班模型执行成功；核查任务板、日志与实际产物，异常退出沿用 PID / TTL 回收规则。换手审计、标题或父会话关系均不是领取凭据。
+- 与换手不同，`pid-gone` 冻结后的显式续接用 `/board resume` 原地恢复同一会话（见 §4.4），不启动新进程、不再派发；`touchSessionLeases` 对 headless/resumed 租约也只按已绑定的当前宿主进程 PID/proc_start 续租，不凭相同 session id 自动续租。
 
 ## 6. 触发面
 

@@ -3,7 +3,7 @@
  * 没有角色闸门：任何会话（主会话/peer/subagent）都能立项、领取、更新进度、完成或释放任务。
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { canonPath, inChildProcess, sessionIdentity, tokenizeCommandArgs } from "pi-plugin-kit";
+import { canonPath, inChildProcess, procStart, sessionIdentity, tokenizeCommandArgs } from "pi-plugin-kit";
 import { Type } from "typebox";
 
 import * as coreRaw from "../src/core.mjs";
@@ -29,6 +29,7 @@ function identityOf(ctx: any) {
 	const pid = Number.isInteger(id?.pid) ? id.pid : process.pid;
 	return {
 		pid,
+		procStart: procStart(pid),
 		sessionId: id?.sessionId ?? process.env.PI_SESSION_ID ?? null,
 		sessionFile: id?.sessionFile ?? process.env.PI_SESSION_FILE ?? null,
 		owner: id?.sessionId ?? process.env.PI_SESSION_ID ?? `pid:${pid}`,
@@ -54,7 +55,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Taskboard",
 		description:
 			"Task queue + dispatcher: fenced leases, deps, locks, levels and archive. inbox: outgoing tasks and peer replies in this workspace; ack a reviewed receipt. " +
-			"claim stays manual fallback. Actions: create/list/inbox/ack/show/report/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/dep/resource/probe/check/config/rotate/index/brief/reap. " +
+			"claim stays manual fallback. Actions: create/list/inbox/ack/show/report/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/resume/dep/resource/probe/check/config/rotate/index/brief/reap. " +
 			"Help: `taskboard --help` / `/board`.",
 		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
 		exposure: "deferred",
@@ -93,6 +94,7 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("rotate"),
 				Type.Literal("index"),
 				Type.Literal("report"),
+				Type.Literal("resume"),
 			]),
 			id: Type.Optional(Type.String({ description: "Task id; ack: exact receipt from inbox" })),
 			title: Type.Optional(Type.String({ description: "create: task title (≤160 chars)" })),
@@ -168,6 +170,7 @@ export default function (pi: ExtensionAPI) {
 			dryRun: Type.Optional(Type.Boolean({ description: "dispatch: preview; may run probes, no spawn" })),
 			wait: Type.Optional(Type.Number({ description: "claim: poll seconds when no ready task" })),
 			pick: Type.Optional(Type.Number({ description: "report: Nth formal report from the end" })),
+			event: Type.Optional(Type.Number({ description: "resume: freeze event id from show task.review.eventId" })),
 			maxBytes: Type.Optional(Type.Number({ description: "report: maximum report UTF-8 bytes (0 = unlimited)" })),
 			strict: Type.Optional(Type.Boolean({ description: "report: reject length/stale reports" })),
 			allowDegraded: Type.Optional(Type.Boolean({ description: "report: allow non-stop text when no formal report exists" })),
@@ -183,7 +186,7 @@ export default function (pi: ExtensionAPI) {
 			const draft = params.action === "create" && params.draft === true;
 			if (identity.sessionId && !draft && params.action !== "ack" && !isBoardQuery(params.action, params)) {
 				try {
-					core.touchSessionLeases(identity.sessionId, { env });
+					core.touchSessionLeases(identity.sessionId, { env, identity });
 				} catch {
 					/* best effort */
 				}
@@ -446,6 +449,9 @@ export default function (pi: ExtensionAPI) {
 					case "brief":
 						result = core.brief({ env, board: params.board, cwd: params.board ? undefined : (params.cwd ?? identity.cwd) });
 						break;
+					case "resume":
+						result = core.resumeTask(params.id, { eventId: Number(params.event), host: identity }, { env });
+						break;
 					case "reap":
 						result = core.reapExpired({ env, force: params.force === true });
 						break;
@@ -490,6 +496,7 @@ export default function (pi: ExtensionAPI) {
 						: `resource ${result.resource} capacity=${result.capacity}`;
 				else if (params.action === "create") text = `created ${result.task.id} state=${result.task.state} board=${result.task.board}`;
 				else if (["heartbeat"].includes(params.action)) text = `heartbeat ${result.id} attempt=${result.attempt} expires=${result.expiresAt}`;
+				else if (params.action === "resume") text = `resumed ${result.task.id} attempt=${result.attempt} expires=${result.expiresAt} worker=${result.workerRef} brief=${result.briefFile}`;
 				else if (params.action === "probe") text = result.probes ? result.probes.map((p: any) => `${p.name} timeout=${p.timeout_ms}ms cmd=${p.cmd}`).join("\n") || "(no probes)" : result.removed ? `removed probe ${result.removed}` : `probe ${result.probe.name} board=${result.board}`;
 				else if (params.action === "check") text = `ok ${result.task_id} constraints=${result.constraints.map((c: any) => c.spec).join(",") || "-"}`;
 				else if (params.action === "config") text = `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled} auto_dispatch=${result.config.auto_dispatch ?? 0}`;
@@ -517,10 +524,11 @@ export default function (pi: ExtensionAPI) {
 			const tokens = parseCommandArgs(String(args ?? ""));
 			const argv = tokens.length ? tokens : ["list"];
 			const result = await cli.main(argv, {
-				env: ["create", "dispatch", "report"].includes(argv[0])
+				env: ["create", "dispatch", "report", "resume"].includes(argv[0])
 					? { ...process.env, PI_SESSION_ID: identity.sessionId ?? "", PI_SESSION_FILE: identity.sessionFile ?? "" }
 					: process.env,
 				cwdDefault: identity.cwd, workspace: canonPath(identity.cwd),
+				hostIdentity: identity,
 			});
 			const text = ([result.stdout, result.stderr].filter(Boolean).join("").trim() || "(no output)") +
 				(tokens.length === 0 ? "\n派出去的任务与 peer 回报（包括其他目录）：/board inbox" : "");

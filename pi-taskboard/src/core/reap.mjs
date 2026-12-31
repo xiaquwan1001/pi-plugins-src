@@ -11,7 +11,7 @@ function expiry(row, now, host) {
 	const reserved = row.state === "reserved";
 	const deadline = reserved ? row.reserve_expires_at : row.expires_at;
 	if (!(Date.parse(deadline) > now)) return "expired";
-	if (!reserved && (!row.dispatch_state || (row.dispatch_state === "spawned" && row.transport === "headless")) &&
+	if (!reserved && (!row.dispatch_state || (["spawned", "resumed"].includes(row.dispatch_state) && row.transport === "headless")) &&
 		now - Date.parse(row.claimed_at) > DEAD_PID_GRACE_MS && localWriterGone(row, host)) return "pid-gone";
 }
 

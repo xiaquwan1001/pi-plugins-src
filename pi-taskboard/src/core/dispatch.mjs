@@ -334,7 +334,7 @@ export function buildWorkerBrief(task, { attempt, workerRef, transport, continua
 	const lines = [
 		`# ${task.title}`,
 		`${task.role ?? "worker"} · attempt=${attempt} · cwd: ${task.cwd}`,
-		"已绑定，不重领、不等锁或依赖、不再派单或启动子代理。绑定失效或非 doing，立即停手并报告派发方，勿改文件或换身份。",
+		"已绑定，不重领、不等锁或依赖、不再派单或启动子代理。绑定失效或非 doing，立即停手并停止业务操作。若为原会话因 pid-gone 冻结，可先 show 查看 review.eventId，并在同一会话执行 /board resume <任务ID> --event <冻结事件号> 申请一次续接；成功后用新绑定 heartbeat 核验再继续，先核对断流前副作用，勿重放。否则报告派发方，勿改文件、强制接管或重新领取。",
 	];
 	if (transport === "headless") {
 		lines.push("到线本身不是阻塞。若提醒允许交接且任务未完、授权与预算允许，单独调用 session_handoff 接续本任务；不要复制回报命令。受理即停。");

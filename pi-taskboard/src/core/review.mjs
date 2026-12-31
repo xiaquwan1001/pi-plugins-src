@@ -18,12 +18,12 @@ export function localWriterGone(row, host) {
 function writerIdentity(row) {
 	// A reservation records the dispatcher, not the worker. Never infer exit
 	// of a remote process from the dispatcher's PID or the presence registry.
-	const local = !row.transport || (row.transport === "headless" && row.dispatch_state === "spawned");
+	const local = !row.transport || (row.transport === "headless" && ["spawned", "resumed"].includes(row.dispatch_state));
 	return {
 		memberId: row.member_id ?? null, attempt: row.attempt, owner: row.owner,
 		sessionId: row.session_id, runId: row.run_id ?? null, transport: row.transport ?? null,
 		dispatchState: row.dispatch_state ?? null, expiresAt: row.expires_at,
-		briefPath: row.brief_path ?? null, logPath: row.log_path ?? null,
+		briefPath: row.brief_path ?? null, logPath: row.log_path ?? null, ttlSec: row.ttl_sec ?? null,
 		...(local ? { host: row.host, pid: row.pid, proc_start: row.proc_start } : {}),
 	};
 }
