@@ -20,6 +20,7 @@ import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import { prepareEntry } from "./prepare-entry.mjs";
 
 const MARKER = "__PI_BENCH_RESIDENCY__";
 export const BLOCKED_EXIT_CODE = 86;
@@ -408,6 +409,7 @@ async function main() {
 	let arg;
 	try {
 		arg = JSON.parse(rawArg);
+		await prepareEntry(arg);
 	} catch (error) {
 		writeResult({ ok: false, phase: "setup", ...sanitizeError(error) });
 		return;
