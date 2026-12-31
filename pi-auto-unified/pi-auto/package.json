@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-unattended",
-  "version": "9.1.1",
+  "version": "9.1.2",
   "description": "Unattended Pi sessions: model policies, loop, handoff reminders, timers, background jobs, boot inbox and host liveness in one extension.",
   "keywords": [
     "pi-package",

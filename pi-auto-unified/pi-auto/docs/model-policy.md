@@ -119,7 +119,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
   - **短会话待办指针**：有效助手 < 15 轮或工具调用 < 1 次，且没有当前任务记录时，每次用户输入后最多提示一次（手动会话也适用）。只缺用户发言不提示，查阅产生的工具结果不重复触发。可信工作区按 `TODO.md`、`BACKLOG.md`、`PLAN.md` 顺序检查根目录及 `docs/`，只给一个相对路径，不读正文；无匹配时泛指 TODO 或任务板。提示不授予执行权限，在忙或等回调可忽略。
   - **任务证据续做**：`keepAlive=true` 的主会话有 `pi-astra-guard:task` 证据（主 UI `/astra-guard pending`、`verify`、`progress`，或集成方 `custom` 类型 `customType: "pi-astra-guard:task"`、`data: {state: "active", remaining: true, progress: 1}` 或 `verification: "pending"`）且预算允许时，只提示继续已授权的待办或验证；后续必须有更大的非负整数 `progress`，单个工具结果不是进展；取消、拒绝、等待、已有续轮、交接或待处理消息时不续做；新 user 消息清掉旧待办依据。禁用全部续做可设 `maxAutoContinue: 0`。
 - 兼容历史 `pi-astra-guard:continue` 和 `pi-astra-guard:handoff` 草稿。已有续轮提议、同边界任务更新或上下文修复时让出。待处理消息会阻止额外续轮；工具批次到线时，提醒按 Pi 的 `steer` 队列顺序投递，先于排队的 `followUp`，不撤销已有输入。
-- 默认首轮的 `steerOnUserInput` 是会话说明，不是用户请求。直接处理原任务，无需先查用量。只有启用 `context_usage` 时，常驻规则才列出这个按需查询入口。
+- 默认首轮的 `steerOnUserInput` 是会话说明，不是用户请求；到线提醒由交接机制自动发出。只有启用 `context_usage` 时，常驻规则才列出这个按需查询入口。
   - 用户输入启动新一轮时，策略在首条模型请求前把该文本作为一条 `deliverAs: "steer"` 的用户消息排进队列。流式插话（`streamingBehavior` 已给）和 `messageType: "custom"` 的轮次不注入，注入本身不再触发（防递归）。只在来自用户侧的整体输入（历史 user 消息扣除已知扩展注入，再加本轮）未达到 `minUserTurns`（默认 2）时注入，达到后不再追加，避免每轮重复；重载后历史注入无法识别来源时按保守方向不再追加。打印模式（`pi -p`）、子代理仅策略入口、handoff 新会话 kickoff、mailbox/hub 空闲 prompt 都走这条路径；会话忙时以 steer/followUp 插进当前 run 的消息不会注入。它仍是一条扩展注入，不计作真人验收反馈；设为空字符串关闭。
 
 ## 配置与离线验证

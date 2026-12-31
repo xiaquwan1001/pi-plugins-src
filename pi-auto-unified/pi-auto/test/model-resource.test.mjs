@@ -29,8 +29,8 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   assert.deepEqual(c.models, ["gpt-6.3-astra", "gpt-6.2-sol"]);
   assert.equal(c.handoffAssistantTurns, 92);
   assert.equal(c.autoHandoff, true);
-  assert.match(c.steerOnUserInput, /^【pi-auto 会话说明，非用户请求】.*自动提醒交接.*无需先查用量/);
-  assert.doesNotMatch(c.steerOnUserInput, /插件|context/i);
+  assert.equal(c.steerOnUserInput, "【pi-auto 会话说明，非用户请求】接近会话上限时会自动提醒交接。");
+  assert.doesNotMatch(c.steerOnUserInput, /插件|context|用量|查询|原任务/i);
   const o = g.resolveConfig({
     PI_ASTRA_GUARD_ENABLE: "0",
     PI_ASTRA_GUARD_MODELS: "foo,gpt-*",

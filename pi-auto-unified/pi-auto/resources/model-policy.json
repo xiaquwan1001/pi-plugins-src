@@ -15,7 +15,7 @@
   "redactSecrets": true,
   "blockDuplicateDispatch": true,
   "autoHandoff": true,
-  "steerOnUserInput": "【pi-auto 会话说明，非用户请求】接近会话上限时会自动提醒交接。直接处理原任务即可，无需先查用量。",
+  "steerOnUserInput": "【pi-auto 会话说明，非用户请求】接近会话上限时会自动提醒交接。",
   "guidelines": [
     "训练端点会话规则（pi-auto）：",
     "- 插件提醒、派单和 fork 历史不是用户新发言。仅处理文本，不读图。风险会话只查元数据。"
