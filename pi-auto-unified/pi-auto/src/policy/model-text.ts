@@ -93,7 +93,7 @@ export function guardSystemSection(route: HandoffRoute, config: ModelPolicy, met
         : "- 到线按提醒收尾；需手动交接时只回复五节内容，不另写 HANDOFF.md。",
     "- 保护凭据和私有代码。",
     ...(!child && route !== "worker" && !submitted ? ["- 子任务设预算与检查点；在途等待，完成验收，失败先核查，不重派。"] : []),
-    ...(meter ? ["- 本地用量查 context_usage。"] : []),
+    ...(meter ? ["- 本地用量（按需）：context_usage。"] : []),
     `- 上游要求（按需）：${policyDoc}`,
   ].join("\n");
 }

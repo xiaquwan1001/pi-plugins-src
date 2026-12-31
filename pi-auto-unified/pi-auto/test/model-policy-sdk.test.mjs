@@ -11,6 +11,8 @@ import {
   createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, SessionManager,
 } from "@earendil-works/pi-coding-agent";
 
+import defaults from "../resources/model-policy.json" with { type: "json" };
+
 const auto = fileURLToPath(import.meta.resolve("pi-auto-unattended"));
 const policyOnly = fileURLToPath(import.meta.resolve("pi-auto-unattended/model-policy"));
 
@@ -197,9 +199,7 @@ for (const [name, paths, boundary] of [
       assert.equal(calls.length, 2);
       assert.ok(calls.every(c => c.applied));
       const users = session.sessionManager.getBranch().filter(e => e.message?.role === "user");
-      assert.deepEqual(users.map(e => e.message.content[0].text), [
-        "work", "插件会自动通知交接线，累计用量直接查context",
-      ]);
+      assert.deepEqual(users.map(e => e.message.content[0].text), ["work", defaults.steerOnUserInput]);
       const drafts = session.sessionManager.getBranch().filter(e => e.type === "custom_message");
       assert.deepEqual(drafts.map(e => e.customType), ["pi-astra-guard:continue"]);
       // agent_end recorded an active task. A short session must stay on it.

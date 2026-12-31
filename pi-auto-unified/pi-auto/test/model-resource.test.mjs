@@ -29,7 +29,8 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   assert.deepEqual(c.models, ["gpt-6.3-astra", "gpt-6.2-sol"]);
   assert.equal(c.handoffAssistantTurns, 92);
   assert.equal(c.autoHandoff, true);
-  assert.equal(c.steerOnUserInput, "插件会自动通知交接线，累计用量直接查context");
+  assert.match(c.steerOnUserInput, /^【pi-auto 会话说明，非用户请求】.*自动提醒交接.*无需先查用量/);
+  assert.doesNotMatch(c.steerOnUserInput, /插件|context/i);
   const o = g.resolveConfig({
     PI_ASTRA_GUARD_ENABLE: "0",
     PI_ASTRA_GUARD_MODELS: "foo,gpt-*",
@@ -63,7 +64,7 @@ test("常驻提示只给按需入口，保留安全与分角色交接指引，�
     assert.match(fixed, /不读图.*不压缩.*不切换到未受控模型/s);
     assert.match(fixed, /保护凭据和私有代码/);
     assert.match(fixed, /风险会话只查元数据/);
-    assert.match(fixed, /context_usage/);
+    assert.match(fixed, /本地用量（按需）：context_usage/);
     assert.doesNotMatch(g.guardSystemSection(route, c, false), /context_usage/);
     if (route === "tool") assert.match(fixed, /交接提醒.*授权工作未完成.*单独调用 session_handoff/);
     else assert.doesNotMatch(fixed, /session_handoff/);

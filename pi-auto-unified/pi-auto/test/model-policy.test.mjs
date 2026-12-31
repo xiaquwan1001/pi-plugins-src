@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import extension from "pi-auto-unattended/model-policy";
+import defaults from "../resources/model-policy.json" with { type: "json" };
 import { registerChildren } from "../src/units/session/children.ts";
 import { CONTINUE_TYPE, HANDOFF_TYPE, HANDOFF_MARKER, TURN_WARNING_TYPE } from "../src/policy/model-text.ts";
 
@@ -1509,7 +1510,7 @@ test("交接提交与实际换手分开验收，注入消息不当真人反馈",
   assert.ok(!await one(h, "agent_before_settle"));
 });
 
-const STEER_TEXT = "插件会自动通知交接线，累计用量直接查context";
+const STEER_TEXT = defaults.steerOnUserInput;
 const beforeStart = (extra = {}) => ({ messageType: "user", prompt: "work", systemPromptOptions: { sections: {} }, ...extra });
 
 test("受控模型：用户输入启动新一轮时，在首条模型请求前注入一条 steer 提醒，一次输入只注一次", async (t) => {
