@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布
+
+- 新增 `parseKickoffModel`、`matchesKickoffModel`，供派发方和传输端解析、核对完整模型标识。
+
 ## 0.6.22 — 2026-12-30（重复能力下沉：跨进程文件锁原语 + /proc 进程树只读原语）
 
 - 新增 `src/lock.mjs` 并在 barrel 显式列名导出 4 名（导出 58 → 66）：`acquireFileLock` / `releaseFileLock` / `reclaimFileLock` / `withFileLock`。

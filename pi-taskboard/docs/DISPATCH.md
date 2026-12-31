@@ -51,7 +51,7 @@ todo
 - 资源锁在 reservation 事务内占用，终态/回退 `todo`/回收时释放（沿用现有锁语义）。
 - worker brief 内不得出现 `claim` / `claim --wait` 指令。
 
-## 3. 数据模型（schema v9，纯增量）
+## 3. 数据模型（schema v11，纯增量）
 
 现有 `leases` 表增列（nullable，旧行兼容）：
 
@@ -71,7 +71,7 @@ ALTER TABLE leases ADD COLUMN log_path TEXT;       -- headless worker stdout/std
 ALTER TABLE board_config ADD COLUMN auto_dispatch INTEGER NOT NULL DEFAULT 0;
 ```
 
-`tasks` 不新增 dispatch 字段：`attempt` / `last_token` / `queue_reason` 已够用；run 细节放 lease + events。
+`tasks.model TEXT`（v11，可空）保存[显式启动模型](../README.md#指定派发模型)。`dispatch --model` 在预留时一并写入空值任务，预检后版本变化则取消本次预留。具体运行记录保存在 lease 和 events。
 
 worker brief 落盘：
 
@@ -130,7 +130,8 @@ worker brief 落盘：
 **headless transport（本地优先，不依赖 pi-subagents）**
 
 - 本机 `pi` 二进制解析：`PI_TASKBOARD_PI_BIN` / `PI_PI_BIN` → PATH 中 `pi` → `<agentDir>/bin/pi`；找不到在 reservation 前报 `transport-unavailable`。
-- detached 启动：`pi -p --session-id <runId> --name taskboard:<taskId>:a<attempt> "<指针消息>"`，cwd = `task.cwd`；`runId` 兼作 worker 可恢复 session id。
+- 指定模型：显式加载随包的 [输入检查](../src/core/worker-model.js)，用 `--provider`、`--model` 分开传递，不把指针放进 argv。Pi 可能模糊匹配或临时生成未登记的 ID；worker 核对可用目录，派发方经一次性 IPC 核对实际 provider、ID、会话号。未确认（含超时或不兼容的启动器）不发指针，报 `model-not-applied`。确认后先提交绑定再交付；交付不明保留 doing 并报 `kickoff-unconfirmed`，不要重派。交接按同一规则先核验再换绑。
+- 未指定模型时 detached 启动：`pi -p --session-id <runId> --name taskboard:<taskId>:a<attempt> "<指针消息>"`，cwd = `task.cwd`；`runId` 兼作 worker 可恢复 session id。
 - 环境注入：`PI_TASKBOARD_WORKER=1`、`PI_TASKBOARD_TASK_ID/BOARD/ATTEMPT/RUN_ID`；清掉旧版 `PI_TASKBOARD_TOKEN`、继承的 `PI_SESSION_ID/FILE` 与 `PI_SUBAGENT_*` 子代理壳变量。
 - 日志：`<stateRoot>/logs/<taskId>-a<attempt>.log`（追加，写 lease `log_path`）。
 - 生命周期：spawn 成功即记 lease `pid/proc_start/host/session_id` 为 worker 进程；worker 正常用 CLI `done/fail/block` 收口；异常退出在 5s 宽限后由 reap 的 `pid-gone` 分支撤销绑定、保留锁待核对（不必等 30m TTL）。
@@ -139,8 +140,8 @@ worker brief 落盘：
 
 **其他可选通道（产品接口，不是项目派单指引）**
 
-- `peer` 通过 `pi-peer-agent` 和本机 Hub 启动平级会话，worker 同样使用本次派发编号，不再 claim。
-- `subagent` 仅在有 `ctx.executeTool` 和相应工具的扩展上下文中可实派。每单独立绑定 runner 的 run ID；缺 ID 时结果未知。该 ID 不是 Pi 会话 ID，后续新 run 也不继承旧租约。旧调用示例仅供追溯：在本仓查看 `git show e06e2c7a:pi-taskboard/docs/DISPATCH.md`。
+- `peer` 通过 [pi-peer-agent](../../pi-peer-agent/README.md#指定新会话模型) 和 Hub 启动平级会话，worker 同样使用本次派发编号，不再 claim。选择模型时传 `--model`，要求新版 CLI 及 Hub 确认。旧 CLI 拒绝参数不回退；声称成功却缺模型证据时按未知处理。
+- `subagent` 无法在投递前核实模型，指定模型时在预留前跳过（`model-unsupported`）；仅在有 `ctx.executeTool` 和相应工具的扩展上下文中可实派。每单独立绑定 runner 的 run ID；缺 ID 时结果未知。该 ID 不是 Pi 会话 ID，后续新 run 也不继承旧租约。旧调用示例仅供追溯：在本仓查看 `git show e06e2c7a:pi-taskboard/docs/DISPATCH.md`。
 
 **各通道的启动结果**
 
@@ -211,7 +212,7 @@ worker brief 落盘：
    - headless worker 自行用 CLI `done/fail/block` 收口；完成后由同一 `autoDispatchAfterWrite` 机制按 deps/并发槽自动接力下一任务（`auto_dispatch=1` 时；无需父会话手动 dispatch），通知仍走现有 notify/callback 通道。
    - 本批不引入常驻 dispatcher / 独立 peer；worker 异常退出靠 lease TTL/pid-gone reap。
 4. **CLI**：
-   - `taskboard dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]`
+   - `taskboard dispatch [--board B|--cwd DIR] [--model PROVIDER/ID] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]`
    - CLI 默认 `auto`，找不到本机 Pi 时选 `peer`。CLI 无 `executeTool`，不能实派扩展专属通道；预览不验证启动能力。
 5. **配置**：
    - `taskboard config <board> --auto-dispatch on|off`（默认 off）。

@@ -5,7 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
-import { agentDir, kickoffPointerBody, notifyTag, procStart, shellQuote } from "pi-plugin-kit";
+import { admitWorker } from "./model-admission.mjs";
+import { agentDir, kickoffPointerBody, matchesKickoffModel, notifyTag, parseKickoffModel, procStart, shellQuote } from "pi-plugin-kit";
 
 import { openDb, openQueryDb } from "../db.mjs";
 import { isBoardQuery } from "./actions.mjs";
@@ -135,7 +136,11 @@ function workerKickoff(briefPath) {
 }
 
 /** 本地独立 pi 进程（`pi -p` detached）：用普通消息，避免 Pi 展开 @文件。 */
-export async function spawnHeadless({ task, briefPath, attempt, workerRef, env, bin, replacement }) {
+export async function spawnHeadless({ task, briefPath, attempt, workerRef, env, bin, replacement, timeoutMs }) {
+	const pin = parseKickoffModel(task.model);
+	if (task.model != null && (!pin || (replacement && !matchesKickoffModel(replacement, task.model)))) {
+		return { kind: "failure", retryable: false, reasonCode: "invalid-model", message: "invalid or conflicting worker model" };
+	}
 	const resolved = bin ?? resolveHeadlessBin(env);
 	if (!resolved) {
 		return { kind: "failure", retryable: false, reasonCode: "pi-missing", message: "pi binary not found (set PI_TASKBOARD_PI_BIN)" };
@@ -173,11 +178,14 @@ export async function spawnHeadless({ task, briefPath, attempt, workerRef, env, 
 	// A replacement gets *no prompt* until the old owner has committed the swap.
 	// Pi -p consumes stdin before runPrintMode. EOF alone starts no model turn.
 	const args = ["-p", "--session-id", sessionId, "--name", `taskboard:${task.id}:a${attempt}`];
-	if (replacement) {
-		workerEnv.PI_TASKBOARD_HANDOFF_AT = String(replacement.at);
+	if (replacement) workerEnv.PI_TASKBOARD_HANDOFF_AT = String(replacement.at);
+	else delete workerEnv.PI_TASKBOARD_HANDOFF_AT;
+	if (pin) {
+		args.push("--extension", path.join(import.meta.dirname, "worker-model.js"),
+			"--provider", pin.provider, "--model", pin.id, "[taskboard:await-kickoff]");
+	} else if (replacement) {
 		args.push("--provider", replacement.provider, "--model", replacement.id);
 	} else {
-		delete workerEnv.PI_TASKBOARD_HANDOFF_AT;
 		args.push(workerKickoff(briefPath));
 	}
 	let child;
@@ -186,7 +194,7 @@ export async function spawnHeadless({ task, briefPath, attempt, workerRef, env, 
 			cwd: task.cwd,
 			env: workerEnv,
 			detached: true,
-			stdio: [replacement ? "pipe" : "ignore", fd, fd],
+			stdio: pin ? ["ignore", fd, fd, "ipc"] : [replacement ? "pipe" : "ignore", fd, fd],
 		});
 	} catch (error) {
 		try {
@@ -229,6 +237,8 @@ export async function spawnHeadless({ task, briefPath, attempt, workerRef, env, 
 	} catch {
 		/* ignore */
 	}
+	const admission = pin ? await admitWorker(child, sessionId, task.model, intMs(env, timeoutMs, DEFAULT_SPAWN_TIMEOUT_MS)) : null;
+	if (admission?.kind === "failure") return admission;
 	let proc;
 	try {
 		proc = procStart(spawned.pid);
@@ -243,7 +253,10 @@ export async function spawnHeadless({ task, briefPath, attempt, workerRef, env, 
 		workerProcStart: proc ?? null,
 		workerSessionId: sessionId,
 		logPath: logFile,
-		...(replacement ? {
+		...(admission ? {
+			cancel: admission.cancel,
+			deliver: () => admission.deliver(workerKickoff(briefPath)),
+		} : replacement ? {
 			cancel: () => child.stdin.end(),
 			deliver: () => new Promise(resolve => {
 				if (!child.stdin.writable) return resolve(false);
@@ -613,6 +626,7 @@ function spawnPeer({ task, briefPath, parentSessionId, env, timeoutMs, peerRun =
 		String(task.title ?? "").slice(0, 200),
 		"--source",
 		"cli",
+		...(task.model ? ["--model", task.model] : []),
 		...(parentSessionId ? [`--parent-session=${parentSessionId}`] : []),
 		"--json",
 	];
@@ -639,9 +653,16 @@ function spawnPeer({ task, briefPath, parentSessionId, env, timeoutMs, peerRun =
 		parsed = null;
 	}
 	if (r.status === 0 && parsed?.ok === true) {
+		if (task.model && (parsed.model !== task.model || parsed.reused === true)) {
+			return { kind: "unknown", reasonCode: "model-unconfirmed", message: "peer-agent did not confirm the requested kickoff model; inspect the session" };
+		}
 		const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : null;
 		if (!sessionId) return { kind: "unknown", reasonCode: "no-session-id", message: "peer-agent returned no sessionId" };
 		return { kind: "success", runId: sessionId, workerSessionId: sessionId, agent: null, raw: parsed };
+	}
+	if (task.model && (parsed?.reason === "model_not_applied" || r.status === 2)) {
+		return { kind: "failure", retryable: false, reasonCode: "model-not-applied",
+			message: parsed?.message || "peer-agent rejected --model; check the CLI version" };
 	}
 	const envelope = errorEnvelopeOf(parsed);
 	const text =
@@ -813,6 +834,7 @@ function finalizeSuccess(db, env, clock, reservation, classification, { ttlSec, 
 			actor: reservation.owner,
 			detail: {
 				transport,
+				...(task.model ? { model: task.model } : {}),
 				runId: classification.runId ?? null,
 				agent: classification.agent ?? null,
 				attempt: reservation.attempt,
@@ -834,6 +856,7 @@ function finalizeSuccess(db, env, clock, reservation, classification, { ttlSec, 
 				runId: classification.runId ?? null,
 				agent: classification.agent ?? null,
 				transport,
+				...(task.model ? { model: task.model } : {}),
 				brief_path: reservation.briefPath,
 				...(classification.logPath ? { log_path: classification.logPath } : {}),
 				...(workerPid !== null ? { pid: workerPid } : {}),
@@ -980,6 +1003,7 @@ function reserveCandidate(db, {
 	host,
 	board,
 	transport,
+	model,
 	identity,
 	reservationTtl,
 	constraintCheck,
@@ -1040,9 +1064,9 @@ function reserveCandidate(db, {
 		const briefContent = buildWorkerBrief(task, { attempt, workerRef, transport });
 		const changed = db
 			.prepare(
-				"UPDATE tasks SET state = 'reserved', attempt = ?, last_token = ?, queue_reason = NULL, version = version + 1, updated_at = ? WHERE id = ? AND state = 'todo' AND version = ?",
+				"UPDATE tasks SET state = 'reserved', model = ?, attempt = ?, last_token = ?, queue_reason = NULL, version = version + 1, updated_at = ? WHERE id = ? AND state = 'todo' AND version = ?",
 			)
-			.run(attempt, token, iso(now), task.id, task.version);
+			.run(model, attempt, token, iso(now), task.id, task.version);
 		if (changed.changes !== 1) return { ok: false, reason: "dispatch-race", message: `task ${task.id} changed concurrently` };
 		const ttlMs = Math.max(1000, reservationTtl);
 		const ttlSec = Math.max(1, Math.ceil(ttlMs / 1000));
@@ -1094,6 +1118,7 @@ function reserveCandidate(db, {
 			actor: identity.owner,
 			detail: {
 				transport,
+				...(model ? { model } : {}),
 				attempt,
 				ttlSec,
 				locks,
@@ -1115,6 +1140,7 @@ function reserveCandidate(db, {
 				briefPath,
 				briefContent,
 				workerRef,
+				model,
 				owner: identity.owner,
 				sessionId: identity.sessionId,
 				pid: identity.pid,
@@ -1161,6 +1187,7 @@ function skipEntry(task, reason, message, extra = {}) {
  * 返回 `{ok:true, board, dispatched, queued, failed, skipped, dryRun?}`。
  */
 export async function dispatchTasks(input = {}, opts = {}) {
+	if (input.model !== undefined && !parseKickoffModel(input.model)) return inputError("invalid-model", "expected exact provider/model ID");
 	const env = opts.env ?? process.env;
 	const clock = resolveClock(opts);
 	const host = opts.host ?? hostName();
@@ -1265,6 +1292,21 @@ export async function dispatchTasks(input = {}, opts = {}) {
 				queueFail("spawn-cooldown", `spawn cooldown until ${cooldown.until}`, { queue_reason: task.queue_reason, until: cooldown.until, cooldownReason: cooldown.reason });
 				continue;
 			}
+			// Never override an existing pin, including on an automatic retry. The version
+			// check in reserveCandidate fences updates during the out-of-transaction probes.
+			const model = task.model ?? input.model ?? null;
+			if (model !== null && !parseKickoffModel(model)) {
+				skipFail("invalid-model", "invalid stored worker model");
+				continue;
+			}
+			if (model && input.model && model !== input.model) {
+				skipped.push(skipEntry(task, "model-conflict", "task requires " + model, { model }));
+				continue;
+			}
+			if (model && transport === "subagent") {
+				skipFail("model-unsupported", "subagent cannot confirm the model before kickoff; use headless or peer", { model });
+				continue;
+			}
 			if (boardBackoffUntil && now < boardBackoffUntil) {
 				queueFail("board-backoff", `provider backoff until ${boardBackoffUntil}`, {
 					queue_reason: `spawn:board-backoff@${boardBackoffUntil}`,
@@ -1313,6 +1355,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 					attempt: Number(task.attempt) + 1,
 					role: task.role,
 					title: task.title,
+					...(model ? { model } : {}),
 					transport,
 				});
 				reservationsMade += 1;
@@ -1326,6 +1369,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 				host,
 				board,
 				transport,
+				model,
 				identity,
 				reservationTtl,
 				constraintCheck,
@@ -1350,6 +1394,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			const reservation = reserved.reservation;
 			const reservationTask = {
 				id: reservation.taskId,
+				model: reservation.model,
 				board,
 				title: reservation.title,
 				cwd: reservation.cwd,
@@ -1399,6 +1444,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 					workerRef: reservation.workerRef,
 					env,
 					bin: headlessBin,
+					timeoutMs,
 				});
 			} else if (transport === "peer") {
 				classification = spawnPeer({ task: reservationTask, briefPath: reservation.briefPath, parentSessionId: reservation.sessionId, env, timeoutMs, peerRun: opts.peerRun });
@@ -1407,10 +1453,17 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			}
 
 			if (classification.kind === "success") {
-				const fin = finalizeSuccess(db, env, clock, reservation, classification, { ttlSec: workerTtlSec, transport, host });
-				if (fin.ok && fin.requeued) queued.push(fin.entry);
-				else if (fin.ok) dispatched.push(fin.entry);
-				else failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: fin.reason, message: fin.message, state: "unknown" });
+				try {
+					const fin = finalizeSuccess(db, env, clock, reservation, classification, { ttlSec: workerTtlSec, transport, host });
+					if (fin.ok && fin.requeued) queued.push(fin.entry);
+					else if (!fin.ok) failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: fin.reason, message: fin.message, state: "unknown" });
+					else if (classification.deliver && !await classification.deliver()) {
+						// The worker owns the lease. Never retry an ambiguous send or undo its binding.
+						queued.push({ ...fin.entry, reason: "kickoff-unconfirmed", state: "doing" });
+					} else dispatched.push(fin.entry);
+				} finally {
+					classification.cancel?.();
+				}
 			} else if (classification.kind === "unknown") {
 				const fin = finalizeUnknown(db, env, clock, reservation, classification, { transport, host });
 				if (fin.ok) queued.push(fin.entry);

@@ -369,7 +369,7 @@ test("brief: reports overdue/stale/blocked/archived counts; CLI text includes co
 	assert.match(text, /archived=1/);
 });
 
-test("schema migration v1 -> v10 adds checkpoints_json and defaults level=p2 (idempotent)", (t) => {
+test("schema migration v1 -> v11 adds checkpoints_json and defaults level=p2 (idempotent)", (t) => {
 	const { env, dir } = ctx(t);
 	const stateDir = env.PI_TASKBOARD_STATE;
 	fs.mkdirSync(stateDir, { recursive: true });
@@ -415,7 +415,7 @@ test("schema migration v1 -> v10 adds checkpoints_json and defaults level=p2 (id
 			cols.has("constraints_json") &&
 			cols.has("acceptance"),
 	);
-	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 10);
+	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 11);
 	assert.equal(check.prepare("SELECT checkpoints_json FROM tasks WHERE id = 't-old'").get().checkpoints_json, "[]");
 	check.close();
 	// 再次打开旧库：迁移必须幂等（不重复 ADD COLUMN、不破坏旧数据）
@@ -425,7 +425,7 @@ test("schema migration v1 -> v10 adds checkpoints_json and defaults level=p2 (id
 	assert.equal(reopened.tasks[0].checkpoints.length, 0);
 	assert.equal(reopened.tasks[0].level, "p2");
 	const check2 = new DatabaseSync(dbFile);
-	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 10);
+	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 11);
 	check2.close();
 });
 

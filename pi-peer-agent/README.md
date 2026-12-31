@@ -24,6 +24,18 @@ pi-peer-agent --peers              # 同目录在线会话 + 最近任务短预�
 pi-peer-agent --peers --cwd ~/some/project --json
 ```
 
+## 指定新会话模型
+
+```bash
+pi-peer-agent --cwd . --kickoff-file brief.md --model custom.ustc-pool/deepseek-flash --dry-run --json
+```
+
+工具和进程内 provider 传 `model: "provider/id"`；`/spawn` 与 CLI 用 `--model`。省略沿用 Hub 默认。ID 可含斜杠；多模态任务需选支持相应输入的对话模型。这里只选启动模型，不改默认值、网关路由或重试次数。
+
+- 预览只校验格式与策略，不联网。不能和 `reuseLive` 同用：已有会话的 mailbox 投递不能验证模型。
+- 实派要求 Hub 创建响应中 `session.model` 为精确字符串或匹配的 `{provider,id}`；创建重放和带模型的 `existingSessionId` 重试还须在在线列表确认目录和模型。重试要保留原 `model`。未确认返回 `model_not_applied` 并附会话 ID，不发 prompt、不回退、不会关闭已建会话。
+- 成功回执、账本和审计记录显式模型。不保证其他操作者不会在确认后切换模型。
+
 ## 后来者通报（默认关闭，opt-in）与 `/peers` 查询
 
 同一个 cwd 里起来第二个/第三个会话时，可以给**先起的那个**发一条「有人来了」的通报，且**不打断**它。
@@ -119,12 +131,12 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 
 ## v1 的传输面（pi-hub 0.87.0+）
 
-只用通用会话 API：探活 `GET /v1/sessions?live=1` → 建会话 `POST /v1/sessions {cwd, clientRequestId}`
+只用通用会话 API：探活 `GET /v1/sessions?live=1` → 建会话 `POST /v1/sessions {cwd, clientRequestId, model?}`
 → 投 kickoff `POST /v1/sessions/:id/prompt {text, clientMessageId}`。平级 spawn 不会 abort 别人的会话。
 任何一步返回 403、404 或 405 都直接报错，不发第二次请求。
 
 - 本包在 `text` 开头写入 `【pi:handoff:kickoff】 # <goal>` 和来源信息。`from` 用于标识来源、计算操作键和记账，不作为建会话参数传给 Hub。
-- **幂等归 Hub**：`clientRequestId` 和 `clientMessageId` 复用包含版本、来源、真实目录、目标与 kickoff 正文的操作键。创建窗口为 **60 秒**，消息窗口为 **同一会话内 10 分钟**，都是进程内缓存；重启、过期或淘汰后不能保证去重。`createDedupe` 与 `promptDedupe` 分别报告两阶段命中；通用接口缺字段不猜命中。
+- **幂等归 Hub**：`clientRequestId` 和 `clientMessageId` 复用包含版本、来源、真实目录、目标、显式模型与 kickoff 正文的操作键。创建窗口为 **60 秒**，消息窗口为 **同一会话内 10 分钟**，都是进程内缓存；重启、过期或淘汰后不能保证去重。`createDedupe` 与 `promptDedupe` 分别报告两阶段命中；通用接口缺字段不猜命中。
 - 若返回 `sessionCreated:true, promptFailed:true`，请先核对已建会话，不要重新发起创建。程序调用 `spawn()` 时可在**同一操作**上用返回的 `sessionId` 作为 `existingSessionId` 只重投 prompt；不要拿它改投其他目标。CLI 和工具没有这个参数。本地 ledger 不作幂等表。
 - **brief 至少 40 字符**、至多 32 KiB（本包校验）。短于 40 字符 ⇒ `invalid_input`，不偷偷 padding。
 - **首轮 kickoff 统一为文件指针**（与 `pi-agent-handoff` 共用 `pi-plugin-kit` 的 `prepareKickoff`）：
@@ -135,7 +147,7 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 
 | 能力 | v1 | 原因 |
 |---|---|---|
-| `name` / `model` | ❌ ⇒ `invalid_input` | 本包不向 Hub 传这两个字段 |
+| `name` | ❌ ⇒ `invalid_input` | 本包不向 Hub 传该字段 |
 | `boot`（`PI_HUB_BOOT=1`） | ❌ ⇒ `invalid_input` | 同上：没有 env/位通道 |
 | `labels` / `role`（`PI_MAILBOX_LABELS`） | ❌ ⇒ `invalid_input` | 同上 |
 | `workScope`（kickoff 尾注） | ❌ ⇒ `invalid_input` | 本包不添加工作域尾注；请把工作域写进 brief 正文 |
@@ -181,7 +193,7 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 ## CLI
 
 ```
-pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
+pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G] [--model PROVIDER/ID]
                  [--source tool|cli|mailbox|auto|handoff] [--reuse-live] [--allow]
                  [--depth N] [--parent-goal G] [--parent-session ID] [--from ID]
                  [--notify-on-done [--notify-session ID]]
@@ -217,7 +229,7 @@ depth 只在真的 spawn 一次时 +1。
 { "ok": false, "reason": "hub_unreachable", "message": "…", "retryable": true }
 ```
 
-`reason` 词表冻结（调用方只写日志、不按字符串分支）：`invalid_input` / `cwd_missing` /
+`reason` 词表冻结（调用方只写日志、不按字符串分支）：`invalid_input` / `model_not_applied` / `cwd_missing` /
 `cwd_not_allowed` / `no-transport` / `too_many_peer` / `quota` / `depth_exceeded` / `dedupe` /
 `too_many_live` / `prompt_rejected` / `session_locked` / `session_token_forbidden` / `hub_unreachable` / `hub_too_old` / `internal`。
 （`dedupe` 留在词表里兼容旧调用方，v1 不再产生它：幂等命中是 `ok:true, dedupe:true`。）
@@ -246,7 +258,7 @@ interface SpawnProvider {
 
 ## 输入 / 输出
 
-`SpawnInput` 的必填只有 `cwd` 与 `kickoff`（brief 原文，内部归档后发指针）；可选 `goal`、`source`、`reuseLive`、`allow`、
+`SpawnInput` 的必填只有 `cwd` 与 `kickoff`（brief 原文，内部归档后发指针）；可选 `goal`、`model`、`source`、`reuseLive`、`allow`、
 `dryRun`、`notifyOnDone` / `notifySession`，以及 provenance 的 `depth` / `parentGoal` / `parentSessionId` / `from`。
 `depth` **不是**「子会话深度」：它是调用链当前深度，服务 +1 后判上限。
 
@@ -299,7 +311,7 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
 1. **本地传输**（tmux / 自养 rpc supervisor）——hub 掉线时不再是唯一失败面。
 2. **`reuseLive` 上 hub**（显式 `reuseLive:true`，命中不广播 `session_added`）——现在的复用是本地
    presence 判定 + `mailbox-send` 投递。
-3. **`boot-sessions.json` 扩 `labels`/`role`** 与 `name`/`model`/`prefix` 字段——本包 v1 不支持这些参数。
+3. **`boot-sessions.json` 扩 `labels`/`role`** 与 `name`/`prefix` 字段——本包 v1 不支持这些参数。
 4. **子进程 env 注入**（`PI_SESSION_SPAWN_*` / `PI_HUB_BOOT` / `PI_MAILBOX_LABELS`）——
    `src/env.mjs` 的 `buildChildEnv()` 已写好形状，v1 **不调用**它。
 
@@ -335,4 +347,4 @@ pi install npm:pi-peer-agent
 # 或本地检出：settings.json 的 packages 指向本仓库的 pi-peer-agent
 ```
 
-依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit@>=0.6.21`、`pi-notify-core@>=0.2.0`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
+依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit`（含 `parseKickoffModel` 和 `matchesKickoffModel`）、`pi-notify-core@>=0.2.0`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。

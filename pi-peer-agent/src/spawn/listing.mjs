@@ -47,6 +47,7 @@ export async function listSpawned(deps = {}) {
 			at: new Date(Number(record.at ?? 0)).toISOString(),
 			source: record.source,
 			goal: record.goal ?? null,
+			...(record.model ? { model: record.model } : {}),
 			depth: record.depth,
 			transport: record.transport,
 			kickoff: record.kickoff,

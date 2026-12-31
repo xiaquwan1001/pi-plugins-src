@@ -24,7 +24,7 @@ import {
 	HUB_PATHS,
 	resolveHubEndpoint as resolveHubEndpointInClient,
 } from "pi-hub-client";
-import { canonPath, kickoffOperationKey } from "pi-plugin-kit";
+import { canonPath, kickoffOperationKey, matchesKickoffModel, parseKickoffModel } from "pi-plugin-kit";
 
 /**
  * @typedef {{
@@ -56,12 +56,12 @@ export function composeHubKickoff({ from = null, cwd, goal = null, brief }) {
 }
 
 /**
- * 稳定操作键（W1 协议决策）：`sha256(version + from + canonicalCwd + goal + brief)`。
+ * 稳定操作键（W1 协议决策）：`sha256(version + from + canonicalCwd + goal + brief [+ model])`。
  * 同一操作重试复用同一个 create `clientRequestId` 与 prompt `clientMessageId`；
  * 目标目录、goal 或 brief 任一改变都必须得到新键（不能只用 from+brief）。
  */
-function genericOperationKey({ from, cwd, goal, brief }) {
-	return kickoffOperationKey({ from: from ?? "", cwd: cwd ?? "", goal: goal ?? "", brief: brief ?? "" });
+function genericOperationKey({ from, cwd, goal, brief, model }) {
+	return kickoffOperationKey({ from, cwd, goal, brief, extra: { model } });
 }
 
 export const resolveHubEndpoint = (env = process.env) => {
@@ -144,7 +144,7 @@ function endpointError(route, res) {
 /**
  * @typedef {{
  *   ok: true, sessionId: string, kickoff: "posted", dedupe: boolean, createDedupe?: boolean, promptDedupe?: boolean,
- *   operationKey?: string, pid?: number, url?: string
+ *   operationKey?: string, pid?: number, url?: string, model?: string
  * } | {ok: false, reason: string, message: string, retryable?: boolean, sessionId?: string,
  *   sessionCreated?: boolean, promptFailed?: boolean, operationKey?: string, createDedupe?: boolean}} HubSpawnResult
  */
@@ -154,7 +154,7 @@ function endpointError(route, res) {
  * `POST /v1/sessions/:id/prompt`，0.87.0+ 窄令牌已放行）。
  *
  * @param {HubEndpoint} endpoint
- * @param {{cwd:string, brief:string, goal?:string, from?:string,
+ * @param {{cwd:string, brief:string, goal?:string, from?:string, model?:string, existingSessionId?:string,
  *   fetchImpl?:FetchLike}} input
  * @returns {Promise<HubSpawnResult>}
  */
@@ -174,7 +174,11 @@ export async function hubSpawn(endpoint, input) {
 	const canonicalCwd = canonPath(typeof input.cwd === "string" ? input.cwd : "");
 	const goal = typeof input.goal === "string" && input.goal ? input.goal : undefined;
 	const from = typeof input.from === "string" && input.from ? input.from : "";
-	const operationKey = genericOperationKey({ from, cwd: canonicalCwd, goal, brief });
+	const model = input.model;
+	if (model !== undefined && !parseKickoffModel(model)) {
+		return { ok: false, reason: "invalid_input", message: "model must be an exact provider/model ID", retryable: false };
+	}
+	const operationKey = genericOperationKey({ from, cwd: canonicalCwd, goal, brief, model });
 	const existingSessionId = typeof input.existingSessionId === "string" ? input.existingSessionId.trim() : "";
 	let sessionId = existingSessionId;
 	let sessionObj = {};
@@ -188,7 +192,7 @@ export async function hubSpawn(endpoint, input) {
 			created = await hubFetchJson(endpoint, {
 				method: "POST",
 				apiPath: HUB_PATHS.sessions,
-				body: { cwd: canonicalCwd, clientRequestId: operationKey },
+				body: { cwd: canonicalCwd, clientRequestId: operationKey, ...(model ? { model } : {}) },
 				timeoutMs: HUB_TIMEOUT_MS,
 				fetchImpl,
 			});
@@ -249,6 +253,28 @@ export async function hubSpawn(endpoint, input) {
 						? createEnv.sessionId
 						: "";
 		if (!sessionId) return { ok: false, reason: "internal", message: "POST /v1/sessions returned no session id" };
+	}
+
+	if (model) {
+		// A deduped create replays the ORIGINAL snapshot. A prompt-only retry has no snapshot.
+		// In either case require fresh evidence from the live session in this workspace.
+		let confirmed = !existingSessionId && matchesKickoffModel(sessionObj.model, model);
+		if (existingSessionId || (createDedupe && confirmed)) {
+			try {
+				const live = await hubFetchJson(endpoint, {
+					method: "GET", apiPath: `${HUB_PATHS.sessions}?live=1`, timeoutMs: HUB_TIMEOUT_MS, fetchImpl,
+				});
+				confirmed = live.ok && Array.isArray(live.body?.sessions) && live.body.sessions.some(row =>
+					row?.id === sessionId && row.live === true && row.cwd === canonicalCwd && matchesKickoffModel(row.model, model));
+			} catch {
+				confirmed = false;
+			}
+		}
+		if (!confirmed) {
+			return { ok: false, reason: "model_not_applied", retryable: false, sessionId, operationKey,
+				sessionCreated: !existingSessionId, createDedupe,
+				message: "Hub session " + sessionId + " did not confirm " + model + "; kickoff not sent" };
+		}
 	}
 
 	// 2) POST /v1/sessions/:id/prompt（投 kickoff）。
@@ -333,6 +359,7 @@ export async function hubSpawn(endpoint, input) {
 		ok: true,
 		sessionId,
 		kickoff: "posted",
+		...(model ? { model } : {}),
 		// 整个操作只有两阶段都明确命中才算重放（旧端缺字段一律 false）。
 		dedupe: createDedupe && promptDedupe,
 		createDedupe,

@@ -21,6 +21,7 @@ export const SOURCES = ["tool", "cli", "mailbox", "auto", "handoff"];
 /** SpawnReason 词表（`invalid_input` 之外的都原样进结果与审计）。 */
 export const REASONS = [
 	"invalid_input",
+	"model_not_applied",
 	"cwd_missing",
 	"cwd_not_allowed",
 	"no-transport",
@@ -41,12 +42,11 @@ export const REASONS = [
 ];
 
 /**
- * v1 无法兑现的输入（PLAN §10 P2）：hub 建会话没有 name/model/env 通道，
+ * v1 无法兑现的输入（PLAN §10 P2）：hub 建会话不使用 name/env 通道，
  * 所以这些字段一律**显式拒收**，不做静默忽略。键名即调用方写法（provider 用 camelCase、CLI 用 `--kebab`）。
  */
 export const V1_UNSUPPORTED_INPUTS = [
 	{ key: "name", flag: "--name" },
-	{ key: "model", flag: "--model" },
 	{ key: "boot", flag: "--boot" },
 	{ key: "role", flag: "--role" },
 	{ key: "labels", flag: "--labels" },

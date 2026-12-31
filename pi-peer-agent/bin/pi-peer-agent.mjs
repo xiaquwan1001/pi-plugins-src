@@ -2,7 +2,7 @@
 /**
  * pi-peer-agent —— 进程外入口（纯 node，无 TS strip loader；PLAN §2.2）。
  *
- *   pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
+ *   pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G] [--model PROVIDER/ID]
  *                    [--source tool|cli|mailbox|auto|handoff] [--reuse-live] [--allow]
  *                    [--depth N] [--parent-goal G] [--parent-session ID] [--from ID]
  *                    [--notify-on-done [--notify-session ID]]
@@ -18,7 +18,7 @@
  * 退出码沿用 `mailbox-send` 的分层：0 成功 / 2 用法 / 3 前置不满足（白名单、配额、深度）/
  * 4 环境不可用（hub 不可达、hub 太老、写不进 state）。
  *
- * v1 使用 hub 0.87.0+ 会话 API（`POST /v1/sessions` → prompt）：`--name/--model/--boot/--role/--labels/--work-scope`
+ * v1 使用 hub 0.87.0+ 会话 API（`POST /v1/sessions` → prompt）：`--name/--boot/--role/--labels/--work-scope`
  * 在 v1 不支持，给了就是用法错，不是「静默忽略」。
  * 幂等归 hub，所以**没有** `--dedupe-key` / `--accept-dedupe`。
  */
@@ -37,6 +37,7 @@ const VALUE_FLAGS = new Set([
 	"kickoff",
 	"kickoff-file",
 	"goal",
+	"model",
 	"source",
 	"depth",
 	"parent-goal",
@@ -67,6 +68,7 @@ function parse(argv) {
 		if (UNSUPPORTED_FLAGS.has(name)) {
 			return { flags, error: `--${name} ${V1_UNSUPPORTED_MESSAGE}` };
 		}
+		if (name === "model" && Object.hasOwn(flags, name)) return { flags, error: "duplicate --model" };
 		if (VALUE_FLAGS.has(name)) {
 			if (eq >= 0) {
 				flags[name] = arg.slice(eq + 1);
@@ -143,6 +145,7 @@ function buildSpawnInput(flags) {
 			kickoff,
 			source,
 			goal: str("goal"),
+			model: str("model"),
 			reuseLive: flags["reuse-live"] === true,
 			allow: flags.allow === true,
 			dryRun: flags["dry-run"] === true,
@@ -162,7 +165,7 @@ function buildSpawnInput(flags) {
 const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会话（需 pi-hub 0.87.0+：POST /v1/sessions → prompt）。
 
 用法：
-  pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
+  pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G] [--model PROVIDER/ID]
                    [--source tool|cli|mailbox|auto|handoff] [--reuse-live] [--allow]
                    [--depth N] [--parent-goal G] [--parent-session ID] [--from ID]
                    [--notify-on-done [--notify-session ID]]
@@ -175,7 +178,8 @@ const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会�
 退出码：0 成功 / 2 用法 / 3 前置不满足（白名单·配额·深度·令牌权限）/ 4 环境不可用（hub 不可达·hub 太老·internal）
 注：--notify-on-done 发单行收尾通知（目标缺省用 --parent-session；离线先排队，新版 mailbox-send 再尝试经本机 Hub 恢复原会话）；
     brief 全文归档成文件，新会话首轮只收到文件指针（远端 hub 退回全文）；brief 至少 40 字符；
-    幂等归 hub（创建 60 s，同会话消息 10 min）；v1 不支持 --name/--model/--boot/--role/--labels/--work-scope，
+    --model 只用于新建，不可配 --reuse-live；Hub 未确认精确模型时不发 kickoff。
+    幂等归 hub（创建 60 s，同会话消息 10 min）；v1 不支持 --name/--boot/--role/--labels/--work-scope，
     见 PLAN §10 P2；停止/清理会话不归本命令。`;
 
 /**
@@ -196,6 +200,7 @@ function emitSpawn(result, json) {
 			`kickoff=${result.kickoff ?? result.plan ?? "-"}`,
 			`depth=${result.depth}`,
 		];
+		if (result.model) parts.push(`model=${result.model}`);
 		if (result.dedupe) parts.push("dedupe=true");
 		process.stdout.write(`${parts.join(" ")}\n`);
 		return;

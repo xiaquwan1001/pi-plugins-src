@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布
+
+- `spawn_peer_session`、provider、`/spawn` 与 CLI 可选精确 `model`。未确认不发 prompt，重放核实在线模型；不同模型独立去重。发布需同步提高 `pi-plugin-kit` 下限至含模型解析的版本。
+
 ## 0.14.0 — 2026-12-31
 
 - 使用 Hub sessions 接口；完成通知跟随已核实的交接。

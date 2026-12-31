@@ -15,6 +15,22 @@ import path from "node:path";
 import { sha256Hex } from "./helpers.mjs";
 import { canonPath } from "./paths.mjs";
 
+/** Exact provider/id, split only once (e.g. router/org/model:free). Never accept a CLI flag or glob. */
+export function parseKickoffModel(value) {
+	if (typeof value !== "string" || value.length > 512 || /[\s\x00-\x1f\x7f*?\[\]]/u.test(value)) return undefined;
+	const slash = value.indexOf("/");
+	const provider = value.slice(0, slash);
+	const id = value.slice(slash + 1);
+	if (slash < 1 || !/^[\w][\w.-]*$/u.test(provider) || !id || id.startsWith("-") || id.split("/").includes("")) return undefined;
+	return { provider, id };
+}
+
+/** Only compare Pi identities. Do not log or persist the rest of a provider's model object. */
+export function matchesKickoffModel(actual, requested) {
+	const target = parseKickoffModel(requested);
+	return !!target && (actual === requested || (actual?.provider === target.provider && actual?.id === target.id));
+}
+
 /** brief 文件名的一部分：操作键前 24 位 + 会话/所有者前 8 位。 */
 function safeOwner(value) {
 	const raw = typeof value === "string" && value.trim() ? value.trim() : "kickoff";

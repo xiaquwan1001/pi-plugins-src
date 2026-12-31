@@ -122,7 +122,7 @@ test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spa
 				// tool dry-run：走判定链，不碰传输、不写盘。
 				const toolResult = await host.tools.spawn_peer_session.execute(
 					"call-1",
-					{ kickoff: "dry tool kickoff", dryRun: true },
+					{ kickoff: "dry tool kickoff", dryRun: true, model: "fixture/org/vision" },
 					undefined,
 					undefined,
 					ctx,
@@ -130,6 +130,7 @@ test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spa
 				assert.equal(toolResult.isError, undefined);
 				assert.equal(toolResult.details.ok, true);
 				assert.equal(toolResult.details.plan, "spawn");
+				assert.equal(toolResult.details.model, "fixture/org/vision");
 				assert.match(toolResult.content[0].text, /dry-run/);
 
 				// v1 兑现不了的参数：tool 面回 invalid_input（不静默忽略）。
@@ -146,10 +147,10 @@ test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spa
 				assert.match(rejected.content[0].text, /PLAN §10 P2/);
 
 				// 命令面：同样 dry-run，输出一条 notify。
-				await host.commands.spawn.handler(`--kickoff "command kickoff" --dry-run`, ctx);
+				await host.commands.spawn.handler(`--kickoff "command kickoff" --model=fixture/vision --dry-run`, ctx);
 				assert.equal(host.notes.length, 1);
 				assert.equal(host.notes[0].kind, "info");
-				assert.match(host.notes[0].message, /dry-run/);
+				assert.match(host.notes[0].message, /dry-run.*model=fixture\/vision/);
 				assert.equal(fs.existsSync(path.join(iso.env.PI_CODING_AGENT_DIR, "state", "session-spawn")), false);
 
 				// 命令面的被禁 flag：一条 error notify，不触发 spawn。
@@ -158,6 +159,8 @@ test("扩展注册：provider(version 1) + tool spawn_peer_session + 命令 /spa
 				assert.equal(host.notes[1].kind, "error");
 				assert.match(host.notes[1].message, /PLAN §10 P2/);
 
+				await host.commands.spawn.handler(`--kickoff "test" --model --dry-run`, ctx);
+				assert.equal(host.notes[2].kind, "error");
 				// session_shutdown 摘掉 provider。
 				for (const handler of host.events.session_shutdown ?? []) await handler({}, ctx);
 				assert.equal(lookupSpawnProvider(), undefined);

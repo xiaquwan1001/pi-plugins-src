@@ -38,6 +38,8 @@ export {
 	KICKOFF_POINTER_PREFIX,
 	kickoffBriefPath,
 	kickoffOperationKey,
+	parseKickoffModel,
+	matchesKickoffModel,
 	saveKickoffBrief,
 	removeKickoffBrief,
 	kickoffPointerBody,

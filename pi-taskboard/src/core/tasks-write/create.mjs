@@ -1,6 +1,7 @@
 // core/tasks-write/create.mjs —— 创建任务（含幂等键）与规格校验。
 import fs from "node:fs";
 import path from "node:path";
+import { parseKickoffModel } from "pi-plugin-kit";
 
 import { openDb } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
@@ -39,6 +40,8 @@ function membersSame(db, taskId, members) {
 
 function createTaskInner(db, input, ctx) {
 	const { now, env } = ctx;
+	if (input.model !== undefined && !parseKickoffModel(input.model)) return inputError("invalid-model", "expected exact provider/model ID");
+	const model = input.model ?? null;
 	const title = String(input.title ?? "").trim();
 	if (!title) return inputError("invalid-title", "title is required");
 	if (title.length > LIMITS.titleChars) return inputError("invalid-title", `title must be ≤${LIMITS.titleChars} chars`);
@@ -127,6 +130,7 @@ function createTaskInner(db, input, ctx) {
 		return membersParsed.lockError ? inputError("invalid-lock", membersParsed.error) : inputError("invalid-member", membersParsed.error);
 	}
 	const members = membersParsed.members;
+	if (model && members.length) return inputError("invalid-model", "member tasks do not support dispatch models");
 	const finalLocks = mergeLocks(locksParsed.locks, membersParsed.locks);
 	const state = input.draft === true ? "new" : "todo";
 	const idemKey = input.key ? String(input.key) : null;
@@ -143,6 +147,7 @@ function createTaskInner(db, input, ctx) {
 				existing.title === title &&
 				existing.cwd === cwd &&
 				existing.spec === spec &&
+				existing.model === model &&
 				(existing.acceptance ?? "") === acceptance &&
 				existing.board === board &&
 				(existing.level ?? DEFAULT_LEVEL) === level &&
@@ -163,8 +168,8 @@ function createTaskInner(db, input, ctx) {
 	while (db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(id)) id = newTaskId(now);
 	const createdBy = input.createdBy ?? input.owner ?? input.sessionId ?? null;
 	db.prepare(
-		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, acceptance, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json, constraints_json)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO tasks(id, board, cwd, title, spec, spec_path, model, acceptance, role, state, priority, level, due_at, expires_at, seq, max_attempts, idem_key, created_by, created_at, updated_at, locks_json, constraints_json)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	).run(
 		id,
 		board,
@@ -172,6 +177,7 @@ function createTaskInner(db, input, ctx) {
 		title,
 		spec,
 		specPath,
+		model,
 		acceptance,
 		role,
 		state,
@@ -206,6 +212,7 @@ function createTaskInner(db, input, ctx) {
 		actor: createdBy,
 		detail: {
 			originCwd: input.originCwd ?? cwd,
+			...(model ? { model } : {}),
 			// --owner can be a display name, not the caller's session ID.
 			...(notify.session && input.sessionId ? { originSessionId: input.sessionId } : {}),
 			state,

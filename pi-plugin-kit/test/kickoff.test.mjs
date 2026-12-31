@@ -11,11 +11,27 @@ import {
 	kickoffBodyFor,
 	kickoffBriefPath,
 	kickoffOperationKey,
+	parseKickoffModel,
+	matchesKickoffModel,
 	kickoffPointerBody,
 	prepareKickoff,
 	removeKickoffBrief,
 	saveKickoffBrief,
 } from "../index.mjs";
+
+test("model identity is exact, qualified and preserves slashes and colon in the id", () => {
+	const name = "custom.router-1/org/voice:free";
+	const actual = { provider: "custom.router-1", id: "org/voice:free" };
+	assert.deepEqual(parseKickoffModel(name), actual);
+	assert.ok(matchesKickoffModel(actual, name));
+	assert.ok(matchesKickoffModel(name, name));
+	assert.ok(!matchesKickoffModel(actual.id, name));
+	assert.ok(!matchesKickoffModel({ ...actual, id: "voice:free" }, name));
+	for (const invalid of [null, "", "bare", " /x", "-p/m", "p/", "p//m", "p/a b", "p/--x", "p/x*", "p/m\n", "p/" + "x".repeat(512)]) {
+		assert.equal(parseKickoffModel(invalid), undefined);
+		assert.equal(matchesKickoffModel(invalid, invalid), false);
+	}
+});
 
 const BRIEF = "Ship the release notes: read /tmp/CHANGELOG.md, add the section, then run npm test.";
 

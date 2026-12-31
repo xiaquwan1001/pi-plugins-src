@@ -33,6 +33,23 @@ function makeCwd(root) {
 	return fs.realpathSync(dir);
 }
 
+test("CLI --model passes a qualified ID through to the Hub, never drops invalid values", async t => {
+	const iso = makeIsolation();
+	t.after(iso.cleanup);
+	const hub = await startFakeHub({ create: body => ({ status: 201, body: { session: { id: "cli", model: body.model } } }) });
+	t.after(hub.close);
+	const env = { ...iso.env, PI_HUB_URL: hub.url };
+	const args = ["--cwd", makeCwd(iso.root), "--kickoff", longBrief(), "--json", "--model"];
+	for (const invalid of [[], [""], ["bare"], ["p/one", "--model", "p/two"]]) {
+		assert.equal((await runCli([...args, ...invalid], env)).code, 2);
+	}
+	assert.equal(hub.requests.length, 0);
+	const result = await runCli([...args, "p/org/vision"], env);
+	assert.equal(result.code, 0, result.stderr);
+	assert.equal(JSON.parse(result.stdout).model, "p/org/vision");
+	assert.equal(hub.requests[1].body.model, "p/org/vision");
+});
+
 test("CLI 正路：--json 只有一行 JSON，退出 0，body 收到文件指针、全文落盘", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();
@@ -87,7 +104,7 @@ test("CLI 用法错：缺 --cwd / 未知选项 / 两种 kickoff / 坏 source / �
 	}
 });
 
-test("CLI v1 不支持的参数（--name/--model/--boot/--role/--labels/--work-scope）⇒ exit 2 且文案指到 PLAN §10 P2", async () => {
+test("CLI v1 不支持的参数（--name/--boot/--role/--labels/--work-scope）⇒ exit 2 且文案指到 PLAN §10 P2", async () => {
 	const iso = makeIsolation();
 	const hub = await startFakeHub();
 	try {
@@ -95,7 +112,6 @@ test("CLI v1 不支持的参数（--name/--model/--boot/--role/--labels/--work-s
 		const cwd = makeCwd(iso.root);
 		for (const args of [
 			["--name", "n"],
-			["--model", "m"],
 			["--boot"],
 			["--role", "r"],
 			["--labels", "a,b"],

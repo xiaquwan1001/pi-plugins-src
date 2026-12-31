@@ -118,6 +118,7 @@ export function parseArgv(argv) {
 				}
 				i += 1;
 			}
+			if (key === "model" && Object.hasOwn(flags, key)) return { error: "duplicate --model" };
 			if (REPEAT_FLAGS.has(key)) {
 				flags[key] = [...(Array.isArray(flags[key]) ? flags[key] : flags[key] ? [flags[key]] : []), value];
 			} else {
@@ -169,17 +170,17 @@ function usage() {
 		"taskboard <command> [args] [--json]",
 		"  inbox [--cwd DIR] [--all] [--recent N] [--offset N]  # outgoing tasks + peer replies, including other execution directories",
 		"  ack <receipt> [--cwd DIR]  # mark a reviewed reply; no delivery or task changes",
-		"  create <title> [--cwd DIR] [--scope-dir SUBDIR] [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer]",
+		"  create <title> [--cwd DIR] [--scope-dir SUBDIR] [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer] [--model PROVIDER/ID]",
 		"                 [--dep ID]... [--lock key[:n]]... [--require resource[:arg]]... [--priority N] [--level p0|p1|p2|p3]",
 		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--draft] [--key K]",
 		"                 [--notify-session SID] [--notify-label LABEL]",
 		"  list [--board B|--cwd DIR] [--state S] [--ready] [--dispatchable] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
-		"  update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...",
+		"  update <id> [--model PROVIDER/ID|none] [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...",
 		"  rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]",
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
 		"  show <id>",
 		"  report <id> [--pick N] [--max-bytes N] [--truncate head|tail] [--strict] [--allow-degraded]",
-		"  dispatch [--board B|--cwd DIR] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
+		"  dispatch [--board B|--cwd DIR] [--model PROVIDER/ID] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # 显式 <id> 优先，--board/--cwd 仅校验归属；--force on doing = takeover",
 		"  派发 worker：heartbeat/progress/note/done/fail/block 用 brief 中的 --worker REF 代替 --token T（限本次 Pi 运行）",
@@ -302,6 +303,7 @@ const COMMANDS = {
 				cwd: flags.cwd ?? (flags["scope-dir"] !== undefined ? opts.workspace : opts.cwdDefault),
 				originCwd: opts.workspace,
 				scopeDir: flags["scope-dir"],
+				model: flags.model,
 				board: flags.board,
 				spec: flags.spec,
 				specFile: flags["spec-file"],
@@ -364,6 +366,7 @@ const COMMANDS = {
 	update({ id, flags, identity, env, now }) {
 		if (!id) return cliFail("update requires <id>\n");
 		const input = {};
+		if (flags.model !== undefined) input.model = flags.model;
 		if (flags.level !== undefined) input.level = flags.level;
 		if (flags.priority !== undefined) input.priority = flags.priority;
 		if (flags.title !== undefined) input.title = flags.title;
@@ -405,6 +408,7 @@ const COMMANDS = {
 				board: flags.board,
 				cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
 				limit: flags.limit,
+				model: flags.model,
 				dryRun: flags["dry-run"] === true,
 				transport,
 				originCwd: opts.workspace,
@@ -681,6 +685,10 @@ export async function main(argv, opts = {}) {
 	const handler = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
 	if (!handler) return { code: 2, stdout: "", stderr: `unknown command: ${cmd}\n${usage()}\n` };
 	try {
+		if (flags.model !== undefined && !["create", "update", "dispatch"].includes(cmd)) {
+			const err = inputError("invalid-model", "--model is only valid for create, update and dispatch");
+			return { code: 2, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };
+		}
 		const identity = actorIdentity(flags, env);
 		if (["create", "dispatch", "inbox", "ack"].includes(cmd)) {
 			opts.workspace ??= callerWorkspace(env, opts.cwdDefault);

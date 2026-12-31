@@ -32,6 +32,7 @@ export function formatListText(result) {
 	const lines = ["ID                 STATE      LVL PRI ATT  PROG  BOARD                TITLE"];
 	for (const t of result.tasks) {
 		const flags = [
+			t.model ? `model:${t.model}` : null,
 			t.overdue ? "OVERDUE" : null,
 			t.stale ? "STALE" : null,
 			t.archived ? "ARCHIVED" : null,
@@ -61,6 +62,7 @@ export function formatShowText(result) {
 		`locks: ${t.locks.length ? t.locks.map((l) => `${l.resource}:${l.amount}`).join(",") : "-"}`,
 		`constraints: ${Array.isArray(t.constraints) && t.constraints.length ? t.constraints.join(",") : "-"}`,
 	];
+	if (t.model) lines.push(`model: ${t.model}`);
 	if (t.due_at) lines.push(`due_at: ${t.due_at}${t.overdue ? " (OVERDUE)" : ""}`);
 	if (t.expires_at) lines.push(`expires_at: ${t.expires_at}${t.stale ? " (STALE)" : ""}`);
 	if (t.archived_at) lines.push(`archived_at: ${t.archived_at} (rotated)`);
@@ -114,7 +116,7 @@ export function formatDispatchText(result) {
 		`dispatch board=${result.board} transport=${result.transport ?? "-"}${result.dryRun ? " (dry-run)" : ""} dispatched=${result.dispatched?.length ?? 0} queued=${result.queued?.length ?? 0} failed=${result.failed?.length ?? 0} skipped=${result.skipped?.length ?? 0}`,
 	];
 	for (const d of result.dispatched ?? []) {
-		lines.push(`  dispatched ${d.taskId} attempt=${d.attempt} transport=${d.transport ?? "-"} run=${d.runId ?? "-"} agent=${d.agent ?? "-"}${d.report ? ` report=${d.report.pointer}` : ""}`);
+		lines.push(`  dispatched ${d.taskId} attempt=${d.attempt} transport=${d.transport ?? "-"} run=${d.runId ?? "-"}${d.model ? ` model=${d.model}` : ""} agent=${d.agent ?? "-"}${d.report ? ` report=${d.report.pointer}` : ""}`);
 	}
 	for (const q of result.queued ?? []) {
 		lines.push(`  queued ${q.taskId} reason=${q.reason}${q.queue_reason ? ` queue_reason=${q.queue_reason}` : ""}`);
@@ -123,10 +125,10 @@ export function formatDispatchText(result) {
 		lines.push(`  failed ${f.taskId} reason=${f.reason}${f.retryable === false ? "" : " retryable"}${f.message ? `: ${f.message}` : ""}`);
 	}
 	for (const s of result.skipped ?? []) {
-		lines.push(`  skipped ${s.taskId} reason=${s.reason}${s.queue_reason ? ` queue_reason=${s.queue_reason}` : ""}`);
+		lines.push(`  skipped ${s.taskId} reason=${s.reason}${s.model ? ` model=${s.model}` : ""}${s.queue_reason ? ` queue_reason=${s.queue_reason}` : ""}`);
 	}
 	for (const w of result.wouldDispatch ?? []) {
-		lines.push(`  would-dispatch ${w.taskId} attempt=${w.attempt} role=${w.role ?? "worker"}`);
+		lines.push(`  would-dispatch ${w.taskId} attempt=${w.attempt} role=${w.role ?? "worker"}${w.model ? ` model=${w.model}` : ""}`);
 	}
 	return lines.join("\n");
 }

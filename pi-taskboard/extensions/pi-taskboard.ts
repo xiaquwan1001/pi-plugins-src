@@ -106,6 +106,7 @@ export default function (pi: ExtensionAPI) {
 					description: "create/update: acceptance criteria (executable command/expected result or verifiable pointer, ≤4KiB); required before done --gate pass",
 				}),
 			),
+			model: Type.Optional(Type.String({ description: "create/update/dispatch: pin exact provider/model for headless or peer kickoff. dispatch skips conflicting tasks; update: none clears." })),
 			role: Type.Optional(Type.String({ description: "worker | researcher | reviewer" })),
 			deps: Type.Optional(Type.Array(Type.String(), { description: "create: task ids this task waits for" })),
 			locks: Type.Optional(Type.Array(Type.String(), { description: "create: resource locks key[:amount]" })),
@@ -176,6 +177,9 @@ export default function (pi: ExtensionAPI) {
 			const env = process.env;
 			// Let core sample the production clock after acquiring the write lock.
 			const identity = identityOf(ctx);
+			if (params.model !== undefined && !["create", "update", "dispatch"].includes(params.action)) {
+				return toolResult("model is only valid for create, update and dispatch", { ok: false, reason: "invalid-model" }, true);
+			}
 			const draft = params.action === "create" && params.draft === true;
 			if (identity.sessionId && !draft && params.action !== "ack" && !isBoardQuery(params.action, params)) {
 				try {
@@ -201,6 +205,7 @@ export default function (pi: ExtensionAPI) {
 								cwd: params.cwd ?? identity.cwd,
 								originCwd: canonPath(identity.cwd),
 								scopeDir: params.scopeDir,
+								model: params.model,
 								board: params.board,
 								spec: params.spec,
 								specFile: params.specFile,
@@ -268,6 +273,7 @@ export default function (pi: ExtensionAPI) {
 								dueAt: params.dueAt,
 								expiresAt: params.expiresAt,
 								title: params.title,
+								model: params.model,
 								acceptance: params.acceptance,
 								...(params.constraints !== undefined ? { constraints: params.constraints } : {}),
 								actor: identity.owner,
@@ -297,6 +303,7 @@ export default function (pi: ExtensionAPI) {
 								board: params.board,
 								cwd: params.board ? undefined : (params.cwd ?? identity.cwd),
 								limit: params.dispatchLimit,
+								model: params.model,
 								originCwd: canonPath(identity.cwd),
 								dryRun: params.dryRun === true,
 								transport: params.dispatchProvider ?? "auto",

@@ -770,7 +770,7 @@ test("CLI auto_dispatch: serial dep chain continues after headless-worker CLI do
 	assert.equal(showTask(y.id, { env: g2.env, now: now + 3 }).task.state, "todo");
 });
 
-test("schema v7 -> v10 migration is idempotent and old tasks/leases stay readable", (t) => {
+test("schema v7 -> v11 migration is idempotent and old tasks/leases stay readable", (t) => {
 	const g = ctx(t);
 	const stateDir = g.env.PI_TASKBOARD_STATE;
 	fs.mkdirSync(stateDir, { recursive: true });
@@ -829,13 +829,13 @@ test("schema v7 -> v10 migration is idempotent and old tasks/leases stay readabl
 	const cfgCols = new Set(check.prepare("PRAGMA table_info(board_config)").all().map((c) => c.name));
 	assert.ok(cfgCols.has("auto_dispatch"));
 	assert.equal(check.prepare("SELECT auto_dispatch FROM board_config WHERE board = 'b'").get().auto_dispatch, 0);
-	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 10);
+	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 11);
 	check.close();
 	// idempotent reopen
 	openDb({ env: g.env }).close();
 	assert.equal(listTasks({ board: "b" }, { env: g.env, now: 2 }).ok, true);
 	const check2 = new DatabaseSync(dbFile);
-	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 10);
+	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 11);
 	check2.close();
 });
 

@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 未发布
+
+- `create/update/dispatch` 新增 `model`。headless 仅在核对 Pi 的实际可用模型、提交绑定后发送指针；peer 需支持 `--model` 和回执。发布需同步提高 `pi-plugin-kit` 与可选 `pi-peer-agent` 下限。
+- 写入迁移至 v11（`tasks.model`），读兼容 v9/v10；使用前统一升级所有写端。
+
 ## 0.13.0 — 2026-12-31
 
 - 过期不再自动续租。未核实退出的写者进入 `review-required`，保留资源锁与并发槽，CLI 按事件和证据核销。升级前统一所有写端。

@@ -6,6 +6,7 @@
  * 投给 hub/复用会话的只是路径指针（远端 hub 或写盘失败才退回全文）。
  * 本包不拼 kickoff 标签、不注入子进程 env、不建第二张幂等表 —— 这三件事都是 P2（PLAN §10）。
  */
+import { parseKickoffModel } from "pi-plugin-kit";
 import { resolveAllowFile } from "./allow.mjs";
 import { gatherFacts } from "./facts.mjs";
 import { notifyPeers } from "./notify.mjs";
@@ -27,11 +28,11 @@ import { prepareSpawnKickoff, removeKickoffBrief } from "../kickoff.mjs";
 /**
  * 拉起一个平级会话（PLAN §2.1 的 `spawn(input)`）。
  *
- * 入参只有这些字段；`name`/`model`/`boot`/`role`/`labels`/`workScope` 在 v1 一律 `invalid_input`
+ * 入参只有这些字段；`name`/`boot`/`role`/`labels`/`workScope` 在 v1 一律 `invalid_input`
  * （见 PLAN §10 P2）——不做静默忽略，免得调用方以为生效了。
  *
  * @param {{
- *   cwd: string, kickoff: string, source?: string, goal?: string, reuseLive?: boolean, allow?: boolean,
+ *   cwd: string, kickoff: string, source?: string, goal?: string, model?: string, existingSessionId?: string, reuseLive?: boolean, allow?: boolean,
  *   dryRun?: boolean, depth?: number, parentGoal?: string, parentSessionId?: string, from?: string,
  *   parentPid?: number, parentCwd?: string, callerSessionId?: string, notifyOnDone?: boolean, notifySession?: string,
  * }} input
@@ -51,6 +52,14 @@ export async function spawn(input, deps = {}) {
 			retryable: false,
 		};
 	}
+	const model = input.model;
+	if (model !== undefined && !parseKickoffModel(model)) {
+		return { ok: false, reason: "invalid_input", message: "model must be an exact provider/model ID", retryable: false };
+	}
+	if (model && input.reuseLive === true) {
+		return { ok: false, reason: "invalid_input", message: "model cannot be verified with reuseLive; omit reuseLive", retryable: false };
+	}
+	const selection = model ? { model } : {};
 	const notifyInput = normalizeNotifyInput(input);
 	if ("error" in notifyInput) {
 		return { ok: false, reason: "invalid_input", message: notifyInput.error, retryable: false };
@@ -96,6 +105,7 @@ export async function spawn(input, deps = {}) {
 			ok: true,
 			dryRun: true,
 			plan: verdict.plan,
+			...selection,
 			transport: "hub",
 			...(verdict.plan === "reuse" ? { sessionId: String(verdict.peer?.sessionId ?? "") } : {}),
 			depth: facts.depth,
@@ -209,6 +219,7 @@ export async function spawn(input, deps = {}) {
 	const outcome = await resolved.transport.spawn({
 		cwd: facts.cwdReal,
 		brief: prepared.body,
+		...selection,
 		goal: facts.goal,
 		source: facts.source,
 		from: facts.from || undefined,
@@ -226,6 +237,7 @@ export async function spawn(input, deps = {}) {
 			reason: typeof outcome?.reason === "string" ? outcome.reason : "internal",
 			message: typeof outcome?.message === "string" ? outcome.message : "transport failed",
 			retryable: outcome?.retryable === true,
+			...selection,
 			// create 成功、prompt 失败必须与 create 失败可区分（W1）：带出已建会话与稳定操作键，供只重试 prompt。
 			...(typeof outcome?.sessionId === "string" && outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
 			...(outcome?.sessionCreated === true ? { sessionCreated: true } : {}),
@@ -283,6 +295,7 @@ export async function spawn(input, deps = {}) {
 			from: facts.from || null,
 			transport: "hub",
 			kickoff: outcome.kickoff,
+			...selection,
 			reused: false,
 			dedupe: outcome.dedupe === true,
 			...(outcome.lineage ? { lineage: outcome.lineage } : {}),
@@ -308,6 +321,7 @@ export async function spawn(input, deps = {}) {
 			from: facts.from || null,
 			transport: "hub",
 			sessionId,
+			...selection,
 			reused: false,
 			dedupe: outcome.dedupe === true,
 			...(peersNotified > 0 ? { peerNotices: peersNotified } : {}),
@@ -328,6 +342,7 @@ export async function spawn(input, deps = {}) {
 		ok: true,
 		sessionId,
 		transport: "hub",
+		...selection,
 		reused: false,
 		dedupe: outcome.dedupe === true,
 		...(typeof outcome.createDedupe === "boolean" ? { createDedupe: outcome.createDedupe } : {}),

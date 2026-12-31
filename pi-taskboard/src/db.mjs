@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fail } from "./errors.mjs";
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 	title TEXT NOT NULL,
 	spec TEXT NOT NULL DEFAULT '',
 	spec_path TEXT,
+	model TEXT,
 	acceptance TEXT NOT NULL DEFAULT '',
 	role TEXT NOT NULL DEFAULT 'worker',
 	state TEXT NOT NULL,
@@ -202,8 +203,8 @@ CREATE INDEX IF NOT EXISTS idx_callback_outbox_due ON callback_outbox(state, nex
 
 `;
 
-// v9 and v10 share the query model. Never bootstrap a missing board, even in memory.
-const QUERY_VERSIONS = Object.freeze([9, 10]);
+// Older query rows lack model (unconstrained). Old writers must refuse v11, never ignore a pin.
+const QUERY_VERSIONS = Object.freeze([9, 10, SCHEMA_VERSION]);
 
 export function openQueryDb({ env = process.env, db: borrowed } = {}) {
 	const file = dbFile(env);
@@ -268,8 +269,9 @@ function addColumnIfMissing(db, table, column, definition) {
 	if (!cols.has(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-/** v1 -> v10 增量迁移：只加列/加表（tasks 时序/约束/验收列、board_config.pointer_file/auto_dispatch、leases dispatch/log 列、events.member_id、callback_outbox），旧行保持可读；重复执行幂等。 */
+/** v1 -> v11 增量迁移：只加列/加表（tasks 时序/约束/验收列、board_config.pointer_file/auto_dispatch、leases dispatch/log 列、events.member_id、callback_outbox），旧行保持可读；重复执行幂等。 */
 function migrateSchema(db) {
+	addColumnIfMissing(db, "tasks", "model", "TEXT");
 	addColumnIfMissing(db, "tasks", "acceptance", "TEXT NOT NULL DEFAULT ''");
 	addColumnIfMissing(db, "tasks", "level", "TEXT NOT NULL DEFAULT 'p2'");
 	addColumnIfMissing(db, "tasks", "due_at", "TEXT");

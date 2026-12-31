@@ -4,9 +4,9 @@
 
 - 仅作用于当前项目：任务板按 `cwd` 推导 board，不提供跨项目派发/调度，不提供跨仓库成员槽，不安装任何 systemd timer/service。
 - 无后台定时器：所有状态变化都由显式事务动作（create/claim/progress/done/update/rotate/reap…）驱动；定时/唤醒交给 pi-auto 与其他插件。
-- 状态库 `<agentDir>/state/taskboard/board.db` 当前为 v10。当前**写入**仍会自动迁移旧库，旧版 0.12.0 只支持到 v9，无法再开 v10。先核对所有派发方和在途 worker 的 CLI；试验请隔离 `PI_TASKBOARD_STATE`，不要降库。
+- 状态库 `<agentDir>/state/taskboard/board.db` 当前为 v11。首次**写入**会自动迁移旧库，0.13.0 及更早版本无法再开 v11。升级前暂停派发，核对所有派发方和在途 worker 的 CLI；试验请隔离 `PI_TASKBOARD_STATE`，不要降库。
 
-CLI、扩展工具、`/board` 和核心查询只读打开 v9/v10：`list/show/report/brief/inbox`、`resource list`、`probe list`、不带修改参数的 `config`、`index --check/--dry-run` 以及派发预检。缺库按空板查询，不建目录或表；按 ID 查不到返回 `task-not-found`。其他版本返回 `unsupported-schema`（退出 4，含实际和支持版本），不迁移。**`dispatch --dry-run`、`list --dispatchable`、`check` 仍可运行外部探针**，只读的是任务板，不是探针。`index` 默认写入，`ack` 写回执。
+CLI、扩展工具、`/board` 和核心查询只读打开 v9/v10/v11：`list/show/report/brief/inbox`、`resource list`、`probe list`、不带修改参数的 `config`、`index --check/--dry-run` 以及派发预检。缺库按空板查询，不建目录或表；按 ID 查不到返回 `task-not-found`。其他版本返回 `unsupported-schema`（退出 4，含实际和支持版本），不迁移。**`dispatch --dry-run`、`list --dispatchable`、`check` 仍可运行外部探针**，只读的是任务板，不是探针。`index` 默认写入，`ack` 写回执。
 
 ## 只读契约出口 `pi-taskboard/contract`
 
@@ -67,6 +67,22 @@ taskboard ack <inbox 给出的回执>
 - `sent` / `queued` / `failed` 是**发送时**的观察，不是已读或当前队列状态。只有终态、阻塞或通知异常等可确认项带回执；`ack`（工具传 `id`）明示本工作区已核对本次结果，不验收、不改任务、不动 mailbox、不重发，不替其他工作区确认。重试即使复用 attempt 也不能拿旧回执确认新结果。收件箱与确认均不续租。查询不写板，无需回调成功或后台轮询。
 - 不要把 `pi-session-rehome` 放在派发或回调链中：它按目录迁移，会改会话头和恢复目录，不能按单个 worker 精选。仅在确实要整体迁移旧目录、检查 plan 并离线停写时使用；它不会修复任务板或 mailbox 的引用。
 
+## 指定派发模型
+
+用完整的 `provider/id`（ID 可再含斜杠），不要只在正文里指定。多模态任务选支持所需输入的对话模型；模型选择本身不增加附件或能力。**先确认写端已升级**：旧版 taskboard 可能忽略未知参数。旧工单不会从正文自动提取模型。
+
+```bash
+# 先确认目标板自动补槽已关闭；update 本身是写操作，启用补槽时可触发派发。
+taskboard update <id> --model custom.ustc-pool/deepseek-flash
+taskboard show <id> --json
+taskboard dispatch --board <board> --transport headless --dry-run --json
+```
+
+- `create --model` 逐单保存，`update --model none` 明确清除。可改 `new/todo/blocked/failed` 的单方任务；不改在途 worker。自动补槽、重试和已绑定 headless 交接沿用所选模型。
+- `dispatch --model` 对本次选中的未指定任务，在预留事务中保存；不同模型的工单跳过并报 `model-conflict`。**它不是按 ID 或已有模型筛选**，也不会修改未预留任务。工具对应 `action: "create" | "update" | "dispatch"` 加 `model`；`/board` 同 CLI。
+- `wouldDispatch[].model` 是计划，预览不验证模型目录。实派确认后才发送 kickoff；`dispatched[].model` 和 `task.model` 记录选择。省略时未指定的任务沿用旧行为。`subagent` 无法在投递前确认时跳过，显式选择 `headless` 或 `peer`。详见[通道检查](docs/DISPATCH.md#43-事务外-spawn)。
+- 只约束启动模型，不限制手动领取者、会话后续切换、网关重试或上游路由。派发成功不是任务验收。
+
 ## 核心语义
 
 - **[headless worker 交接](docs/DISPATCH.md#headless-worker-交接)**：有授权工作未完且预算允许，收到交接提示后单独调用 `session_handoff`。在同一任务和 attempt 内换绑新会话，保留进度、锁和通知目标，不必 `block` 或让主会话重派。验收看最新 `task.report.session`。
@@ -98,13 +114,13 @@ taskboard ack <inbox 给出的回执>
 ## CLI 速查
 
 ```bash
-taskboard create "修 X" --cwd . --acceptance "npm test rc=0" --spec-file brief.md [--dep t-...] [--lock repo:write] [--require cpu:8] [--require mem:12G] [--draft] [--key K] \
+taskboard create "修 X" --cwd . [--model PROVIDER/ID] --acceptance "npm test rc=0" --spec-file brief.md [--dep t-...] [--lock repo:write] [--require cpu:8] [--require mem:12G] [--draft] [--key K] \
        [--level p0|p1|p2|p3] [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] \
        [--notify-session SID | --notify-label lane:L1]
 taskboard list [--cwd .] [--ready] [--dispatchable] [--state S] [--all] [--level pN] [--due|--overdue] [--stale] [--archived] [--json]
-taskboard update <id> [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...
+taskboard update <id> [--model PROVIDER/ID|none] [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...
 taskboard show <id> [--json]
-taskboard dispatch [--cwd .|--board B] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]
+taskboard dispatch [--cwd .|--board B] [--model PROVIDER/ID] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]
 taskboard config <board> --auto-dispatch on|off           # 打开写后自动补槽（默认 off）
 taskboard claim [<id>] [--board B|--cwd DIR] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]   # 显式 <id> 优先，--board/--cwd 仅校验归属；手动 fallback，worker 不使用
 taskboard heartbeat <id> --token T [--ttl 30m]

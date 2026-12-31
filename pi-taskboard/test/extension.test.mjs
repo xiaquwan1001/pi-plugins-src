@@ -87,6 +87,7 @@ const EXPECTED_PARAMETERS = [
 	"maxBytes",
 	"maxParallel",
 	"mode",
+	"model",
 	"needs",
 	"note",
 	"notifyLabel",
@@ -252,9 +253,14 @@ test("tool create and /board inbox use the host workspace even if process.cwd() 
 	const run = args => mock.tools[0].execute("id", args, undefined, undefined, ctx);
 	const cwd = path.join(g.dir, "target");
 	fs.mkdirSync(cwd);
-	const created = await run({ action: "create", title: "remote", cwd });
+	const created = await run({ action: "create", title: "remote", cwd, model: "fixture/first" });
+	assert.equal(created.details.task.model, "fixture/first");
 	assert.equal(created.details.ok, true);
 	const id = created.details.task.id;
+	const updated = await run({ action: "update", id, model: "fixture/next" });
+	assert.equal(updated.details.task.model, "fixture/next");
+	const preview = await run({ action: "dispatch", cwd, dryRun: true, model: "fixture/next", dispatchProvider: "peer" });
+	assert.equal(preview.details.wouldDispatch[0].model, "fixture/next");
 	const inbox = await run({ action: "inbox" });
 	assert.equal(inbox.details.items[0].id, id);
 	await mock.commands.find(c => c.name === "board").handler("inbox", ctx);

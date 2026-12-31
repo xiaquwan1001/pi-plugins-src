@@ -10,7 +10,7 @@
  * 边界：
  *   - 只做「拉」，不做调度/投递/名单：白名单是 handoff-watch 的 `takeover/allow.json`（只读），
  *     v1 使用 hub 0.87.0+ 会话 API（`POST /v1/sessions` → prompt），不复活 tmux/自养 rpc supervisor；
- *   - v1 不接受 `name`/`model`/`boot`/`role`/`labels`/`workScope`（PLAN §10 P2），
+ *   - v1 不接受 `name`/`boot`/`role`/`labels`/`workScope`（PLAN §10 P2），
  *     tool 参数里干脆不出现，别让模型误以为它们生效；
  *   - `from` 只在**本会话由 hub 代管时**（`PI_HUB=1`）给，用于标识来源；
  *   - 不挂 `agent_settled` / `tool_call`：本包不参与 settle 派发，也不改别的会话；
@@ -24,7 +24,7 @@ import { inChildProcess, sessionIdentity, tokenizeCommandArgs } from "pi-plugin-
 import { Type } from "typebox";
 
 import { createPeerWatcher, peerNoticeEnabled } from "../src/peer-notice.mjs";
-import { V1_UNSUPPORTED_MESSAGE } from "../src/policy.mjs";
+import { V1_UNSUPPORTED_INPUTS, V1_UNSUPPORTED_MESSAGE } from "../src/policy.mjs";
 import { peerSessionsInCwd } from "../src/state.mjs";
 import { formatPeers } from "../src/peer-preview.mjs";
 import {
@@ -40,16 +40,17 @@ const MIN_BRIEF_CHARS = 40;
 /** 一条结果的人类可读摘要（tool / 命令共用；JSON 面在 CLI）。 */
 function summarize(result: Record<string, any>): string {
 	if (result.ok === true) {
+		const selected = result.model ? ` model=${result.model}` : "";
 		if (result.dryRun === true) {
 			const target = result.sessionId ? ` -> ${result.sessionId}` : "";
-			return `spawn_peer_session dry-run: plan=${result.plan}${target} depth=${result.depth} (nothing was spawned)`;
+			return `spawn_peer_session dry-run: plan=${result.plan}${target} depth=${result.depth}${selected} (nothing was spawned)`;
 		}
 		if (result.reused === true) {
 			return `reused the live peer session ${result.sessionId} in this cwd (kickoff delivered, pid ${result.pid ?? "?"})`;
 		}
 		return (
 			`spawned peer session ${result.sessionId} via hub (kickoff=${result.kickoff}` +
-			`${result.dedupe ? ", hub dedupe replay" : ""}, depth=${result.depth})`
+			`${result.dedupe ? ", hub dedupe replay" : ""}, depth=${result.depth}${selected})`
 		);
 	}
 	return `spawn rejected (${result.reason}): ${result.message}`;
@@ -69,14 +70,9 @@ function toolResult(result: Record<string, any>) {
  * v1 兑现不了的输入：tool 参数与命令 flag 共用同一份（与 `policy.mjs` 的 `V1_UNSUPPORTED_INPUTS` 同源）。
  * 给了就以用法错回一条明确文案，**不静默忽略**。
  */
-const UNSUPPORTED_KEYS = ["name", "model", "boot", "role", "labels", "workScope"];
+const UNSUPPORTED_KEYS = V1_UNSUPPORTED_INPUTS.map(entry => entry.key);
 const UNSUPPORTED_FLAGS = new Set([
-	"name",
-	"model",
-	"boot",
-	"role",
-	"labels",
-	"work-scope",
+	...V1_UNSUPPORTED_INPUTS.map(entry => entry.flag.slice(2)),
 	// 本地幂等闸已删（幂等归 hub）：这两个 flag 不再存在。
 	"dedupe-key",
 	"accept-dedupe",
@@ -91,7 +87,7 @@ const UNSUPPORTED_FLAGS = new Set([
 function parseCommandArgs(args: string): { flags: Record<string, string | boolean>; error?: string } {
 	const tokens: string[] = tokenizeCommandArgs(args);
 	const flags: Record<string, string | boolean> = {};
-	const valueFlags = new Set(["cwd", "kickoff", "kickoff-file", "goal", "source", "depth", "parent-goal", "parent-session", "from", "notify-session"]);
+	const valueFlags = new Set(["cwd", "kickoff", "kickoff-file", "goal", "model", "source", "depth", "parent-goal", "parent-session", "from", "notify-session"]);
 	const boolFlags = new Set(["reuse-live", "allow", "dry-run", "notify-on-done"]);
 	for (let i = 0; i < tokens.length; i += 1) {
 		const token = tokens[i]!;
@@ -99,15 +95,17 @@ function parseCommandArgs(args: string): { flags: Record<string, string | boolea
 		const eq = token.indexOf("=");
 		const name = eq >= 0 ? token.slice(2, eq) : token.slice(2);
 		if (UNSUPPORTED_FLAGS.has(name)) return { flags, error: `--${name} ${V1_UNSUPPORTED_MESSAGE}` };
+		if (name === "model" && Object.hasOwn(flags, name)) return { flags, error: "duplicate --model" };
 		if (valueFlags.has(name)) {
 			if (eq >= 0) flags[name] = token.slice(eq + 1);
 			else if (tokens[i + 1] !== undefined && !tokens[i + 1]!.startsWith("--")) {
 				flags[name] = tokens[i + 1]!;
 				i += 1;
-			}
+			} else return { flags, error: `--${name} requires a value` };
 			continue;
 		}
 		if (boolFlags.has(name)) flags[name] = true;
+		else return { flags, error: `unknown option: --${name}` };
 	}
 	return { flags };
 }
@@ -141,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 			"has no agent to receive a mailbox message, or the work should continue in its own session. Transport is the " +
 			"sessions API of pi-hub 0.87.0 or newer; a missing route or denied token fails explicitly. " +
 			`The brief is self-contained (${MIN_BRIEF_CHARS} chars min, ≤32 KiB); the new session cannot see this ` +
-			"conversation and cannot be named or given a model, env or mailbox labels in v1. " +
+			"conversation. An explicit model must be confirmed before kickoff. No name, env or mailbox labels. " +
 			"To inspect existing peers without spawning, run `pi-peer-agent --peers` for task previews, then use `tools.last_report({session: sessionId})` for a peer’s last formal report.",
 		parameters: Type.Object({
 			cwd: Type.Optional(
@@ -154,6 +152,7 @@ export default function (pi: ExtensionAPI) {
 					"message is a pointer to that file (not the text itself).",
 			}),
 			goal: Type.Optional(Type.String({ description: "One-line goal (≤200 chars); the hub writes it into the kickoff header and we keep it in the audit." })),
+			model: Type.Optional(Type.String({ description: "Exact provider/model ID for a new session. Omit for Hub default. Incompatible with reuseLive." })),
 			source: Type.Optional(
 				Type.String({ description: "Why it is being spawned: tool|cli|mailbox|auto|handoff (default tool; unattended sources need an allowlisted workspace)." }),
 			),
@@ -184,6 +183,7 @@ export default function (pi: ExtensionAPI) {
 			const result = await spawnSession({
 				cwd: typeof params.cwd === "string" && params.cwd.trim() ? params.cwd : (identity.cwd ?? ctx.cwd),
 				kickoff: String(params.kickoff ?? ""),
+				model: params.model,
 				goal: typeof params.goal === "string" ? params.goal : undefined,
 				source: typeof params.source === "string" && params.source.trim() ? params.source : "tool",
 				reuseLive: params.reuseLive === true,
@@ -205,7 +205,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerCommand("spawn", {
 		description:
-			"Pull a peer session in a project: /spawn --cwd DIR --kickoff TEXT [--goal G] [--source S] [--reuse-live] [--notify-on-done] [--dry-run]",
+			"Pull a peer session in a project: /spawn --cwd DIR --kickoff TEXT [--goal G] [--model PROVIDER/ID] [--source S] [--reuse-live] [--notify-on-done] [--dry-run]",
 		handler: async (args, ctx) => {
 			const identity = sessionIdentity(ctx);
 			const parsed = parseCommandArgs(args);
@@ -236,6 +236,7 @@ export default function (pi: ExtensionAPI) {
 			const result = await spawnSession({
 				cwd,
 				kickoff,
+				model: typeof flags.model === "string" ? flags.model : undefined,
 				goal: typeof flags.goal === "string" ? flags.goal : undefined,
 				source: typeof flags.source === "string" ? flags.source : "cli",
 				reuseLive: flags["reuse-live"] === true,

@@ -241,7 +241,7 @@ test("durable callback: v9 old DB auto-migrates; no callback config writes zero 
 	const table = migrated.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='callback_outbox'").get();
 	assert.ok(table, "callback_outbox created by incremental migration");
 	const version = migrated.prepare("PRAGMA user_version").get().user_version;
-	assert.equal(version, 10);
+	assert.equal(version, 11);
 	assert.equal(showTask(oldTask.task.id, { env: g.env, now: 2000 }).task.title, "old v9 task");
 	assert.equal(outboxRows(migrated).length, 0);
 
@@ -259,7 +259,7 @@ test("durable callback: v9 old DB auto-migrates; no callback config writes zero 
 	);
 	closeDb(migrated);
 	const reopened = openDb({ env: g.env });
-	assert.equal(reopened.prepare("PRAGMA user_version").get().user_version, 10);
+	assert.equal(reopened.prepare("PRAGMA user_version").get().user_version, 11);
 	assert.equal(outboxRows(reopened).length, 0);
 	closeDb(reopened);
 });

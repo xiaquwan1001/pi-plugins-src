@@ -119,12 +119,13 @@ for (const entry of ["cli", "tool", "board"]) {
 	});
 }
 
-for (const version of [9, 10, 99]) {
+for (const version of [9, 10, 11, 99]) {
 	test("queries leave v" + version + " untouched across CLI, tool and /board", async t => {
 		const g = setup(t);
 		const { id, board, ready } = seed(g);
 		const db = new DatabaseSync(g.file);
 		t.after(() => db.close());
+		if (version < 11) db.exec("ALTER TABLE tasks DROP COLUMN model; PRAGMA user_version = 10");
 		if (version === 9) db.exec("DROP TABLE callback_outbox; DROP TABLE workspace_receipts; PRAGMA user_version = 9");
 		if (version === 99) db.exec("PRAGMA user_version = 99");
 		const revision = () => db.prepare("PRAGMA data_version").get().data_version;
@@ -137,7 +138,7 @@ for (const version of [9, 10, 99]) {
 				if (version === 99) {
 					assert.equal(result.reason, "unsupported-schema", label);
 					assert.equal(result.schemaVersion, version);
-					assert.equal(result.supportedSchemaVersion, 10);
+					assert.equal(result.supportedSchemaVersion, 11);
 					assert.match(result.message, /upgrade|升级/i);
 					continue;
 				}

@@ -1,4 +1,5 @@
 // core/tasks-write/meta.mjs —— 元数据更新与已完成任务轮回归档。
+import { parseKickoffModel } from "pi-plugin-kit";
 import { openDb, withTx } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
 import {
@@ -11,6 +12,7 @@ import {
 	appendEvent,
 	decorate,
 	requireTask,
+	hasMembers,
 } from "../state.mjs";
 import { refreshPointers } from "../tx.mjs";
 
@@ -27,6 +29,19 @@ export function updateTask(id, input = {}, opts = {}) {
 			const sets = [];
 			const args = [];
 			const changed = {};
+			if (input.model !== undefined) {
+				if (!["new", "todo", "blocked", "failed"].includes(found.task.state)) {
+					return stateError("invalid-state", "model can only change before a dispatch or retry");
+				}
+				if (hasMembers(db, id)) return inputError("invalid-model", "member tasks do not support dispatch models");
+				if (input.model !== "none" && !parseKickoffModel(input.model)) {
+					return inputError("invalid-model", "expected exact provider/model ID or none");
+				}
+				const model = input.model === "none" ? null : input.model;
+				sets.push("model = ?");
+				args.push(model);
+				changed.model = model;
+			}
 			if (input.level !== undefined) {
 				const parsed = parseLevel(input.level);
 				if (parsed.error) return inputError("invalid-level", parsed.error);
@@ -80,7 +95,7 @@ export function updateTask(id, input = {}, opts = {}) {
 				args.push(JSON.stringify(parsed.constraints));
 				changed.constraints = parsed.constraints;
 			}
-			if (sets.length === 0) return inputError("invalid-input", "update requires at least one of: level, priority, dueAt, expiresAt, title, acceptance, constraints");
+			if (sets.length === 0) return inputError("invalid-input", "update requires at least one of: level, priority, dueAt, expiresAt, title, acceptance, constraints, model");
 			sets.push("updated_at = ?", "version = version + 1");
 			args.push(iso(now));
 			db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
