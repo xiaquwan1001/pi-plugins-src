@@ -3,10 +3,10 @@
 **不拉起会话、不用 tmux、没有守护进程、也不绕文件信箱。** 会话由你自己开（终端 / 任何启动器），
 这个包只驱动**它所在的那个会话**：上下文到线提醒交接、会话内计时器、
 后台命令完成唤醒、夜间收盘提醒；**默认最小侵入**（开关/loop/夜间提醒/交接提醒默认关；错误轻推默认 `auto` 仅 keepAlive 会话推，见环境变量表），
-idle 到点轻推已移除（6.0.0 废弃，本版删代码；异步等待用 `auto_timer` / `auto_bg` / `session_handoff`）。
+没有通用 idle 轻推。仅 [USTC DeepSeek Flash](docs/model-policy.md#按模型通知) 在开关打开、结算后无等待件时有延迟、限次的空闲提醒。
 叫醒手段就是 pi 自己的 `pi.sendUserMessage`。
 
-**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol。**Auto 的本地守卫默认全部关闭**，不拦输入、工具、请求、回退、分叉和压缩，不检查或隔离凭据与媒体。保留计数、交接提醒和有界续做，不叠加通用 loop、百分比交接和错误轻推。`/astra-guard` 可看当前开关与分支状态。[疑似凭据拒绝](docs/model-policy.md#终因与恢复)先查元数据；明确提示会话已停时勿重试。独立包 `pi-astra-guard` 已退役，旧配置请从 packages 移除。
+**Pi ≥ 1.12：** 主入口内置 [声明式模型策略](docs/model-policy.md)，默认匹配 Astra / Sol 和 `custom.ustc-pool/deepseek-flash`。**Auto 的本地守卫默认全部关闭**，不拦输入、工具、请求、回退、分叉和压缩，不检查或隔离凭据与媒体。保留计数、交接提醒和有界续做，不叠加通用 loop、百分比交接和错误轻推。`/astra-guard` 可看当前开关与分支状态。[疑似凭据拒绝](docs/model-policy.md#终因与恢复)先查元数据；明确提示会话已停时勿重试。独立包 `pi-astra-guard` 已退役，旧配置请从 packages 移除。
 
 **开机自启不依赖 Hub。** [下载独立启动器与配置示例](https://github.com/xiaquwan1001/pi-plugins-src/releases/tag/pi-auto-unattended%408.0.1)，由 systemd 用户服务按目录拉起 Pi TUI。
 启动器单独安装；只安装插件不会启用服务或改变手开会话的默认值。
@@ -57,7 +57,7 @@ src/
 
 - **关联 keepAlive**：`auto_switch off`（或 `/auto off`）即收工，不再 loop；`outcome!=completed` 走既有错误/中断轻推路径，不 loop。
 - **优先规则**：已有待派发的 `session_handoff` 时直接让出 `agent_settled`，不续轮、不覆盖 brief；到线优先交接；有等待件（`auto_timer` / `auto_bg`）走 `timer-wait` 不 loop。
-- **开关**：默认关（未设/`0`/`off`/`false`/`no` 都关）；显式 `PI_AUTO_LOOP=on`（`1`/`true`/`yes` 同）才开，关闭时回落原 settle 路径；idle 轻推已移除。
+- **开关**：默认关（未设/`0`/`off`/`false`/`no` 都关）；显式 `PI_AUTO_LOOP=on`（`1`/`true`/`yes` 同）才开，关闭时回落原 settle 路径，不排通用 idle 轻推。
 - **不做**：倒计时、`loop` 工具、多轮计数上限、独立状态文件/定时器（无界续轮只靠 `off` 或等待件/交接线打断）。
 
 ## 能力
@@ -178,14 +178,14 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 |---|---|---|
 | 通道 | 写 `inbox/<pid>/*.json`，等 pi-mailbox 4s 轮询 | `pi.sendUserMessage` 直投（一律 `steer`；handoff 也一样，避免持续工作时排不到队尾） |
 | 延迟 | ≤4s | 合并窗口 50ms（`PI_AUTO_WAKE_MS` 可调，0 = 每 tick 立即） |
-| 合并 | pi-mailbox 同批合并 | waker 合并：`【pi:batch】同批 N 条（按序处理）`；`dedupeKey` 相同只留最新 |
+| 合并 | pi-mailbox 同批合并 | 模型档案轻推在空队列直接投递；其余由 waker 合并：`【pi:batch】同批 N 条（按序处理）`；`dedupeKey` 相同只留最新 |
 | 过期 | `expiresAt`（20min / 1h） | 不需要（进程内排队最长 50ms） |
 | `off` 清场 | 删收件箱里 pi-auto 件 | 撤本会话的待响计时器 + 清空 waker 队列（同 cwd）；`origin:"shared"` 保留 |
 | 缺 pi-mailbox | 所有唤醒静默丢失 | 无影响 |
 
 ## 等待件保活
 
-[保活单元](src/units/lease/liveness.ts)在开关打开且有计时器或后台任务，或有有效 `expectWake` 时，向宿主注册当前会话的后台工作。等待结束、换会话或退出时释放注册。宿主不支持协议、版本不匹配或注册失败时不发 HTTP 心跳。
+[保活单元](src/units/lease/liveness.ts)在开关打开且有计时器、后台任务或模型空闲提醒，或有有效 `expectWake` 时，向宿主注册当前会话的后台工作。等待结束、换会话或退出时释放注册。宿主不支持协议、版本不匹配或注册失败时不发 HTTP 心跳。
 
 ## 常用环境变量
 
@@ -198,10 +198,10 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `PI_AUTO_LOOP` | `off`（默认关） | 未受控模型的通用 loop 开关：默认关；显式 `on`/`1`/`true`/`yes` 才开启续轮（其余值关闭，回落原 settle 路径）；只在 `keepAlive` + `completed` + 无等待件 + 未到交接线时生效（在 `agent_before_settle` 边界追加 `custom_message` 续轮草稿并 `continue:true`，非 nudge/wake） |
 | `PI_AUTO_ACTIVITY_TOUCH_MS` | `30000` | 「活动时间刷新」的节流：两次 `tool_execution_start` 间隔小于它就跳过这次 `touch`；`0` = 每次工具调用都刷新（别设负数，非法值回落默认） |
 | `PI_AUTO_HANDOFF_COOLDOWN_MS` | `600000`（10 min） | 交接冷却窗：上次交接后这段时间内不重复提醒/交接（防「阈值比新会话基线还低」时来回换会话）；`0` = 不冷却，空/非法回落默认 |
-| `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `1` / `0` | 上游错误结束后的重推次数（只对 `gateway` 类错误推；默认 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖；另受 `PI_AUTO_ERROR_ATTEMPT_MAX` 总预算封顶）；`aborted`（人按 Esc）默认不推，显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推 1 次（按 generic 档，不受 gateway 闸门限制） |
+| `PI_AUTO_NUDGE_MAX` / `PI_AUTO_NUDGE_ON_ABORT` | `1` / `0` | 未匹配模型的上游错误结束后的重推次数（只对 `gateway` 类错误推；默认 1 次，`PI_AUTO_NUDGE_MAX` 可覆盖；另受 `PI_AUTO_ERROR_ATTEMPT_MAX` 总预算封顶）；`aborted`（人按 Esc）默认不推，显式 `PI_AUTO_NUDGE_ON_ABORT=1` 时仍推 1 次（按 generic 档，不受 gateway 闸门限制） |
 | `PI_AUTO_ERROR_ATTEMPT_MAX` | `8`（`(1+3)×(1+1)`） | 整条错误链允许的失败模型调用总数（原生 retry 尝试 + 轻推开启的新 run；轻推后新 run 的原生 retry 会重置，所以这里按总量封顶）；`0` = 不再排错误轻推；空/非法回落默认。成功回合、人工输入、`auto_switch off`、`session_tree`、`abort` 等边界清零 |
-| `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖**所有**错误轻推的延迟（调试用）。未设置时走分类退避表，别写空串 |
-| `PI_ERROR_NUDGE` | `auto` | 错误轻推口径：默认 `auto` 仅 `auto_switch on`（keepAlive）的会话推；`always` 人工会话也推；`off` 一律不推（1/0/on/true/false 兼容） |
+| `PI_AUTO_NUDGE_DELAY_MS` | 未设置 | 覆盖通用错误轻推的延迟（调试用，不覆盖模型策略）。未设置时走分类退避表，别写空串 |
+| `PI_ERROR_NUDGE` | `auto` | 通用错误轻推口径：默认 `auto` 仅 `auto_switch on`（keepAlive）的会话推；`always` 人工会话也推；`off` 一律不推（1/0/on/true/false 兼容） |
 | `PI_ERROR_NUDGE_GATEWAY_DELAY_MS` | `3000` | 连接类错误（例如 `litellm.APIConnectionError` / 断流 / 5xx / 429）的首推延迟；`0` = 立即推 |
 | `PI_AUTO_HANDOFF_AT` / `PI_AUTO_HANDOFF` | 三档 `35/45/60` / `off` | 交接线阈值与模式：默认三档 35% / 45% / 60%，每个阈值只提醒一次（已发集合持久化在 `handoffFired`，同一会话掉回再升不重复；文案带当前阈值百分比）；显式 `PI_AUTO_HANDOFF_AT` 兼容为自定义单阈值。模式默认 `off` 不提醒；显式 `remind`（开关开着的会话递 wake；开关关着只 `ui.notify`，agent 看不到）/ `manual`（开关关着也递 wake，但不排 idle、不改开关）/ `auto`（需要交接实现可用 —— 判据是 provider 的 `capability()`，本包不再探测命令表） |
 | `PI_AUTO_SETTLE_FALLBACK_MS` | `30000` | `aborted/error` settle 的兜底：到点若 `phase` 仍停在 `settle` 且 `keepAlive` 还开着 ⇒ `touch(idle-wait)`（宿主只走 beforeSettle 时不至于零事件死住） |

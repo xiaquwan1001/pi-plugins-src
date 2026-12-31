@@ -1,4 +1,22 @@
 /** Generic v1 session policy, validated at the boundary. */
+export type IdleNudgePolicy = {
+	enabled: boolean;
+	initialDelayMs: number;
+	backoffMs: number[];
+	maxPerSession: number;
+	maxPerDay: number;
+	text: string;
+};
+export type ErrorNudgePolicy = {
+	enabled: boolean;
+	delayMs: number;
+	maxAttempts: number;
+	attemptBudget: number;
+	text: string;
+};
+export type ModelProfile = Pick<ModelPolicy, "label" | "models"> & Partial<Omit<ModelPolicy,
+	"schemaVersion" | "profiles" | "profileId" | "label" | "models" | "blockCompaction" | "blockModelSwitch" |
+	"redactSecrets" | "blockDuplicateDispatch">> & { id: string };
 export type ModelPolicy = {
 	schemaVersion: 1;
 	label: string;
@@ -20,6 +38,11 @@ export type ModelPolicy = {
 	blockDuplicateDispatch: boolean;
 	autoHandoff: boolean;
 	steerOnUserInput: string;
+	profiles?: ModelProfile[];
+	/** Present only on a policy resolved for one matching profile. */
+	profileId?: string;
+	idleNudge?: IdleNudgePolicy;
+	errorNudge?: ErrorNudgePolicy;
 };
 
 export function parseModelPolicy(value: unknown): ModelPolicy;
@@ -45,6 +68,8 @@ export type Assessment = {
 	shortReasons: string[];
 };
 
+export function modelProfile(model: string | { id?: string; provider?: string } | null | undefined, config: ModelPolicy): ModelProfile | null;
+export function resolveModelPolicy(model: string | { id?: string; provider?: string } | null | undefined, config: ModelPolicy): ModelPolicy;
 export function matchesModel(model: string | { id?: string; provider?: string } | null | undefined, config: ModelPolicy): boolean;
 export function assessSession(input: {
 	counts: Partial<TurnCounts> | null | undefined;

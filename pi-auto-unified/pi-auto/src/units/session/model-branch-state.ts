@@ -124,7 +124,7 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 		if (p.a.active) left.set(key, { phase, users: p.a.counts.userTurns, turns: p.a.counts.assistantTurns });
 		// Local counters constrain only the extra messages we initiate, never request or tool admission.
 		const autoLimitReached = p.a.atHardCap || horizon.exhausted ||
-			(config.maxToolCalls !== undefined && p.a.counts.toolCalls + extra.size >= config.maxToolCalls);
+			(p.policy.maxToolCalls !== undefined && p.a.counts.toolCalls + extra.size >= p.policy.maxToolCalls);
 		submitted = p.a.active && handoff === "submitted";
 		const advice = handoff === "submitted" ? submittedGuidance(phase === "handed-off")
 			: handoff === "refused" ? "交接被拒或失败。仅当工具明确未派发且允许纠错时，修正后单独重试一次；否则先核查交接审计，不重复派发。"
@@ -160,7 +160,7 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 		const inBatch = !!recorded;
 		// Pi preflights siblings serially after persisting the complete assistant batch.
 		// Count unrecorded calls (including nested codemode tools) once per id for settlement.
-		if (config.maxToolCalls !== undefined && !inBatch && event.toolCallId) extra.add(event.toolCallId);
+		if (s.policy.maxToolCalls !== undefined && !inBatch && event.toolCallId) extra.add(event.toolCallId);
 		return { recorded: recorded as unknown, batchSize: batch.length };
 	}
 	function duplicate(s: ReturnType<typeof snapshot>, model: ExtensionContext["model"], tasks: string[], inBatch: boolean) {

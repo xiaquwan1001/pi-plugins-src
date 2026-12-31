@@ -8,8 +8,8 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, procStartTime } from "pi-auto-core";
-import { cancel, guard, once } from "pi-auto-core";
+import { audit, cancel, procStartTime } from "pi-auto-core";
+import type { ErrorClass } from "../../policy/error-class.ts";
 import type { Waker } from "pi-auto-core";
 import { initialKeepAlive, readState, rehydrateState, writeState } from "pi-auto-core";
 import type { AutoState, WaitScope } from "pi-auto-core";
@@ -63,6 +63,8 @@ export interface SessionRuntime {
 	lastOutcome: string;
 	/** 本轮结局的原始错误文本（`agent_end` 里从 assistant.stopReason==="error" 抓）；只用于错误分类与轻推话术。 */
 	lastError: string | undefined;
+	/** 受控目标只保留错误分类，不能把原文带到通用轻推或审计。 */
+	modelErrorClass?: ErrorClass;
 	/** 最近一次失败的触发点：普通模型回合 vs 压缩/摘要（`session_compact_failed`）。“摘要断流”不当成“网关断流重发上一步”。 */
 	lastErrorSource: "turn" | "summary" | undefined;
 	/** 最近一次压缩/分支摘要失败的错误文本（仅用于审计与 trigger 判定）。 */
@@ -71,7 +73,8 @@ export interface SessionRuntime {
 	errorAttempts: number;
 	nudgeAttempts: number;
 	nudgeTimer: ReturnType<typeof setTimeout> | undefined;
-	/** settle 兜底句柄（`armSettleFallback`）：同样必须随 `session_shutdown` 撤掉。 */
+	/** Only explicit model profiles can arm this timer. */
+	idleTimer: ReturnType<typeof setTimeout> | undefined;
 	settleTimer: ReturnType<typeof setTimeout> | undefined;
 	ctxRef: ExtensionContext | undefined;
 	/** 已经就「交接不可用」提醒过一次（本包的提醒文案纪律：同一会话不重复刷同一条消息）。 */
@@ -80,6 +83,7 @@ export interface SessionRuntime {
 	contextPercent(ctx: ExtensionContext): number | null;
 	scheduleNudge(now: AutoState, reason: string, opts?: NudgeOptions): void;
 	cancelNudge(reason: string): boolean;
+	cancelIdle(reason: string): boolean;
 	/** 成功/人工输入/关闭/回滚等边界统一清错误链计数（nudgeAttempts + errorAttempts + lastError/source）。 */
 	resetErrorChain(reason: string): void;
 	paintStatus(ctx?: ExtensionContext): void;
@@ -90,7 +94,7 @@ export interface SessionRuntime {
 	clearPendingForOff(cwd: string): ClearedPending;
 	setKeepAlive(ctx: ExtensionContext, enabled: boolean, by: "agent" | "command", note?: string): AutoState;
 	pending(): { timers: number; jobs: number; nextDue: number | null };
-	wake(message: Parameters<Waker["wake"]>[0]): void;
+	wake(message: Parameters<Waker["wake"]>[0], immediate?: boolean): void;
 }
 
 export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): SessionRuntime {
@@ -182,9 +186,28 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		rt.nudgeAttempts = 0;
 		rt.errorAttempts = 0;
 		rt.lastError = undefined;
+		rt.modelErrorClass = undefined;
 		rt.lastErrorSource = undefined;
 		rt.lastSummaryError = undefined;
 		if (had) audit({ kind: "error-chain-reset", reason, cwd: rt.state?.cwd ?? null });
+	};
+
+	const cancelIdle = (reason: string): boolean => {
+		if (!rt.idleTimer && !rt.state?.idleDueAt) return false;
+		cancel(rt.idleTimer);
+		rt.idleTimer = undefined;
+		// Never touch a retired ctx or overwrite a newer session's state on teardown.
+		if (rt.state?.idleDueAt) {
+			const due = rt.state.idleDueAt;
+			rt.state.idleDueAt = null;
+			const disk = readState(process.pid);
+			if (disk?.sessionId === rt.state.sessionId && disk.cwd === rt.state.cwd && disk.idleDueAt === due) {
+				saveState({ ...disk, idleDueAt: null });
+			}
+			ports.syncWaiting?.();
+		}
+		audit({ kind: "idle-cancelled", reason, cwd: rt.state?.cwd ?? null });
+		return true;
 	};
 
 	/** 收工清场：撤掉本会话待响计时器 + 扣下 waker 里未投递的消息。 */
@@ -199,6 +222,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 	};
 
 	const setKeepAlive = (ctx: ExtensionContext, enabled: boolean, by: "agent" | "command", note?: string): AutoState => {
+		rt.cancelIdle(enabled ? "on" : "off");
 		const next = touch(ctx, { keepAlive: enabled });
 		if (enabled) {
 			// 同一 cwd 已经有人开工了 ⇒ 「下一批」的意图已兑现，盘上的 marker 必须销掉，
@@ -230,6 +254,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		errorAttempts: 0,
 		nudgeAttempts: 0,
 		nudgeTimer: undefined,
+		idleTimer: undefined,
 		settleTimer: undefined,
 		ctxRef: undefined,
 		channelWarned: false,
@@ -237,6 +262,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		contextPercent,
 		scheduleNudge: (now, reason, opts) => nudge.scheduleNudge(rt, now, reason, opts),
 		cancelNudge: (reason) => nudge.cancelNudge(rt, reason),
+		cancelIdle,
 		resetErrorChain,
 		paintStatus,
 		rehydrate(ctx, disk) {
@@ -250,7 +276,12 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 		clearPendingForOff,
 		setKeepAlive,
 		pending: () => ports.pending(),
-		wake: (message) => ports.wake.wake(message),
+		wake(message, immediate) {
+			ports.wake.wake(message);
+			// Profile timers have just checked for an empty queue. Don't leave another
+			// coalescing window in which a model change or new input could overtake them.
+			if (immediate) ports.wake.flush();
+		},
 	};
 	return rt;
 }

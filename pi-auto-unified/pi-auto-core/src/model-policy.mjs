@@ -1,4 +1,5 @@
 /** Pure session limits and request inspection. No host, file access or model-specific defaults. */
+import { MAX_TIMEOUT_MS } from "./duration.mjs";
 import { maskTextBlocks, maskUserinfo } from "./url-userinfo.mjs";
 
 const flags = ["enabled", "blockCompaction", "blockModelSwitch", "redactSecrets", "blockDuplicateDispatch", "autoHandoff"];
@@ -6,37 +7,96 @@ const limits = ["minUserTurns", "minAssistantTurns", "minToolCalls", "handoffAss
   "handoffContextTokens", "maxAssistantTurns", "maxAutoContinue"];
 // Tool budgets are independent opt-ins, not a proxy for upstream turns.
 const optionalLimits = ["handoffToolCalls", "maxToolCalls"];
-// 启动新一轮的用户输入后立刻以 steer 投递的提醒文本；空字符串关闭。
 const texts = ["steerOnUserInput"];
-const fields = new Set(["schemaVersion", "label", "models", "guidelines", ...flags, ...limits, ...optionalLimits, ...texts]);
+const fields = new Set(["schemaVersion", "label", "models", "guidelines", ...flags, ...limits, ...optionalLimits,
+  ...texts, "profiles"]);
+// A profile changes notifications and budgets, never the installation-wide safety switches.
+const profileFields = new Set(["id", "label", "models", "guidelines", "enabled", "autoHandoff", ...limits,
+  ...optionalLimits, ...texts, "idleNudge", "errorNudge"]);
+const validName = value => typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(value);
+const validLimit = (key, n) => Number.isSafeInteger(n) && n >= (key === "maxAutoContinue" ? 0 : 1);
+const validDelay = n => Number.isSafeInteger(n) && n >= 0 && n <= MAX_TIMEOUT_MS;
+
+function validNudge(value, idle) {
+  const keys = idle ? ["initialDelayMs", "backoffMs", "maxPerSession", "maxPerDay"] : ["delayMs", "maxAttempts", "attemptBudget"];
+  if (!value || typeof value.enabled !== "boolean" || typeof value.text !== "string" || !value.text.trim() || value.text.length > 2000 ||
+      Object.keys(value).some(k => k !== "enabled" && k !== "text" && !keys.includes(k))) return false;
+  if (idle) return validDelay(value.initialDelayMs) && Array.isArray(value.backoffMs) && value.backoffMs.length > 0 &&
+    value.backoffMs.every(validDelay) && Number.isSafeInteger(value.maxPerSession) && value.maxPerSession > 0 &&
+    Number.isSafeInteger(value.maxPerDay) && value.maxPerDay > 0;
+  return validDelay(value.delayMs) && Number.isSafeInteger(value.maxAttempts) && value.maxAttempts >= 0 &&
+    Number.isSafeInteger(value.attemptBudget) && value.attemptBudget >= 0;
+}
+
+function validProfiles(profiles) {
+  if (profiles === undefined) return true;
+  if (!Array.isArray(profiles)) return false;
+  const ids = new Set(), targets = new Set();
+  return profiles.every(p => {
+    if (!p || Object.keys(p).some(k => !profileFields.has(k)) || !validName(p.id) || ids.has(p.id) || !validName(p.label) ||
+        !Array.isArray(p.models) || !p.models.length) return false;
+    ids.add(p.id);
+    for (const model of p.models) {
+      if (typeof model !== "string" || !/^[^\s,*/]+(?:\/[^\s,*/]+)+$/.test(model) || targets.has(model)) return false;
+      targets.add(model);
+    }
+    return ["enabled", "autoHandoff"].every(k => p[k] === undefined || typeof p[k] === "boolean") &&
+      [...limits, ...optionalLimits].every(k => p[k] === undefined || validLimit(k, p[k])) &&
+      (p.guidelines === undefined || (Array.isArray(p.guidelines) && p.guidelines.every(line => typeof line === "string"))) &&
+      (p.steerOnUserInput === undefined || (typeof p.steerOnUserInput === "string" && p.steerOnUserInput.length <= 2000)) &&
+      (p.idleNudge === undefined || validNudge(p.idleNudge, true)) &&
+      (p.errorNudge === undefined || validNudge(p.errorNudge, false));
+  });
+}
 
 /** Validate the entire resolved resource. Never echo untrusted keys, values or file contents. */
 export function parseModelPolicy(value) {
   if (!value || value.schemaVersion !== 1 || Object.keys(value).some(key => !fields.has(key)) ||
-      typeof value.label !== "string" || !/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(value.label) ||
+      !validName(value.label) ||
       !Array.isArray(value.guidelines) || !value.guidelines.every(line => typeof line === "string") ||
       !Array.isArray(value.models) || !value.models.length ||
       !value.models.every(m => typeof m === "string" && m.length && /^[^\s*,]*\*?$/.test(m) && m.split("/").every(Boolean)) ||
       !flags.every(key => typeof value[key] === "boolean") ||
       !texts.every(key => typeof value[key] === "string" && value[key].length <= 2000) ||
       !optionalLimits.every(key => !Object.hasOwn(value, key) || (Number.isSafeInteger(value[key]) && value[key] > 0)) ||
-      !limits.every(key => Number.isSafeInteger(value[key]) && value[key] >= (key === "maxAutoContinue" ? 0 : 1))) {
+      !limits.every(key => validLimit(key, value[key])) ||
+      !validProfiles(value.profiles)) {
     throw new TypeError("Invalid model policy v1");
   }
-  return { ...value, models: [...value.models], guidelines: [...value.guidelines] };
+  return structuredClone(value);
 }
 
-/** Match a bare id or a provider-qualified id, optionally with a trailing wildcard. */
+function qualifiedId(model) {
+  if (typeof model === "string") return model;
+  return model?.provider && model.id ? model.provider + "/" + model.id : "";
+}
+
+/** Profiles are opt-in by exact provider/id only; never infer a provider from a bare id. */
+export function modelProfile(model, config) {
+  if (!config.enabled || !model || !config.profiles?.length) return null;
+  const target = qualifiedId(model);
+  return config.profiles.find(p => p.enabled !== false && p.models.includes(target)) ?? null;
+}
+
+/** Resolve once for the current target, without modifying the installation's base policy. */
+export function resolveModelPolicy(model, config) {
+  const profile = modelProfile(model, config);
+  if (!profile) return config;
+  const { id, ...patch } = profile;
+  const { profiles, ...base } = config;
+  return { ...base, ...patch, profileId: id };
+}
+
+/** Base rules retain their bare-id and trailing-wildcard semantics. */
 export function matchesModel(model, config) {
   if (!config.enabled || !model) return false;
   const id = typeof model === "string" ? model : String(model.id ?? "");
   if (!id) return false;
-  const models = config.models;
-  const qualified = typeof model === "object" && model.provider ? model.provider + "/" + id : "";
-  return models.some((m) => {
-    const candidate = m.includes("/") && qualified ? qualified : id;
-    return m === candidate || (m.endsWith("*") && candidate.startsWith(m.slice(0, -1)));
-  });
+  const qualified = qualifiedId(model);
+  return config.models.some(rule => {
+    const candidate = rule.includes("/") ? qualified || id : id;
+    return rule === candidate || (rule.endsWith("*") && candidate.startsWith(rule.slice(0, -1)));
+  }) || !!modelProfile(model, config);
 }
 
 /**
@@ -44,6 +104,7 @@ export function matchesModel(model, config) {
  * counts 形状来自 pi-session-jsonl.countSessionTurns()。
  */
 export function assessSession({ counts, model, contextTokens = null, config }) {
+  const effective = resolveModelPolicy(model, config);
   const c = counts ?? {};
   const userTurns = Number(c.userTurns ?? 0);
   const assistantTurns = Number(c.assistantTurns ?? 0);
@@ -53,24 +114,24 @@ export function assessSession({ counts, model, contextTokens = null, config }) {
   const active = matchesModel(model, config) || modelIds.some((id) => matchesModel(id, config));
 
   const handoffReasons = [];
-  if (assistantTurns >= config.handoffAssistantTurns) handoffReasons.push("assistant_turns");
-  if (config.handoffToolCalls !== undefined && toolCalls >= config.handoffToolCalls) handoffReasons.push("tool_calls");
-  if (typeof contextTokens === "number" && contextTokens >= config.handoffContextTokens) handoffReasons.push("context_tokens");
+  if (assistantTurns >= effective.handoffAssistantTurns) handoffReasons.push("assistant_turns");
+  if (effective.handoffToolCalls !== undefined && toolCalls >= effective.handoffToolCalls) handoffReasons.push("tool_calls");
+  if (typeof contextTokens === "number" && contextTokens >= effective.handoffContextTokens) handoffReasons.push("context_tokens");
   // 预警配置过晚时也要给最后一次阶段报告留出空间。
-  if (assistantTurns + 1 >= config.maxAssistantTurns && !handoffReasons.includes("assistant_turns")) handoffReasons.push("assistant_turns");
-  if (config.maxToolCalls !== undefined && toolCalls + 1 >= config.maxToolCalls && !handoffReasons.includes("tool_calls")) handoffReasons.push("tool_calls");
+  if (assistantTurns + 1 >= effective.maxAssistantTurns && !handoffReasons.includes("assistant_turns")) handoffReasons.push("assistant_turns");
+  if (effective.maxToolCalls !== undefined && toolCalls + 1 >= effective.maxToolCalls && !handoffReasons.includes("tool_calls")) handoffReasons.push("tool_calls");
   const needsHandoff = active && handoffReasons.length > 0;
 
   const capReasons = [];
-  if (assistantTurns >= config.maxAssistantTurns) capReasons.push("assistant_turns");
-  if (config.maxToolCalls !== undefined && toolCalls >= config.maxToolCalls) capReasons.push("tool_calls");
+  if (assistantTurns >= effective.maxAssistantTurns) capReasons.push("assistant_turns");
+  if (effective.maxToolCalls !== undefined && toolCalls >= effective.maxToolCalls) capReasons.push("tool_calls");
   const atHardCap = active && capReasons.length > 0;
 
   const shortReasons = [];
   if (active && !needsHandoff) {
-    if (userTurns < config.minUserTurns) shortReasons.push("user_turns");
-    if (validAssistantTurns < config.minAssistantTurns) shortReasons.push("assistant_turns");
-    if (toolCalls < config.minToolCalls) shortReasons.push("tool_calls");
+    if (userTurns < effective.minUserTurns) shortReasons.push("user_turns");
+    if (validAssistantTurns < effective.minAssistantTurns) shortReasons.push("assistant_turns");
+    if (toolCalls < effective.minToolCalls) shortReasons.push("tool_calls");
   }
   const short = active && shortReasons.length > 0;
 

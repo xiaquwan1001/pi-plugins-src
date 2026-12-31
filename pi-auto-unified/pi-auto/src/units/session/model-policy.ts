@@ -6,7 +6,7 @@ import type {
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { continuationDraft } from "pi-session-inject";
-import type { ModelPolicy } from "pi-auto-core/model-policy";
+import { resolveModelPolicy, type ModelPolicy } from "pi-auto-core/model-policy";
 import { loopEnabled } from "../../policy/loop.ts";
 import {
 	CONTINUE_TYPE, HANDOFF_TYPE, TURN_WARNING_TYPE, WAIT_WARNING_TYPE, continueInstruction, handoffCorrection,
@@ -15,7 +15,7 @@ import {
 import { boundaryHold, boundaryScope, decideModelBoundary, type BoundaryMode, type QueueFacts } from "../../policy/model-boundary.ts";
 import { callsOf, canContinue, stalledHandoff, TASK } from "./branch.ts";
 import { createBranchState } from "./model-branch-state.ts";
-import { notify, paint, registerModelCommand, route } from "./model-command.ts";
+import { notify, paint, registerModelCommand, reportOnly, route } from "./model-command.ts";
 import { createModelGuards, protectOutput, quarantineOutput, redactToolMessage, type GuardOptions } from "./model-guards.ts";
 import { createInputSources } from "./model-input.ts";
 import { createRequestObserver, requestMessage, requestTarget } from "./model-request.ts";
@@ -48,6 +48,8 @@ export interface PolicyHooks {
 	readonly requestRejected: boolean;
 	controlled(model: ExtensionContext["model"]): boolean;
 	ownsBoundary(model: ExtensionContext["model"]): boolean;
+	effective(model: ExtensionContext["model"]): ModelPolicy;
+	canNotify(ctx: ExtensionContext, kind: "idle" | "error"): boolean;
 	beforeSettle(event: AgentBeforeSettleEvent, ctx: ExtensionContext): AgentBeforeSettleEventResult | undefined;
 	// When attached, the Auto driver owns settlement, even if the legacy entry loaded first.
 	autoBoundary?: (ctx: ExtensionContext) => BoundaryMode;
@@ -84,13 +86,16 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	let queuedReminder: string | undefined;
 	// A protocol refusal can arrive with stopReason=stop. Only the final attempt counts.
 	let requestRejected = false;
-	const inputs = createInputSources(pi, config);
+	const inputs = createInputSources(pi);
 	const branch = createBranchState(config, guardsEnabled, inputs.isInjected, leaveBranch);
 	const { controlled, snapshot, stop, observe } = branch;
 	const request = createRequestObserver(controlled);
 	const guards = guardsEnabled ? createModelGuards(pi, config, options, branch, advise) : undefined;
 
+	// Only a final, unclaimed boundary may schedule a delayed profile notification.
+	let notification: "idle" | "error" | undefined;
 	function leaveBranch() {
+		notification = undefined;
 		request.reset();
 		requestRejected = false;
 		inputs.discardPending();
@@ -107,13 +112,15 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	pi.on("session_start", async (_event, ctx) => {
 		resetSession(ctx);
 		if (guards) await guards.start(ctx);
-		paint(ctx, snapshot(ctx).a, config);
+		const s = snapshot(ctx);
+		paint(ctx, s.a, s.policy);
 	});
 	pi.events?.on?.("subagent:async-started", observe);
 	pi.events?.on?.("subagent:async-complete", observe);
 	pi.events?.on?.("task:subagent:lifecycle", observe);
 
 	pi.on("input", (event, ctx) => {
+		notification = undefined;
 		if (!controlled(ctx.model)) return;
 		const denied = guards?.input(event, ctx);
 		if (denied) return denied;
@@ -125,6 +132,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	});
 	if (guards) pi.on("session_before_compact", guards.compact);
 	pi.on("model_select", (event, ctx) => {
+		notification = undefined;
 		// A change during execution cannot lift protection from this turn's tool batch.
 		if (ctx.isIdle?.() !== false) {
 			request.reset();
@@ -158,7 +166,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	});
 	pi.on("after_provider_response", request.response);
 	pi.on("provider_stream_event", request.stream);
-	pi.on("turn_start", () => { requestRejected = false; request.reset(); });
+	pi.on("turn_start", () => { notification = undefined; requestRejected = false; request.reset(); });
 	pi.on("message_end", (event, ctx): MessageEndEventResult | undefined => {
 		const m = event.message;
 		if (m.role === "custom" && m.customType === queuedReminder) queuedReminder = undefined;
@@ -175,7 +183,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		return guards?.assistant(m, pending);
 	});
 
-	if (guards || config.maxToolCalls !== undefined) pi.on("tool_call", (event, ctx) => {
+	if (guards || config.maxToolCalls !== undefined || config.profiles?.some(p => p.maxToolCalls !== undefined)) pi.on("tool_call", (event, ctx) => {
 		const denied = guards?.checkLaunch(event.toolName);
 		if (denied) return denied;
 		const target = request.target ?? ctx.model;
@@ -208,8 +216,8 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		queuedReminder = customType; // One-at-a-time mode may deliver earlier steers first.
 	};
 	const atBoundary = (event: TurnEndEvent | AgentBeforeSettleEvent, ctx: ExtensionContext) => {
-		const s = snapshot(ctx);
-		paint(ctx, s.a, config);
+		const s = snapshot(ctx, request.target ?? ctx.model);
+		paint(ctx, s.a, s.policy);
 		if (event.type === "turn_end") {
 			const reason = request.finishTurn(event, ctx);
 			requestRejected = !!reason;
@@ -244,7 +252,8 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			warningSeen: s.entries.some(e => e.type === "custom_message" && warningTypes.includes(e.customType)),
 		};
 		const scope = boundaryScope(facts);
-		const target = scope === "active" || scope === "turn-warning" ? route(pi, ctx, config) : undefined;
+		const effective = s.policy;
+		const target = scope === "active" || scope === "turn-warning" ? route(pi, ctx, effective) : undefined;
 		// The owner probe can change the queue. Recheck only for a task warning.
 		const queue = scope !== "task-warning" ? base.queue : (ctx.hasPendingMessages?.() || pendingMessages.length) ? "messages" : "empty";
 		// Reading a pointer produces a tool result, not a new request for another hint.
@@ -252,14 +261,17 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			s.entries.findLastIndex(e => e.message?.role === "user" && !inputs.isInjected(e.message)) >
 			s.entries.findLastIndex(e => e.type === "custom_message" && e.customType === CONTINUE_TYPE);
 		const decision = decideModelBoundary({
-			...facts, queue, route: target, limits: config, handoff: s.handoff, attempts: s.attempts,
+			...facts, queue, route: target, limits: effective, handoff: s.handoff, attempts: s.attempts,
 			correction: s.handoff === "refused" && target === "tool" && event.type === "agent_before_settle" ? stalledHandoff(s.entries) : undefined,
 			hasUser: s.entries.some(e => e.message?.role === "user"), hasToolCalls: !!callsOf(s.lastAssistant).length,
 			projectHintAvailable,
-			unfinished: canContinue(s.task, s.attempts, s.progressAtReminder, config.maxAutoContinue),
+			unfinished: canContinue(s.task, s.attempts, s.progressAtReminder, effective.maxAutoContinue),
 		});
 		switch (decision.action) {
-			case "none": return;
+			case "none":
+				if (event.type === "agent_before_settle" && decision.reason === "no-work" && mode === "active" &&
+					effective.idleNudge?.enabled && !s.a.needsHandoff) notification = "idle";
+				return;
 			case "warning":
 				if (decision.reason === "waiting-task") steer(WAIT_WARNING_TYPE, waitWarning(s.a));
 				else steer(TURN_WARNING_TYPE, decision.reason === "report-only" ? reportTurnWarning : turnWarning);
@@ -274,8 +286,31 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			}
 		}
 	};
+	const effective = (model: ExtensionContext["model"]) => resolveModelPolicy(model, config);
 	const hooks: PolicyHooks = {
-		controlled, ownsBoundary: model => branch.submitted || !!request.target || controlled(model), beforeSettle: atBoundary, autoBoundary,
+		controlled, ownsBoundary: model => branch.submitted || !!request.target || controlled(model), effective,
+		autoBoundary,
+		beforeSettle(event, ctx) {
+			notification = undefined;
+			const draft = atBoundary(event, ctx);
+			if (event.outcome === "error" && effective(ctx.model).errorNudge?.enabled && !event.continue &&
+				!event.entries.length && !event.context?.pendingMessages?.length && !queuedReminder && !ctx.signal?.aborted) {
+				notification = "error";
+			}
+			return draft;
+		},
+		canNotify(ctx, kind) {
+			const target = request.target;
+			if (notification !== kind || request.ignored || branch.sessionStopped || reportOnly(ctx) ||
+				(target && (target.id !== ctx.model?.id || target.provider !== ctx.model?.provider))) return false;
+			const s = snapshot(ctx);
+			if (s.handoff || s.autoLimitReached || s.a.needsHandoff || s.task?.waiting ||
+				(s.task && s.task.state !== "active") || [...s.runs.values()].some(r => r.phase === "waiting" || r.phase === "failed")) return false;
+			if (kind === "idle") return !requestRejected && s.phase === "active" && s.horizon.tokens !== null;
+			// A transport-like status cannot override an explicit rejection or partial output.
+			return s.terminal ? s.terminal.partial_output !== true &&
+				["upstream_unavailable", "stream_interrupted"].includes(s.terminal.classification) : !requestRejected;
+		},
 		get sessionStopped() { return branch.sessionStopped; },
 		get requestRejected() { return requestRejected; },
 	};
@@ -289,15 +324,16 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		if (request.pending) stop(ctx, request.pending, "提供方");
 		request.settled();
 		if (event.aborted || !controlled(ctx.model) || s.terminal) return;
-		if (s.handoff === "refused" || (s.handoff === "requested" && route(pi, ctx, config) === "tool")) advise(ctx, s.advice);
+		if (s.handoff === "refused" || (s.handoff === "requested" && route(pi, ctx, s.policy) === "tool")) advise(ctx, s.advice);
 	});
 
 	if (guards) pi.on("session_before_fork", (event, ctx) => guards.preview(ctx, event.entryId, true, event.position === "before", false));
 	if (guards) pi.on("session_before_tree", ({ preparation: p }, ctx) => guards.preview(ctx, p.targetId, false, false, p.userWantsSummary, p.customInstructions));
 	pi.on("session_tree", (_event, ctx) => {
-		paint(ctx, branch.navigate(ctx).a, config);
+		const s = branch.navigate(ctx);
+		paint(ctx, s.a, s.policy);
 	});
-	registerModelCommand(pi, config, branch, redactUrls, guards);
+	registerModelCommand(pi, branch, redactUrls, guards);
 	pi.events?.on?.(ownerChannel, data => { if (data && typeof data === "object") Object.assign(data, { owner: hooks }); });
 	return hooks;
 }

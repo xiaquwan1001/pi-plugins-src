@@ -1,6 +1,6 @@
 {
   "name": "pi-auto-unattended",
-  "version": "9.1.2",
+  "version": "9.2.0",
   "description": "Unattended Pi sessions: model policies, loop, handoff reminders, timers, background jobs, boot inbox and host liveness in one extension.",
   "keywords": [
     "pi-package",
@@ -58,10 +58,10 @@
     "@earendil-works/pi-coding-agent": ">=1.12.0"
   },
   "dependencies": {
-    "pi-plugin-kit": ">=0.6.19",
+    "pi-plugin-kit": ">=0.6.22",
     "pi-session-inject": ">=0.2.0",
     "pi-session-jsonl": ">=0.3.0",
-    "pi-auto-core": "^1.1.0"
+    "pi-auto-core": "^1.2.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {

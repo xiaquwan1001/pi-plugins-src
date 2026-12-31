@@ -12,20 +12,26 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import defaults from "../resources/model-policy.json" with { type: "json" };
+import { waitFor } from "./helpers.mjs";
 
 const auto = fileURLToPath(import.meta.resolve("pi-auto-unattended"));
 const policyOnly = fileURLToPath(import.meta.resolve("pi-auto-unattended/model-policy"));
 
 for (const [name, paths, boundary] of [
   ["auto", [auto]], ["policyOnly", [policyOnly]], ["policyFirst", [policyOnly, auto]], ["autoFirst", [auto, policyOnly]],
+  ["profile idle", [policyOnly, auto], "idle"], ["profile gateway", [auto], "gateway"],
   ["project hint", [auto], "hint"], ["opt-in nested preflight", [policyOnly], "nested"],
   ["default: nested calls and manual rollback", [auto, policyOnly], "rollback"],
   ["steer after tools", [auto, policyOnly], "turn_end"], ["steer on late task evidence", [policyOnly, auto], "agent_before_settle"],
 ]) {
+  const idle = boundary === "idle";
+  const gateway = boundary === "gateway";
+  const delayed = idle || gateway;
   const hint = boundary === "hint";
   const rollback = boundary === "rollback";
   const nested = rollback || boundary === "nested";
-  const scenario = hint ? "tool follow-up does not repeat it"
+  const scenario = delayed ? "one delayed wake after final settlement, no generic loop"
+    : hint ? "tool follow-up does not repeat it"
     : nested ? "audit stays local, siblings and follow-up run"
     : boundary ? "one native steer, no duplicate turn"
     : "one command, one policy owner and one bounded continuation with loop on";
@@ -42,7 +48,11 @@ for (const [name, paths, boundary] of [
       writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({
         schemaVersion: 1, models: ["fixture/custom"], guidelines: ["fixture policy applied"],
         maxAutoContinue: nested ? 0 : hint ? 3 : 1,
-        ...(nested ? { steerOnUserInput: "" } : boundary && !hint ? { handoffAssistantTurns: 1 } : {}),
+        ...(delayed ? { profiles: [{
+          ...defaults.profiles[0], models: ["fixture/custom"], steerOnUserInput: "", maxAutoContinue: 0,
+          idleNudge: { ...defaults.profiles[0].idleNudge, enabled: idle, initialDelayMs: 20, maxPerSession: 1 },
+          errorNudge: { ...defaults.profiles[0].errorNudge, delayMs: 20 },
+        }] } : nested ? { steerOnUserInput: "" } : boundary && !hint ? { handoffAssistantTurns: 1 } : {}),
       }));
       writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
         api: "openai-completions", baseUrl: "http://127.0.0.1:1", apiKey: "dummy", models: [{ id: "custom" }],
@@ -59,7 +69,7 @@ for (const [name, paths, boundary] of [
         const services = await createAgentSessionServices({ cwd, agentDir, resourceLoaderOptions: {
           additionalExtensionPaths: paths, noExtensions: true, noContextFiles: true,
           extensionFactories: [pi => {
-            if (!hint) pi.on("agent_end", () => {
+            if (!hint && !delayed) pi.on("agent_end", () => {
               pi.appendEntry("pi-astra-guard:task", { state: "active", remaining: true, progress: calls.length });
             });
             if (nested) {
@@ -107,12 +117,15 @@ for (const [name, paths, boundary] of [
           const tool = replies.shift();
           const stopReason = tool ? "toolUse" : "stop";
           const stream = createAssistantMessageEventStream();
-          stream.push({ type: "done", reason: stopReason, message: {
+          const message = {
             role: "assistant", api: model.api, provider: model.provider, model: model.id, stopReason,
             timestamp: Date.now(), content: tool ? [{ type: "toolCall", id: `call${calls.length}`, name: tool, arguments: {} }] : [{ type: "text", text: "fixture reply" }],
             usage: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 6,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-          } });
+          };
+          if (gateway && calls.length === 1) {
+            stream.push({ type: "error", reason: "error", error: { ...message, content: [], stopReason: "error", errorMessage: "ECONNRESET" } });
+          } else stream.push({ type: "done", reason: stopReason, message });
           return stream;
         };
         return { ...await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent }), services, diagnostics: services.diagnostics };
@@ -120,6 +133,17 @@ for (const [name, paths, boundary] of [
       runtime = await createAgentSessionRuntime(create, { cwd: dir, agentDir: dir, sessionManager: SessionManager.inMemory(dir) });
       const { session } = runtime;
       await session.bindExtensions({ mode: "rpc", onError: e => errors.push(e.event) });
+      if (delayed) {
+        await session.prompt("work");
+        await session.waitForIdle();
+        assert.equal(calls.length, 1);
+        assert.ok(await waitFor(() => calls.length >= 2));
+        await session.waitForIdle();
+        assert.deepEqual(errors, []);
+        assert.equal(calls.length, 2);
+        assert.equal(calls[1].last.content[0].text, defaults.profiles[0][idle ? "idleNudge" : "errorNudge"].text);
+        return;
+      }
       if (hint) {
         // A text stop, then one tool call after the hint and a second text stop.
         replies.push(undefined, "context_usage");

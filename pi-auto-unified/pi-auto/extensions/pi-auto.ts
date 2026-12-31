@@ -14,7 +14,7 @@ import { createWaitingRegistration } from "../src/units/lease/liveness.ts";
 import { installCompletionAdmission } from "../src/units/session/completion-admission.ts";
 import { installModelPolicy } from "../src/units/session/model-policy.ts";
 import { handoffProvider } from "../src/units/session/handoff-bridge.ts";
-import { lastAssistantTurn } from "../src/policy/error-class.ts";
+import { classifyError, lastAssistantTurn } from "../src/policy/error-class.ts";
 import { createNightUnit } from "../src/units/night.ts";
 import { createSessionRuntime } from "../src/units/session/runtime.ts";
 import type { SessionRuntime } from "../src/units/session/runtime.ts";
@@ -37,6 +37,10 @@ export function installAuto(pi: ExtensionAPI) {
 	const waker = createWaker((text, options) => injectUserMessage(pi, text, { deliverAs: options.deliverAs }));
 	const night = createNightUnit(waker.wake);
 	const units = createWaitingUnits(pi, waker.wake, () => rt.state, () => {
+		if (rt.idleTimer) {
+			const { timers, jobs } = rt.pending();
+			if (timers || jobs) rt.cancelIdle("waiting");
+		}
 		liveness.sync();
 		rt.paintStatus();
 	});
@@ -81,7 +85,8 @@ export function installAuto(pi: ExtensionAPI) {
 	});
 
 	pi.on("model_select", (event) => {
-		if (policy?.controlled(event.model)) {
+		rt.cancelIdle("model-select");
+		if (policy?.controlled(event.model) || policy?.controlled(event.previousModel)) {
 			rt.cancelNudge("model-policy");
 			rt.resetErrorChain("model-policy");
 		}
@@ -90,12 +95,14 @@ export function installAuto(pi: ExtensionAPI) {
 	// 错误轻推要分类（连接断流 vs 预算耗尽 vs 其它）：错误文本只在 agent_end 的 messages 里。
 	// 原生 retry 每失败一次也会发 agent_end ⇒ 这里同时累计整条错误链的失败模型调用数（总预算）。
 	pi.on("agent_end", async (event, ctx) => {
-		if (policy?.ownsBoundary(ctx.model)) return; // Never persist a protected provider error in the nudge audit.
+		const owned = policy?.ownsBoundary(ctx.model);
+		if (owned && !policy?.effective(ctx.model).errorNudge?.enabled) return;
 		const last = lastAssistantTurn(event.messages);
 		if (!last) return;
 		if (last.stopReason === "error") {
 			rt.errorAttempts += 1;
-			rt.lastError = last.errorMessage?.trim() ? last.errorMessage : undefined;
+			rt.modelErrorClass = owned ? classifyError(last.errorMessage) : undefined;
+			rt.lastError = !owned && last.errorMessage?.trim() ? last.errorMessage : undefined;
 			rt.lastErrorSource = "turn";
 			rt.lastSummaryError = undefined;
 			return;
@@ -107,7 +114,11 @@ export function installAuto(pi: ExtensionAPI) {
 	// 触发点区分：压缩/分支摘要走 `retryAssistantCall`（另一条重试路径，不经模型回合 agent_end）。
 	// 摘要失败单独记源，避免在 settle 时被当成「网关断流重发上一步」。
 	pi.on("session_compact_failed", async (event, ctx) => {
-		if (event.aborted || !event.errorMessage || policy?.ownsBoundary(ctx.model)) return;
+		if (event.aborted || !event.errorMessage) return;
+		if (policy?.ownsBoundary(ctx.model)) {
+			if (policy.effective(ctx.model).errorNudge?.enabled) rt.lastErrorSource = "summary";
+			return;
+		}
 		rt.lastSummaryError = event.errorMessage;
 		rt.lastErrorSource = "summary";
 		audit({ kind: "summary-failure", reason: event.reason, error: event.errorMessage.slice(0, 200), cwd: ctx.cwd });
@@ -121,9 +132,15 @@ export function installAuto(pi: ExtensionAPI) {
 	// 人/外部重新输入 = 回到键盘前：不止重排，还要把 3s 窗口里待响的旧轻推作废。
 	// `source === "extension"` 是 pi-auto 自己的唤醒/轻推投递，不算人工输入（不能重置 nudgeAttempts）。
 	pi.on("input", async (event) => {
+		rt.cancelIdle("user-input");
 		if (event.source === "extension") return;
 		rt.cancelNudge("user-input");
 		rt.resetErrorChain("user-input");
+	});
+
+	pi.on("agent_start", () => {
+		rt.cancelIdle("agent-start");
+		if (rt.modelErrorClass) rt.cancelNudge("agent-start");
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
@@ -135,6 +152,7 @@ export function installAuto(pi: ExtensionAPI) {
 	// 回滚（`/undo`、`/tree` 选回旧点）＝人已经回到键盘前：以回滚这一刻为新起点。
 	pi.on("session_tree", async (event, ctx) => {
 		const cancelled = rt.cancelNudge("session-tree");
+		rt.cancelIdle("session-tree");
 		cancel(rt.settleTimer);
 		rt.settleTimer = undefined;
 		rt.resetErrorChain("session-tree");
@@ -168,6 +186,7 @@ export function installAuto(pi: ExtensionAPI) {
 		if ((event.reason === "new" || event.reason === "fork") && now.keepAlive) clearNextMarker(now.cwd);
 		// 跨 /new / 交棒残留的待响错误轻推一律作废
 		rt.cancelNudge("session-start");
+		rt.cancelIdle("session-start");
 		rt.resetErrorChain("session-start");
 		// 仅使用本次通过 pid、cwd、进程身份校验的回灌来源；touch 已写入新会话。
 		const source = resumed && prior?.sessionId !== "unknown" && now.sessionId !== "unknown" ? prior?.sessionId : null;
@@ -185,6 +204,7 @@ export function installAuto(pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async (event) => {
 		rt.cancelNudge("shutdown");
+		rt.cancelIdle("shutdown");
 		// 交接状态机（pending/换手确认）已移出，本包只剩 settle 兜底句柄要撤。
 		cancel(rt.settleTimer);
 		rt.settleTimer = undefined;

@@ -1,6 +1,6 @@
 // 测试夹具：把唯一扩展入口装到一份假 pi API 上，共用一套临时 HOME/状态根。
 // 2.0 起不再有信箱文件：唤醒直接走 pi.sendUserMessage，断言看 `h.sent`。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -67,6 +67,7 @@ export function createHost({
 	handoff = "remind",
 	/** 最简 loop：默认 off；loop 用例传 "on"，阴性对照传 "off"（或 null 不设）。 */
 	loop = "off",
+	modelPolicy,
 	dir: reuseDir = null,
 	nudgeDelayMs = "5",
 	wakeMs = "0",
@@ -98,6 +99,10 @@ export function createHost({
 	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
 	process.env.PI_AUTO_WAKE_MS = wakeMs;
 	process.env.PI_AUTO_STARTUP_WAKE_MS = "0";
+	if (modelPolicy) {
+		process.env.PI_AUTO_MODEL_POLICY = join(dir, "model-policy.json");
+		writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify(modelPolicy));
+	}
 	if (loop !== null) process.env.PI_AUTO_LOOP = loop;
 	process.env.PI_AUTO_DEFAULT_ON = on ? "1" : "0";
 	if (errorNudge !== null) process.env.PI_ERROR_NUDGE = errorNudge;

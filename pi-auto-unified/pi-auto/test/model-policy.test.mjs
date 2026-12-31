@@ -212,8 +212,8 @@ test("真实未完证据、进展和预算缺一不可；单次工具结果不�
 
 test("非受控模型：短会话不注入、压缩不拦、脱敏不触发", async () => {
   const host = createHost({
-    entries: [userMsg("q"), assistantMsg({ model: "deepseek-flash", tools: 0 })],
-    model: { provider: "custom.ustc-pool", id: "deepseek-flash" },
+    entries: [userMsg("q"), assistantMsg({ model: "deepseek-chat", tools: 0 })],
+    model: { provider: "custom.ustc-pool", id: "deepseek-chat" },
   });
   try {
     await host.emit("agent_settled", { aborted: false });

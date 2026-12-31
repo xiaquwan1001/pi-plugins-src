@@ -62,7 +62,7 @@ removeWaitingForSession(sessionId, entry);
 
 ## 模型策略（独立子路径）
 
-`pi-auto-core/model-policy` 的 `parseModelPolicy` 校验完整 v1 对象，`matchesModel` 匹配模型，`assessSession` 判断预警、硬线和参考计数。`inspectContent` 在不改原对象的前提下检查风险和媒体能力，`findDuplicateDispatch` 只比较任务文本。仅隔离工具输出中的带密码 URL 用 `{ tool: true, credentials: false, modalities: null, urlUserinfo: true }`；`counts.urlUserinfo` 是 `structure` 的子集，`unchecked` 非零时调用者须隔离整份结果。它们不读环境、凭据或会话文件，不注册事件；模型名单、默认值和用户覆盖由 [Auto](../pi-auto/docs/model-policy.md) 提供。
+`pi-auto-core/model-policy` 的 `parseModelPolicy` 校验完整 v1 对象，`matchesModel` 匹配基础名单或精确的 `provider/id` 档案，`modelProfile` 查档案，`resolveModelPolicy` 返回当前目标的有效配置，`assessSession` 按有效配置判断预警、硬线和参考计数。`inspectContent` 在不改原对象的前提下检查风险和媒体能力，`findDuplicateDispatch` 只比较任务文本。仅隔离工具输出中的带密码 URL 用 `{ tool: true, credentials: false, modalities: null, urlUserinfo: true }`；`counts.urlUserinfo` 是 `structure` 的子集，`unchecked` 非零时调用者须隔离整份结果。它们不读环境、凭据或会话文件，不注册事件；模型名单、默认值和用户覆盖由 [Auto](../pi-auto/docs/model-policy.md) 提供。
 
 ## 导出面（`AUTO_API_VERSION = 5`）
 

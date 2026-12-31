@@ -18,6 +18,7 @@ import { handoffCapability, handoffProvider, handoffSubmit } from "./handoff-bri
 import { nudgeOnAbort } from "./nudge.ts";
 import { continuationDraft } from "pi-session-inject";
 import type { PolicyHooks } from "./model-policy.ts";
+import { scheduleModelNudge } from "./model-nudge.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
 /** `agent_settled` 只看是否被人按了 Esc / 被宿主 abort。 */
@@ -107,6 +108,7 @@ export async function beforeSettle(
 	if (rt.inflight) return;
 	rt.inflight = true;
 	try {
+		rt.cancelIdle("settle");
 		// 开关以磁盘为准：外部改状态（手改 JSON）要在下一轮生效
 		const disk = readState(process.pid);
 		const cached = rt.state;
@@ -250,10 +252,19 @@ export async function beforeSettle(
 }
 
 export async function afterSettled(rt: SessionRuntime, event: SettledEvent, ctx: ExtensionContext, policy?: PolicyHooks): Promise<void> {
+	const previousPhase = rt.state?.phase;
 	const now = rt.touch(ctx, { phase: "settled" });
 	if (policy?.ownsBoundary(ctx.model)) {
-		rt.cancelNudge("model-policy");
-		rt.resetErrorChain("model-policy");
+		if (event.aborted || previousPhase === "handoff") {
+			rt.cancelIdle("aborted-or-handoff");
+			rt.cancelNudge("aborted-or-handoff");
+			rt.resetErrorChain("aborted-or-handoff");
+			return;
+		}
+		// Pi is not idle at agent_before_settle. Arm only after the final host decision.
+		if (previousPhase !== "idle-wait") return;
+		if (rt.lastOutcome === "completed" || !rt.modelErrorClass) rt.resetErrorChain("model-policy");
+		scheduleModelNudge(rt, ctx, policy, now);
 		return;
 	}
 	// 错误轻推的启用口径独立于 auto_switch（`PI_ERROR_NUDGE`）：

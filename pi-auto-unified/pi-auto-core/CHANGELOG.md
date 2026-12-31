@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 1.2.0 — 2026-12-31
+
+- [模型策略](README.md) v1 支持可选的 `profiles`，按提供方与模型 ID 精确解析阈值及通知预算。新增 `modelProfile`、`resolveModelPolicy`。
+
 ## 1.1.0 — 2026-12-31
 
 - `pi-auto-core/state` 新增按会话记录和查询自动唤醒准入的接口，不改变判活契约。

@@ -1,13 +1,13 @@
 /**
  * 错误/中断轻推（有界，不 loop）：上游/工具错误结束后的有限次唤醒。
- * （旧 idle 轻推已在 6.0.0 废弃、本版删除；异步等待交给 auto_timer / auto_bg / session_handoff。）
+ * 通用 Auto 和显式模型策略共用错误链预算；不负责空闲排程。
  */
 import { audit, guard, once } from "pi-auto-core";
 import { notifyTag } from "pi-plugin-kit";
 import { gatewayNudgeDelayMs } from "../../policy/error-class.ts";
 import type { ErrorClass } from "../../policy/error-class.ts";
-import type { WakeMessage } from "pi-auto-core";
-import type { AutoState } from "pi-auto-core";
+import type { AutoState, WakeMessage } from "pi-auto-core";
+import type { ErrorNudgePolicy } from "pi-auto-core/model-policy";
 
 /** 上游/工具错误结束后的唤醒间隔（ms）：15s → 30s → 1m → 2m → 5m，之后固定 5m。 */
 export const NUDGE_DELAYS = [15_000, 30_000, 60_000, 120_000, 300_000] as const;
@@ -73,7 +73,7 @@ export interface NudgeHost {
 	errorAttempts: number;
 	nudgeTimer: ReturnType<typeof setTimeout> | undefined;
 	saveState(): void;
-	wake(message: WakeMessage): void;
+	wake(message: WakeMessage, immediate?: boolean): void;
 }
 
 // ---- 错误/中断轻推（有界，不 loop）-----------------------------------
@@ -82,10 +82,13 @@ export interface NudgeOptions {
 	kind?: ErrorClass;
 	/** 原始错误文本：只用于给轻推文案补一句「哪条错误」（截断 200 字）。 */
 	errorText?: string;
+	/** Model-specific bounded budget. When present it is not read from PI_AUTO_* env. */
+	budget?: ErrorNudgePolicy;
+	canWake?: () => boolean;
 }
 
 export function nudgeDelay(attempt: number, kind: ErrorClass, env: NodeJS.ProcessEnv = process.env): number {
-	// 注意 `Number("") === 0`：未设置环境变量时不能静默变成「立即推」（历史 bug：audit 里一串 delayMs:0）
+	// 空串不是零延迟。
 	const raw = String(env.PI_AUTO_NUDGE_DELAY_MS ?? "").trim();
 	const override = raw === "" ? Number.NaN : Number(raw);
 	if (Number.isFinite(override) && override >= 0) return override;
@@ -96,14 +99,14 @@ export function nudgeDelay(attempt: number, kind: ErrorClass, env: NodeJS.Proces
 
 export function scheduleNudge(host: NudgeHost, now: AutoState, reason: string, opts: NudgeOptions = {}): void {
 	if (host.nudgeTimer) return;
-	const max = nudgeMax();
+	const max = opts.budget?.maxAttempts ?? nudgeMax();
 	// 有界：错误轻推用尽就闭嘴（否则「推一轮→又错→再推」会无限打转）
 	if (max <= 0 || host.nudgeAttempts >= max) {
 		audit({ kind: "nudge-exhausted", reason, attempt: host.nudgeAttempts, max, cwd: now.cwd });
 		return;
 	}
 	// 总预算：原生 retry 在轻推开启的新 run 里会重新计数，这里按整条错误链的失败调用总量封顶。
-	const attemptBudget = errorAttemptBudget();
+	const attemptBudget = opts.budget?.attemptBudget ?? errorAttemptBudget();
 	if (attemptBudget <= 0 || host.errorAttempts >= attemptBudget) {
 		audit({
 			kind: "nudge-exhausted",
@@ -118,12 +121,16 @@ export function scheduleNudge(host: NudgeHost, now: AutoState, reason: string, o
 	const kind: ErrorClass = opts.kind ?? "generic";
 	host.nudgeAttempts += 1;
 	const attempt = host.nudgeAttempts;
-	const delay = nudgeDelay(attempt, kind);
+	const delay = opts.budget?.delayMs ?? nudgeDelay(attempt, kind);
 	audit({ kind: "nudge-scheduled", reason, delayMs: delay, attempt, errorClass: kind, cwd: now.cwd });
 	host.nudgeTimer = once(delay, () =>
 		guard(() => {
 			host.nudgeTimer = undefined;
-			host.wake({ text: errorNudgeText(reason, attempt, kind, opts.errorText), cwd: now.cwd, kind: "nudge" });
+			if (opts.canWake && !opts.canWake()) {
+				audit({ kind: "nudge-cancelled", reason: "invalidated", cwd: now.cwd });
+				return;
+			}
+			host.wake({ text: opts.budget?.text ?? errorNudgeText(reason, attempt, kind, opts.errorText), cwd: now.cwd, kind: "nudge" }, !!opts.budget);
 			audit({ kind: "nudge-enqueued", reason, attempt, errorClass: kind });
 		}));
 }

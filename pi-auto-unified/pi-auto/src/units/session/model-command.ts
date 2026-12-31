@@ -45,7 +45,7 @@ export function paint(ctx: ExtensionContext, a: Assessment, config: ModelPolicy)
 
 type GuardStatus = { readonly requestMatched: boolean; readonly registration: "失败" | "已请求" | "未启用" };
 
-export function registerModelCommand(pi: ExtensionAPI, config: ModelPolicy, branch: BranchState, redactUrls: boolean, guards?: GuardStatus) {
+export function registerModelCommand(pi: ExtensionAPI, branch: BranchState, redactUrls: boolean, guards?: GuardStatus) {
 	const { controlled, snapshot } = branch;
 	pi.registerCommand("astra-guard", {
 		description: "分支计数与守卫开关状态；显式 pending / verify / progress / waiting / done / confirmed",
@@ -60,13 +60,14 @@ export function registerModelCommand(pi: ExtensionAPI, config: ModelPolicy, bran
 				if (action === "progress" && s.task?.state === "active") branch.setTask({ ...s.task, progress: (s.task.progress ?? 0) + 1 });
 				s = snapshot(ctx);
 			}
+			const effective = s.policy;
 			const c = s.a.counts;
 			const prev = branch.previous(s);
 			const lines = [
 				"状态 · " + s.phase + " · 当前模型" + (controlled(ctx.model) ? "受控" : "不受控") + (guards ? " · 受控请求钩子" + (guards.requestMatched ? "已命中" : "未确认") : " · 本地守卫已关闭") + " · 工具 URL 脱敏" + (redactUrls ? "开" : "关"),
 				"本地 user " + c.userTurns + "（已知扩展来源 " + s.known + "、来源不明 " + (c.userTurns - s.known) + "；不证明真人次数）· 另有已知注入 " + s.injected,
-				"助手 " + c.assistantTurns + "/" + config.maxAssistantTurns + " · 工具拟调用 " + toolCount(c.toolCalls, config) + " · 已返回 " + s.results + " · 嵌套 " + s.nested + " · 上下文估算 " + (s.horizon.tokens ?? "未知"),
-				"预警 助手 " + config.handoffAssistantTurns + (config.handoffToolCalls === undefined ? "" : " · 工具 " + config.handoffToolCalls) + " · 上下文 " + config.handoffContextTokens + " · 续做 " + s.attempts + "/" + config.maxAutoContinue + " · 交接 " + (s.handoff ?? route(pi, ctx, config)) + "（提交≠已换手）",
+				"助手 " + c.assistantTurns + "/" + effective.maxAssistantTurns + " · 工具拟调用 " + toolCount(c.toolCalls, effective) + " · 已返回 " + s.results + " · 嵌套 " + s.nested + " · 上下文估算 " + (s.horizon.tokens ?? "未知"),
+				"预警 助手 " + effective.handoffAssistantTurns + (effective.handoffToolCalls === undefined ? "" : " · 工具 " + effective.handoffToolCalls) + " · 上下文 " + effective.handoffContextTokens + " · 续做 " + s.attempts + "/" + effective.maxAutoContinue + " · 交接 " + (s.handoff ?? route(pi, ctx, effective)) + "（提交≠已换手）",
 				...(guards ? ["必载注册：" + guards.registration + "\n" + childSummary(s.runs)] : []),
 			];
 			if (s.advice) lines.push(s.advice);

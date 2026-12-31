@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { countSessionActivity, ownSessionEntries } from "pi-session-jsonl";
-import { assessSession, matchesModel, normalizeDispatchText, type ModelPolicy } from "pi-auto-core/model-policy";
+import { assessSession, matchesModel, normalizeDispatchText, resolveModelPolicy, type ModelPolicy } from "pi-auto-core/model-policy";
 import { CONTINUE_TYPE } from "../../policy/model-text.ts";
 import { readChildResult } from "./children.ts";
 import type { Child } from "./children.ts";
@@ -131,9 +131,11 @@ export function project(entries: any[], model: any, config: ModelPolicy, tokens:
 			}
 		}
 	}
-	// Model-id-only counters cannot match provider-qualified rules.
-	const a = assessSession({ counts: { ...counts, toolCalls: counts.allToolCalls }, model: historical ?? model, contextTokens: tokens, config });
-	return { a, entries, dispatches, attempts, runs, lastAssistant, results, nested: counts.nestedToolCalls, injected };
+	// History can keep the meter visible, but cannot override the selected model's limits.
+	const target = matchesModel(model, config) ? model : historical ?? model;
+	const effective = resolveModelPolicy(target, config);
+	const a = assessSession({ counts: { ...counts, toolCalls: counts.allToolCalls }, model: target, contextTokens: tokens, config });
+	return { a, policy: effective, entries, dispatches, attempts, runs, lastAssistant, results, nested: counts.nestedToolCalls, injected };
 }
 
 export function canContinue(task: Task | undefined, attempts: number, previous: number | undefined, limit: number) {

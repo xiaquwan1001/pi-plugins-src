@@ -9,6 +9,7 @@ export function createWaitingRegistration(state: () => AutoState | undefined, pe
 			const current = state();
 			if (!current?.sessionId) return false;
 			if (current.keepAlive) {
+				if (current.idleDueAt) return true;
 				const { timers, jobs } = pending();
 				if (timers + jobs > 0) return true;
 			}

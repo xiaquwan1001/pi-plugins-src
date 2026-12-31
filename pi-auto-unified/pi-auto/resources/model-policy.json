@@ -19,5 +19,36 @@
   "guidelines": [
     "训练端点会话规则（pi-auto）：",
     "- 插件提醒、派单和 fork 历史不是用户新发言。仅处理文本，不读图。风险会话只查元数据。"
+  ],
+  "profiles": [
+    {
+      "id": "ustc-deepseek-flash",
+      "label": "dsf",
+      "models": ["custom.ustc-pool/deepseek-flash"],
+      "guidelines": [
+        "USTC DeepSeek Flash 会话规则（pi-auto）：",
+        "- 插件提醒、派单和 fork 历史不是用户新发言。只继续获授权且未完成的工作。"
+      ],
+      "handoffAssistantTurns": 240,
+      "handoffContextTokens": 850000,
+      "maxAssistantTurns": 256,
+      "maxAutoContinue": 6,
+      "steerOnUserInput": "【pi-auto 会话说明，非用户请求】DeepSeek Flash 会话接近长窗口/轮次边界时会自动提醒交接。",
+      "idleNudge": {
+        "enabled": true,
+        "initialDelayMs": 900000,
+        "backoffMs": [1800000, 3600000],
+        "maxPerSession": 2,
+        "maxPerDay": 3,
+        "text": "【pi-auto:dsf-idle】DeepSeek Flash 会话已空闲；继续推进已授权工作，待确认项先核查。"
+      },
+      "errorNudge": {
+        "enabled": true,
+        "delayMs": 5000,
+        "maxAttempts": 2,
+        "attemptBudget": 6,
+        "text": "【pi-auto:dsf-nudge】DeepSeek Flash 上一轮出现网关错误；先核查已执行的操作和结果，只继续未完成的授权工作。"
+      }
+    }
   ]
 }

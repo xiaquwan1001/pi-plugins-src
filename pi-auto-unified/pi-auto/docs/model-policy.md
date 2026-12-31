@@ -1,16 +1,29 @@
 # Auto 模型策略
 
-Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol`。**Auto 的本地守卫默认全部关闭**。`/astra-guard` 显示守卫开关和活跃分支状态；不探测上游，不把 user 角色当作真人反馈。
+Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol` 和 `custom.ustc-pool/deepseek-flash`。**Auto 的本地守卫默认全部关闭**。`/astra-guard` 显示守卫开关和活跃分支状态；不探测上游，不把 user 角色当作真人反馈。
 
-## 上游要求原文
+## Astra / Sol 上游要求原文
 
 > This session has reached its limit of 100 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.
 
-上游限制是单会话 **100 轮**，不是 100 次工具调用。本地用活跃分支的助手消息数保守估计：一次助手响应带多个并行或嵌套工具仍只算一轮。失败、重试、分支切换等可能导致读数与上游不同。输入上下文上限 250K；只允许文本输入，不读图，不做自动或手动会话压缩。插件按[本地计量](#结算与预算)预警；需要查看读数时，模型用 `context_usage`，用户用 `/context`（由 `pi-context-readout` 提供）。
+Astra / Sol 的上游限制是单会话 **100 轮**，不是 100 次工具调用。本地用活跃分支的助手消息数保守估计：一次助手响应带多个并行或嵌套工具仍只算一轮。失败、重试、分支切换等可能导致读数与上游不同。输入上下文上限 250K；只允许文本输入，不读图，不做自动或手动会话压缩。插件按[本地计量](#结算与预算)预警；需要查看读数时，模型用 `context_usage`，用户用 `/context`（由 `pi-context-readout` 提供）。
+
+## 按模型通知
+
+| 当前模型 | 交接预警（先到者） | 停止自动续轮 | 续做草稿上限 | 延迟轻推 |
+|---|---|---|---|---|
+| `gpt-6.3-astra`、`gpt-6.2-sol` | 助手 92 轮或 210,000 tokens | 100 轮 | 3 | 无 |
+| `custom.ustc-pool/deepseek-flash` | 助手 240 轮或 850,000 tokens | 256 轮 | 6 | 仅主入口且开关打开 |
+
+本机模型目录将 USTC DeepSeek Flash 声明为 1M 上下文、`maxTokens` 386k。后者是输出参数，不是上下文或轮次上限。表中 Flash 的数字是本地保守提醒和自动续轮预算，不是上游承诺。当前模型决定阈值，分支计数不会因换模型而清零。裸 `deepseek-flash` 或其他提供方的同名模型不命中内置档案，走[通用 Auto](../README.md#通用-loop未命中模型策略时)。
+
+- **空闲提醒**：只有 `agent_settled` 确认正常结束后才排一次。首次等 15 分钟，再次正常结算后等 30 分钟；退避表末档 60 分钟仅在提高上限后用到。每会话最多 2 次，同一状态根、工作目录和模型档案每个本地日合计最多 3 次。每日计数写入 `<autoRoot>/idle-budget/`，跨进程共用；同进程重载保留会话计数，不恢复定时器。没有独立轮询，不跨进程唤醒。用量未知、已到预警线、等待任务、已有交接或续轮草稿时不排。
+- **网关错误**：宿主结束原生重试后，仅 `gateway` 类错误可在 5 秒后轻推。每条错误链最多排 2 次；累计观察到 6 次失败调用（含原生重试）后不再排，不改变宿主的重试次数。额度耗尽、普通错误、摘要失败、取消、明确拒绝或已知部分输出不推。固定文案不附原始错误，要求先核查结果，不代为重放工具。
+- **不抢已有工作**：排程和到点时都核对当前模型、会话、开关、空闲状态、计时器、后台任务、等待回执、消息队列和交接。人工输入、关闭 Auto、切模型、切分支、重载或退出取消待响提醒。仅策略入口、子进程及 print/json 不排轻推。两类预算独立，不叠加通用 loop 和通用错误轻推。可在 `audit.log` 查看 `idle-armed`、`idle-cancelled`、`idle-nudge` 和 `nudge-*`。
 
 ## 安装与边界
 
-加载 `pi-auto-unattended` 主入口即可。模型策略与 [astra-quality 技能](../skills/astra-quality/SKILL.md) 随 Auto 发布。无需打开 `/auto on`。独立包 `pi-astra-guard` 已退役，旧配置请移除它。主入口、子进程及 `./model-policy` 子路径共用同一默认值。两入口同载只注册一次，子路径不加载通用 Auto 运行时。
+加载 `pi-auto-unattended` 主入口即可。模型策略与 [astra-quality 技能](../skills/astra-quality/SKILL.md) 随 Auto 发布。计数与交接提醒无需打开 `/auto on`。独立包 `pi-astra-guard` 已退役，旧配置请移除它。主入口、子进程及 `./model-policy` 子路径共用同一默认值。两入口同载只注册一次，子路径不加载通用 Auto 运行时。
 
 **默认行为**：不做输入、历史正文、工具参数、结果或请求的内容检查，不读取本机凭据做匹配，不隔离媒体，不回填输入，不阻止工具或取消导航、分叉、压缩，不挂子代理必载守卫。仅将 `toolResult.nestedCalls` 本地审计字段从最终请求副本剥离，原始记录不变。保留计数、交接提醒、有界续做和对提供方错误的观察。通常只打断失败当轮；明确的会话停用另见[终因与恢复](#终因与恢复)。不重放工具，不阻止原会话后续显式输入。网关、宿主和其他插件仍按各自的规则执行；不要把凭据放进输入或工具输出。
 
@@ -105,7 +118,7 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 
 ## 结算与预算
 
-**实际轮次限额由上游判定。** 本地默认在助手达到 **92 轮**或上下文估算达到 **210,000 tokens** 时提醒收尾，先到者触发。按 100 轮、250K 窗口计算，分别预留 8 轮和约 40K tokens 给收尾与交接。若首次可交接时已到第 99 轮，只提示直接回报，为最后一轮留出空间。助手达到 100 轮，或 SDK 估算已达上下文窗口时，插件不再注入 steer 提醒或续做草稿。不会因为这些读数吞掉 Hub RPC、TUI、steer 或 followUp 输入，不中止请求，也不拦截普通、并行或嵌套工具。交接仍建议主会话单独提交。
+**实际轮次限额由上游判定。** 以下以 Astra / Sol 为例（Flash 见[按模型通知](#按模型通知)）。本地默认在助手达到 **92 轮**或上下文估算达到 **210,000 tokens** 时提醒收尾，先到者触发。按 100 轮、250K 窗口计算，分别预留 8 轮和约 40K tokens 给收尾与交接。若首次可交接时已到第 99 轮，只提示直接回报，为最后一轮留出空间。助手达到 100 轮，或 SDK 估算已达上下文窗口时，插件不再注入 steer 提醒或续做草稿。不会因为这些读数吞掉 Hub RPC、TUI、steer 或 followUp 输入，不中止请求，也不拦截普通、并行或嵌套工具。交接仍建议主会话单独提交。
 
 工具数默认只用于统计和短会话最低线。需要独立的工具预警或上限时，可显式设置 `handoffToolCalls` 或 `maxToolCalls`；设置上限后，`tool_call` 预检还会按 ID 去重尚未写入的嵌套调用。工具拟调用包括顶层调用和已记录的嵌套调用（含失败，不重复计 `details.calls`），结果数不证明执行成功。
 
@@ -137,7 +150,9 @@ Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-so
 
 按内置资源 → JSON 覆盖 → 兼容环境变量的顺序合并，重载后生效。不从工作区自动发现文件。覆盖必须有 `schemaVersion: 1`；数组整项替换（特别是 `models` 和作为系统提示的 `guidelines`）。`label` 是底栏短名。兼容字段 `blockModelSwitch`、`blockCompaction`、`blockDuplicateDispatch` 不开启守卫；前两项保留系统指引，开启守卫后这三项控制对应提示。计数、预算是正安全整数，`maxAutoContinue` 可为零。未知字段、类型错误、文件缺失或相对路径使整个文件失效，提示后回落，不回显内容；无效环境值单独忽略。`enabled: false` 会关闭包括计数与交接提醒在内的整个模型策略，回到通用 Auto 逻辑，不等同于 `/auto off`。
 
-旧配置继续支持下表 `PI_ASTRA_GUARD_` 前缀的变量。
+`profiles` 数组整体替换，`{"schemaVersion":1,"profiles":[]}` 可仅移除模型档案。档案必须有唯一 `id`、短名 `label` 和非空 `models`，后者只接受精确的 `provider/id`，不支持通配或重复目标。匹配档案在基础配置上覆盖阈值、指引、`steerOnUserInput` 和 `autoHandoff`，不单独更改守卫。档案内 `enabled: false` 仅跳过该档案，顶层 `enabled: false` 则禁用全部策略。`idleNudge` / `errorNudge` 可省略，提供时按[资源示例](../resources/model-policy.json)填写完整对象，延迟和退避单位为毫秒，`enabled: false` 关闭相应轻推。修改顶层 `models` 不替换 `profiles`。
+
+旧配置继续支持下表 `PI_ASTRA_GUARD_` 前缀的基础变量；匹配档案明确指定的值优先。通用 `PI_ERROR_NUDGE`、`PI_AUTO_NUDGE_*` 和 `PI_AUTO_ERROR_ATTEMPT_MAX` 不控制档案轻推。
 
 | 后缀 | 默认 | 用途 |
 |---|---|---|
