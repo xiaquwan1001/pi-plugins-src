@@ -80,6 +80,7 @@ async function boot({ entries, editor = "", idle = true, pending = false }) {
 	const commands = {};
 	const shortcuts = {};
 	const appended = [];
+	const sent = [];
 	const pi = {
 		on: (ev, cb) => {
 			handlers[ev] = cb;
@@ -94,7 +95,7 @@ async function boot({ entries, editor = "", idle = true, pending = false }) {
 			appended.push({ type, data });
 			sm.appendPin(type, data);
 		},
-		sendUserMessage: async () => undefined,
+		sendUserMessage: async (...args) => { sent.push(args); },
 	};
 	mod.default(pi);
 	const clock = { idle };
@@ -115,7 +116,7 @@ async function boot({ entries, editor = "", idle = true, pending = false }) {
 		},
 		navigateTree,
 	};
-	return { state, ui, ctx, commands, shortcuts, handlers, appended, callOrder, navigateTree: (id) => navigateTree(id) };
+	return { state, ui, ctx, commands, shortcuts, handlers, appended, sent, callOrder, navigateTree: (id) => navigateTree(id) };
 }
 
 const run = (env) => env.commands.undo.handler("", env.ctx);
@@ -235,6 +236,95 @@ test("队列待发：交给 alt+up，不动会话", async () => {
 	assert.match(env.ui.notices.at(-1).msg, /alt\+up/);
 });
 
+for (const [reason, setup, warning] of [
+	["有草稿", (env) => { env.ui.text = "未发草稿"; }, /Editor has draft/],
+	["有队列", (env) => { env.ctx.hasPendingMessages = () => true; }, /alt\+up/],
+	["无可撤消息", (env) => { env.state.leaf = null; }, /No message to undo/],
+	["草稿不可读", (env) => { env.ui.getEditorText = () => { throw Error("editor"); }; }],
+	["队列不可读", (env) => { env.ctx.hasPendingMessages = () => { throw Error("queue"); }; }],
+	["分支不可读", (env) => { env.ctx.sessionManager.getBranch = () => { throw Error("branch"); }; }],
+	["无法导航", (env) => { delete env.ctx.navigateTree; }],
+	["无法等待空闲", (env) => { delete env.ctx.waitForIdle; }],
+	["会话不可读", (env) => { env.ctx.sessionManager.getSessionId = () => { throw Error("session"); }; }],
+	["无法回填", (env) => { delete env.ui.setEditorText; }],
+	["缺失目标父节点", (env) => { env.state.entries[0].parentId = "missing"; }],
+]) {
+	test("执行中预检拒绝不打断任务：" + reason, async () => {
+		const env = await boot({ entries: [user("u1", null, "一")], idle: false });
+		setup(env);
+		const { text } = env.ui;
+		await run(env);
+		assert.deepEqual(env.callOrder, []);
+		assert.deepEqual(env.state.navCalls, []);
+		assert.deepEqual(env.appended, []);
+		assert.equal(env.ui.text, text);
+		assert.match(env.ui.notices.at(-1).msg, warning ?? /Undo/);
+	});
+}
+
+test("等待 idle 后复检：不覆盖新草稿、不忽略新队列、不撤不同会话或目标", async () => {
+	for (const change of [
+		(env) => { env.ui.text = "等候时的新草稿"; },
+		(env) => { env.ctx.hasPendingMessages = () => true; },
+		(env) => { env.ctx.sessionManager.getSessionId = () => "sid-2"; },
+		(env) => { env.ctx.isIdle = () => false; },
+		(env) => { env.state.leaf = "u1"; },
+		(env) => { env.state.entries.push(user("u3", "u2", "三")); env.state.leaf = "u3"; },
+	]) {
+		const env = await boot({ entries: [user("u1", null, "一"), user("u2", "u1", "二")], idle: false });
+		const wait = env.ctx.waitForIdle;
+		let draft;
+		env.ctx.waitForIdle = async () => { await wait(); change(env); draft = env.ui.text; };
+		await run(env);
+		assert.deepEqual(env.callOrder, ["abort", "waitForIdle"]);
+		assert.deepEqual(env.state.navCalls, []);
+		assert.deepEqual(env.appended, []);
+		assert.equal(env.ui.text, draft);
+	}
+});
+
+test("abort 落下助手尾条不改变撤销目标", async () => {
+	const env = await boot({ entries: [user("u1", null, "一")], idle: false });
+	env.ctx.waitForIdle = async () => {
+		env.state.entries.push(assistant("a1", "u1", "停止"));
+		env.state.leaf = "a1";
+	};
+	await run(env);
+	assert.deepEqual(env.state.navCalls, [{ targetId: "u1", oldLeafId: "a1", newLeafId: null }]);
+	assert.equal(env.ui.text, "一");
+});
+
+test("宿主在空编辑器中自动回填时，插件不重复写入且仍能连撤", async () => {
+	const env = await boot({ entries: [user("u1", null, "一"), user("u2", "u1", "二")] });
+	const writes = [];
+	env.ui.setEditorText = (text) => { writes.push(text); env.ui.text = text; };
+	env.ctx.navigateTree = async (id) => {
+		const result = await env.navigateTree(id);
+		if (!env.ui.text) env.ui.text = "二";
+		return result;
+	};
+	await run(env);
+	assert.deepEqual(writes, []);
+	await run(env);
+	assert.deepEqual(writes, ["一"]);
+	assert.equal(env.appended.length, 2);
+});
+
+test("等待导航时出现的草稿保留且不归撤销所有，真实移动仍落哨兵", async () => {
+	const env = await boot({ entries: [user("u1", null, "一"), user("u2", "u1", "二")], idle: false });
+	env.ctx.navigateTree = async (id) => {
+		const result = await env.navigateTree(id);
+		env.ui.text = "编辑中";
+		return result;
+	};
+	await run(env);
+	assert.equal(env.ui.text, "编辑中");
+	assert.equal(env.appended.length, 1);
+	await run(env);
+	assert.equal(env.state.navCalls.length, 1);
+	assert.match(env.ui.notices.at(-1).msg, /Editor has draft/);
+});
+
 test("执行中：先 abort 再 waitForIdle，然后才导航", async () => {
 	const env = await boot({ entries: [user("u1", null, "第一句"), assistant("a1", "u1", "r1")], idle: false });
 	await run(env);
@@ -255,6 +345,9 @@ test("快捷键委托 /undo（不直接跑 doUndo）", async () => {
 	const env = await boot({ entries: [user("u1", null, "一")] });
 	assert.equal(typeof env.shortcuts["alt+u"].handler, "function");
 	assert.equal(env.commands.undo.handler.length, 2);
+	await env.shortcuts["alt+u"].handler();
+	assert.deepEqual(env.sent, [["/undo", { expandPromptTemplates: true }]]);
+	assert.deepEqual(env.state.navCalls, []);
 });
 
 test("快捷键注册失败：不在 stderr 喊，session_start 用 ui.notify 说一次", async () => {
