@@ -5,7 +5,7 @@
  * 本文件只保留旧出口名（`PRESENCE_REQUIRED` / `readPresence` / `listPresence` / `pidAlive`），
  * 供 `addressing.mjs`、`contract.mjs`、契约门与既有测试继续按原 import 路径使用。
  *
- * 写名册归 `pi-session-registry` writer 扩展；本包不提供任何 presence 写方或名册清扫实现。
+ * 只有 `extensions/presence-writer.ts` 负责写名册、触发清扫；本模块不加载扩展。
  * 本文件是发布面（纯 `.mjs`），类型声明在 `presence.d.mts`。
  */
 export { pidAlive, PRESENCE_REQUIRED, listPresence, readPresence } from "pi-presence-contract";

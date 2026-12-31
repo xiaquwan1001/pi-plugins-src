@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## Unreleased
+
+- `src/engine.mjs#isRulesSurfaceBash` 改为直接导入 `pi-bash-guard` 导出的 `maskQuoted`，删除本包重复实现；规则面 bash 的嵌套 shell 回退与其他策略语义保持不变。
+- `package.json` 声明 `pi-bash-guard >=0.1.3`：首个保持 heredoc 终止行等长和后续命令偏移的版本，避免回退 0.2.8 的修复。
+- 新增正向回归：共享掩码保持 heredoc 命令长度/偏移，并继续识别终止行后的真实规则面改写；用例 26 → 27。
+
 ## 0.2.8 — 2026-12-29（heredoc 遮蔽保持等长/偏移）
 
 - 内部 `maskShellQuoted` 同样按行推进、终止行补空格并保留换行，保证掩码等长与偏移对齐；新增回归用例（终止行后命令仍命中、引号内不误报）。用例 25 → 26。

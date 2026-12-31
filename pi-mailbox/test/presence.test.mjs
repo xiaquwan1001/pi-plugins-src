@@ -52,10 +52,10 @@ async function boot({ mode, hasUI, throwStale = false, send, seedPresence }) {
 	return { home, handlers, commands, ctx, presence, presenceDir, sent, sentOptions, notified };
 }
 
-// 2026-12-18 名册写方迁到 pi-session-registry：mailbox 只读名册/投递，下面钉住"不再是写方"的边界。
-test("rpc 会话（pi-web）参与信箱投递；名册归 pi-session-registry（mailbox 不再写 presence）", async () => {
+// 下列测试只加载投递入口；名册生命周期由独立的 presence-writer 入口管理。
+test("rpc 会话（pi-web）参与信箱投递；index.ts 不写 presence", async () => {
 	const { home, presence, handlers, ctx, sent } = await boot({ mode: "rpc", hasUI: true });
-	assert.equal(existsSync(presence), false, "mailbox 不再是 presence 写方（不写也不建名册文件）");
+	assert.equal(existsSync(presence), false, "投递入口不写也不建名册文件");
 	const inboxDir = join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid));
 	mkdirSync(inboxDir, { recursive: true });
 	writeFileSync(join(inboxDir, "1.json"), JSON.stringify({ text: "rpc 收件", from: "wechat:x", ts: new Date().toISOString() }));
@@ -72,12 +72,12 @@ test("无 UI 的会话（print/json）不参与信箱：不建收件箱、不写
 	rmSync(home, { recursive: true, force: true });
 });
 
-test("旧 ctx 失效：不刷 error.log；mailbox 不删/不改外部写方留下的名册", async () => {
+test("旧 ctx 失效：不刷 error.log；投递入口不删/不改 writer 留下的名册", async () => {
 	const seed = { pid: process.pid, cwd: "/tmp/project", heartbeatAt: new Date().toISOString(), contractVersion: CONTRACT_VERSION };
 	const { home, presence, handlers } = await boot({ mode: "tui", hasUI: true, throwStale: true, seedPresence: seed });
-	assert.equal(existsSync(presence), true, "名册文件是 registry writer 的，mailbox 不能删");
+	assert.equal(existsSync(presence), true, "名册文件是 writer 的，投递入口不能删");
 	handlers.session_shutdown();
-	assert.equal(existsSync(presence), true, "shutdown 也不删名册（token 校验删除归 registry）");
+	assert.equal(existsSync(presence), true, "shutdown 也不删名册（token 校验删除归 writer）");
 	const logDir = join(home, ".pi", "agent", "mailbox", "logs");
 	assert.equal(existsSync(join(logDir, "error.log")), false, "不应写 error.log");
 	assert.equal(existsSync(join(logDir, "teardown.log")), true, "应留下 teardown 记录");
@@ -369,7 +369,7 @@ test("契约自检：presence 版本漂移（更新版本）⇒ 不弹窗、只�
 	const logs = join(home, ".pi", "agent", "mailbox", "logs");
 	assert.match(readFileSync(join(logs, "contract-selfcheck-note.log"), "utf8"), /更新版本的插件/, "提示要留档");
 	assert.equal(existsSync(join(logs, "error.log")), false, "版本漂移不得写 error.log");
-	assert.equal(JSON.parse(readFileSync(presence, "utf8")).contractVersion, CONTRACT_VERSION + 1, "mailbox 只读不写：预置名册不被覆盖（版本由写方 registry 维护）");
+	assert.equal(JSON.parse(readFileSync(presence, "utf8")).contractVersion, CONTRACT_VERSION + 1, "投递入口只读不写：预置名册不被覆盖");
 	assert.ok(handlers.session_shutdown, "session_start 没有抛（否则连处理器都注册不上）");
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
@@ -506,9 +506,7 @@ test("(d) 单条消息的时机不受合并口径影响", async () => {
 	}
 });
 
-// ---------------------------------------------------------------- 名册卫生归 registry（2026-12-18）
-// 名册 GC / 节流实现已迁到 pi-session-registry；mailbox 的 drain 不得再动 presence 目录。
-test("名册卫生归 registry：mailbox drain 不删死 pid 的名册文件（只清自己的收件箱）", async () => {
+test("名册卫生归 writer：投递入口 drain 不删死 pid 的名册文件（只清自己的收件箱）", async () => {
 	const { home, handlers, presenceDir, ctx } = await boot({ mode: "tui", hasUI: true });
 	try {
 		mkdirSync(presenceDir, { recursive: true });
@@ -517,21 +515,21 @@ test("名册卫生归 registry：mailbox drain 不删死 pid 的名册文件（�
 		const past = (Date.now() - 3_600_000) / 1000;
 		fs.utimesSync(dead, past, past);
 		await handlers.session_start?.({}, ctx);
-		assert.equal(existsSync(dead), true, "mailbox 不再清扫名册（死件由 registry 的 collectPresenceGarbage 清）");
+		assert.equal(existsSync(dead), true, "投递入口不清扫名册（死件由 writer 调 collectPresenceGarbage 清）");
 	} finally {
 		handlers.session_shutdown();
 		rmSync(home, { recursive: true, force: true });
 	}
 });
 
-test("mailbox 不再导出 presence 清扫/节流符号（已迁 pi-session-registry）", async () => {
+test("投递入口不导出 presence 清扫/节流符号", async () => {
 	const mod = await import(`../index.ts?t=${Math.random()}`);
 	for (const name of ["collectPresenceGarbage", "maybeCollectPresenceGarbage", "DEAD_PRESENCE_AGE_MS", "PRESENCE_GC_INTERVAL_MS"]) {
-		assert.equal(name in mod, false, `${name} 不该再从 pi-mailbox/index.ts 导出（真源已迁 registry）`);
+		assert.equal(name in mod, false, `${name} 不该再从 pi-mailbox/index.ts 导出（真源为 pi-presence-contract）`);
 	}
 });
 
-// boot 标记（docs/contract-mailbox.md §1 presence 表）：写方判据归 pi-session-registry；mailbox 读侧原样容忍这些字段。
+// boot 标记（docs/contract-mailbox.md §1 presence 表）：writer 用 kit 的 bootMarker；投递入口原样容忍这些字段。
 test("boot 标记（读侧）：名册里的 boot/bootSession 原样保留，契约自检不因它报错", async () => {
 	const seed = {
 		pid: process.pid,

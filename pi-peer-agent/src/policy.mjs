@@ -9,10 +9,10 @@
  *
  * 冻结词表（PLAN §2.1）：调用方只写日志，不按字符串分支。
  *
- * allow.json 判据（无值守来源白名单）已收口到 L1 零依赖库 `pi-source-gate`；
+ * allow.json 判据（无值守来源白名单）由 `spawn/allow.mjs` 实现；
  * 这里转出保留既有导出名（`UNATTENDED_SOURCES` / `parseAllowDocument` / `allowWorkspace` / `sourceAllowed`）。
  */
-import { UNATTENDED_SOURCES, allowWorkspace, parseAllowDocument, sourceAllowed } from "pi-source-gate";
+import { UNATTENDED_SOURCES, allowWorkspace, parseAllowDocument, sourceAllowed } from "./spawn/allow.mjs";
 
 export { UNATTENDED_SOURCES, allowWorkspace, parseAllowDocument, sourceAllowed };
 

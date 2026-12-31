@@ -530,8 +530,8 @@ function alive(pid) {
  * `<pid>.json` 写的是那个 `pi` 进程的 pid，不是 `$$`。2026-12-10 事故就是没这个判据：Median 会话把名册里
  * 自己那行当成「同仓另一个会话」，用 `--pid` 给自己发协调消息，绕一圈回本上下文，白跑一轮。
  *
- * `/proc` 读取（`procComm` / `procAncestors`，后者内部用 `procPpid`）委托 `pi-plugin-kit`（唯一实现，
- * 与 `pi-session-registry#isDescendantProcess` 同源）；这里只保留「`comm === "pi"` 优先、最多 64 跳、
+ * `/proc` 读取（`procComm` / `procAncestors`，后者内部用 `procPpid`）委托 `pi-plugin-kit`；
+ * 这里只保留「`comm === "pi"` 优先、最多 64 跳、
  * 不查 pid 1」的上溯判据。
  *
  * 找不到（终端里直接手跑）返回 null —— 那时本来就不存在「自己」。

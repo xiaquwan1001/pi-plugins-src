@@ -75,7 +75,7 @@ project-rules selftest
 
 ## 前提与依赖
 
-- 仅依赖零 runtime 依赖的 `pi-plugin-kit`；宿主 `@earendil-works/pi-coding-agent` 为可选 peer（扩展面）。
+- 仅依赖零 runtime 依赖的 `pi-bash-guard`（复用其 `maskQuoted`）与 `pi-plugin-kit`；宿主 `@earendil-works/pi-coding-agent` 为可选 peer（扩展面）。
 - 扩展只在 pi 原生项目信任成立（`ctx.isProjectTrusted() === true`）时生效；规则注册表/schema 校验失败时受保护动作 fail-closed。
 - `project-rules selftest` 与 `npm test` 不联网，使用临时夹具。
 

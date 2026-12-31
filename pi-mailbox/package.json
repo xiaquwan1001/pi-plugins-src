@@ -74,9 +74,8 @@
     "pi-hub-client": ">=0.1.7",
     "pi-plugin-kit": ">=0.6.22",
     "pi-presence-contract": ">=0.1.0",
-    "pi-session-inject": ">=0.1.0",
-    "pi-session-jsonl": ">=0.2.0",
-    "pi-session-registry": ">=0.2.1"
+    "pi-session-inject": ">=0.1.1",
+    "pi-session-jsonl": ">=0.2.0"
   },
   "bin": {
     "mailbox-send": "./bin/mailbox-send"

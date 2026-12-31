@@ -1,6 +1,6 @@
 // 名册写侧的自动化托管判据（`boot` / `bootSession`）单源门禁：口径在 `pi-plugin-kit.bootMarker()`。
 // 手抄过的那两行漂移过：漏 `PI_AUTO_SESSION_ID`、不 trim（`PI_BOOT_SESSION_ID=""` 被当成有值 ⇒
-// 「`boot:false` 却有 bootSession」）。writer 实现在 pi-session-registry，由 pi-mailbox 的 presence-writer 入口加载：这里真驱动其 writer 扩展的
+// 「`boot:false` 却有 bootSession」）。这里驱动本包第二入口 presence-writer 的
 // `session_start` 写名册，再从名册读回来断言（覆盖仍属同一条写方判据）。
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -13,12 +13,14 @@ const BOOT_ENV = ["PI_BOOT", "PI_HUB_BOOT", "PI_AUTO_SESSION_ID", "PI_BOOT_SESSI
 
 /** 跑一次「会话起来 ⇒ 写名册」，返回名册里 `boot` / `bootSession` 两个字段。 */
 async function presenceBootMarker(env) {
+	const keys = [...BOOT_ENV, "HOME", "PI_MAILBOX_DIR", "PI_CODING_AGENT_DIR"];
+	const savedEnv = Object.fromEntries(keys.map((name) => [name, process.env[name]]));
 	for (const name of BOOT_ENV) delete process.env[name];
 	Object.assign(process.env, env);
-	const savedDir = process.env.PI_MAILBOX_DIR;
 	delete process.env.PI_MAILBOX_DIR;
 	const home = mkdtempSync(join(tmpdir(), "pi-mailbox-boot-"));
 	process.env.HOME = home;
+	process.env.PI_CODING_AGENT_DIR = join(home, "agent");
 	try {
 		const mod = await import(`../extensions/presence-writer.ts?t=${Math.random()}`); // 全新模块实例（pi-mailbox 的第二入口）
 		const handlers = {};
@@ -34,11 +36,11 @@ async function presenceBootMarker(env) {
 			{
 				mode: "tui",
 				hasUI: true,
-				cwd: "/tmp/project",
+				cwd: home,
 				sessionManager: {
 					getSessionId: () => "sid-1",
 					getSessionFile: () => "/tmp/s.jsonl",
-					getCwd: () => "/tmp/project",
+					getCwd: () => home,
 				},
 				isIdle: () => true,
 				ui: { notify: () => undefined },
@@ -49,9 +51,10 @@ async function presenceBootMarker(env) {
 		return { boot: presence.boot, bootSession: presence.bootSession };
 	} finally {
 		rmSync(home, { recursive: true, force: true });
-		for (const name of BOOT_ENV) delete process.env[name];
-		if (savedDir === undefined) delete process.env.PI_MAILBOX_DIR;
-		else process.env.PI_MAILBOX_DIR = savedDir;
+		for (const name of keys) {
+			if (savedEnv[name] === undefined) delete process.env[name];
+			else process.env[name] = savedEnv[name];
+		}
 	}
 }
 
@@ -78,7 +81,7 @@ test("空串 / 空白串当没写：boot=false 且 bootSession=null（不许自�
 	assert.equal(blank.bootSession, null);
 });
 
-test("PI_HUB_BOOT=1 是唯一开关位：boot=true 且固定名 hub-boot（PI_BOOT_SESSION_ID 优先）", async () => {
+test("PI_HUB_BOOT=1 兼容开关位：boot=true 且固定名 hub-boot（PI_BOOT_SESSION_ID 优先）", async () => {
 	const hub = await presenceBootMarker({ PI_HUB_BOOT: "1" });
 	assert.equal(hub.boot, true);
 	assert.equal(hub.bootSession, "hub-boot", "只设开关位时用固定名");

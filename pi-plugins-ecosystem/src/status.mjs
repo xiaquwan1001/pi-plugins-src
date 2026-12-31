@@ -24,6 +24,7 @@ export function statusReport(catalog, options = {}) {
 	const installed = [];
 	const missing = [];
 	const libs = [];
+	const targets = new Set(installable(catalog, ["core", "optional"]));
 	for (const entry of catalog.packages) {
 		const hit = byName.get(entry.npm) ?? byName.get(entry.dir);
 		if (hit) {
@@ -32,7 +33,7 @@ export function statusReport(catalog, options = {}) {
 			byName.delete(entry.dir);
 		} else if (entry.kind === "lib") {
 			libs.push({ entry });
-		} else if (entry.kind !== "entry" && entry.tier !== "retired") {
+		} else if (targets.has(entry)) {
 			missing.push({ entry });
 		}
 	}
@@ -139,6 +140,12 @@ function dependencyPresent(dir, name) {
 	}
 }
 
+/** Check declarations, including providers outside the catalog, without loading them. */
+export function declaredConflict(entry, report) {
+	return entry.conflictsWith?.find((name) =>
+		report.others.some((p) => p.name === name) || report.installed.some((p) => p.entry.npm === name));
+}
+
 /**
  * Doctor: check the things that actually break on another machine — a declared local path that
  * no longer exists, a required lib that is not next to the package. Unknown is reported as skip,
@@ -148,6 +155,8 @@ export function doctorReport(report, { exists = fs.existsSync } = {}) {
 	const checks = [];
 	const level = (lvl, subject, message) => checks.push({ level: lvl, subject, message });
 	for (const { entry, installed } of report.installed) {
+		const conflict = declaredConflict(entry, report);
+		if (conflict) level("warn", entry.npm, `conflicts with declared package ${conflict}; choose only one provider`);
 		if (entry.tier === "retired") level("warn", entry.npm, "retired package still declared");
 		if (!installed.path) {
 			level("skip", entry.npm, `cannot verify dependencies of a ${installed.kind} source without an install path`);

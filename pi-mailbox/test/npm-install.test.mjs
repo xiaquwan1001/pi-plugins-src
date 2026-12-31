@@ -81,7 +81,7 @@ test("打包门禁：npm pack → 安装 → 装好的 mailbox-send --list 退�
 		const installedPkgDir = join(prefix, "node_modules", "pi-mailbox");
 		const pkg = checkPublishedFiles(installedPkgDir, how);
 
-		// 2026-12-18：pi-mailbox 的发布面转出未发布的工作区包（如 pi-session-registry/lib、pi-auto-core）。
+		// 发布面依赖的工作区包（如 pi-presence-contract、pi-auto-core）可能不在本机 npm 缓存里。
 		// `npm install --offline` 装不到它们，按 npm 的布局把仓库内同名 workspace 目录软链进临时前缀。
 		// workspace 可能是嵌套路径（如 pi-auto-unified/pi-auto-core），按 package.json name 定位目录。
 		const wsByName = new Map();

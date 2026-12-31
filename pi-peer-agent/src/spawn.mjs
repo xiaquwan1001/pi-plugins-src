@@ -2,7 +2,7 @@
  * spawn.mjs —— spawn 功能入口 barrel（显式逐名 re-export，无 `export *`）。
  *
  * 实现按功能拆在 `src/spawn/*.mjs`：
- *   - `spawn/allow.mjs`：allow.json 入口解析（只读，委托 L1）；
+ *   - `spawn/allow.mjs`：allow.json 路径与来源判据（只读）；
  *   - `spawn/transports.mjs`：传输面装配（v1 只有 hub；local 是 P2 占位）；
  *   - `spawn/facts.mjs`：输入归一 + 只读事实采集；
  *   - `spawn/orchestrate.mjs`：spawn 调用编排与落账（副作用只在最后一步）；

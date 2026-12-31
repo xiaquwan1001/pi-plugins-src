@@ -21,7 +21,7 @@ test("catalog is structurally valid and names this package as its entry", () => 
 
 test("catalog lists the dependency-only packages as libs and never as install targets", () => {
 	const libs = catalog.packages.filter((p) => p.kind === "lib").map((p) => p.npm);
-	assert.deepEqual(libs.sort(), ["pi-auto-core", "pi-bash-guard", "pi-notify-core", "pi-plugin-kit", "pi-presence-contract", "pi-session-inject", "pi-session-jsonl", "pi-session-registry", "pi-source-gate"]);
+	assert.deepEqual(libs.sort(), ["pi-auto-core", "pi-bash-guard", "pi-notify-core", "pi-plugin-kit", "pi-presence-contract", "pi-session-inject", "pi-session-jsonl"]);
 	for (const p of installable(catalog)) {
 		assert.notEqual(p.kind, "lib", `${p.npm} must not be an install target`);
 	}
@@ -53,12 +53,15 @@ test("catalogChecks rejects bad shapes instead of passing them", () => {
 	const bad = structuredClone(catalog);
 	bad.packages[0].kind = "bundle";
 	bad.packages[1].npm = bad.packages[0].npm;
-	bad.packages[2].requires = ["does-not-exist"];
+	bad.packages[2].requires = ["does-not-exist", "pi-reload-queue"];
+	bad.packages[2].conflictsWith = [bad.packages[2].npm];
 	bad.packages[3].version = "1.2.3";
 	const problems = catalogChecks(bad).join("\n");
 	assert.match(problems, /kind must be one of/);
 	assert.match(problems, /npm duplicated/);
 	assert.match(problems, /unknown package/);
+	assert.match(problems, /retired package/);
+	assert.match(problems, /conflictsWith/);
 	assert.match(problems, /version must not be recorded/);
 });
 

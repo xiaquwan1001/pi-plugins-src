@@ -17,6 +17,7 @@ import path from "node:path";
 import { findEntry, installSpec, loadCatalog } from "../src/catalog.mjs";
 import {
 	addCommands,
+	declaredConflict,
 	doctorReport,
 	formatDoctor,
 	formatList,
@@ -33,7 +34,7 @@ function usage() {
 		"  list                 all packages: tier, declaration state, one-liner",
 		"  status               installed vs missing (same as the /ecosystem command)",
 		"  add [names...]       print `pi install npm:<pkg>` lines for names,",
-		"                       or for --tier core|optional (default: core + optional)",
+		"                       or for --tier core|optional (bulk skips packages with conflicts)",
 		"  doctor               check local paths, required libs",
 		"  json                 machine-readable status",
 		"",
@@ -102,7 +103,7 @@ function main(argv) {
 			if (all && (opts.names.length !== 1 || opts.tier)) throw new Error("use --all without names or --tier");
 			const selection = all
 				? report.missing.map(({ entry }) => commandFor(entry))
-				: selectNames(catalog, opts.names, opts.tier);
+				: selectNames(report, opts.names, opts.tier);
 			if (selection.length === 0) {
 				process.stderr.write(`nothing selected; pass package names or --tier core|optional\n`);
 				return 2;
@@ -134,11 +135,15 @@ function commandFor(entry) {
 	return { npm: entry.npm, command: ["pi", "install", installSpec(entry)] };
 }
 
-function selectNames(catalog, names, tier) {
+function selectNames(report, names, tier) {
+	const { catalog } = report;
 	if (names.length === 0) return addCommands(catalog, { tier });
 	return names.map((name) => {
 		const entry = findEntry(catalog, name);
 		if (!entry) throw new Error(`unknown package: ${name} (run: pi-ecosystem list)`);
+		if (entry.conflictsWith && name !== entry.npm) throw new Error(`use the exact package name: ${entry.npm}`);
+		const conflict = declaredConflict(entry, report);
+		if (conflict) throw new Error(`${entry.npm} conflicts with declared package ${conflict}; choose only one provider`);
 		return commandFor(entry);
 	});
 }

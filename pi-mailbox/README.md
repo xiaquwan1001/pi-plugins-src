@@ -14,7 +14,7 @@
 ## 机制
 
 ```
-名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / labels / procStart / heartbeatAt（writer 入口由本包 `extensions/presence-writer.ts` 加载）
+名册：~/.pi/agent/mailbox/presence/<pid>.json     pid / sessionId / sessionFile / cwd / mode / boot / busy / labels / procStart / heartbeatAt
                  ▲ 每 15s 刷新，退出即删；死 pid 的残留文件由名册卫生清掉（60s 节流）
 投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, id?, expiresAt?, deliverAs? }
                  │ 每 4s 扫描 → 先改名认领（x.json.<pid>.delivering）再注入，失败放回，不重复投递
@@ -39,10 +39,20 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 - 只在**有 UI** 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
 - 子代理进程默认不加载 ambient 扩展，因此天然收不到外部消息。
 - 自动化托管会话（tmux 里的 `boot-*`）照样留名册（`boot: true`），但发送方默认跳过（它们走启动器自己的通道，避免重复投递）。
-- 任何异常都吞掉并写 `~/.pi/agent/mailbox/logs/{error,expired,teardown,delivered,dropped,requeued}.log`：绝不因为信箱坏了影响会话本身。
+- 投递入口的异常不阻断会话，日志写入 `<root>/logs/{error,expired,teardown,delivered,dropped,requeued}.log`。
   `delivered.log` 每行带 `file`（消费了哪个 inbox 文件）/ `claimedPid`（谁认领的）/ `sha12`（正文指纹）——
   同一段内容投两遍时，一眼能分出「同一文件重投」还是「两份文件各投一次」（字段表见 `docs/contract-mailbox.md` §6）。
   `requeued.log` 每次「放回」一行（`file` / `claimedPid` / `ageMs` / `staleMs` / `dead`），否则消息默默晚投查不出来。
+
+## 在线名册
+
+安装一次即可，包内有两个独立入口。`index.ts` 处理收件和 `/mailbox`，仅读名册；
+[`extensions/presence-writer.ts`](extensions/presence-writer.ts) 是唯一维护在线名册的扩展，不注册命令或工具，也不发送消息。不要额外加载旧 writer。
+
+- `session_start` 原子写入 `<root>/presence/<pid>.json`。`session_info_changed`、`agent_start`、`agent_settled` 刷新身份和忙闲状态。每 15 秒刷新心跳；超过 90 秒没有更新的记录默认不再列出。
+- 启动时立即清扫，运行中每 60 秒清扫一次。死进程残留文件有 5 分钟宽限期；不会仅因心跳过期就删除活进程的名册。
+- 退出或上下文失效时停止心跳，只有盘上的 `token` 仍属于本实例才删除记录。换会话后若新实例已覆盖文件，旧实例不会误删。
+- 路径、字段、标签、判活、清扫和原子写复用 [pi-presence-contract](../pi-presence-contract/README.md)。磁盘契约仍为 `contractVersion: 2`；写方不记录投递计数 `delivered`。
 
 ## 环境变量
 
@@ -57,12 +67,13 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `PI_MAILBOX_INJECT` | 开（注入） | `off` / `0` / `false` / `no` = 注入总开关关掉：`drain()` 立即返回 0（不读 inbox、不投递、不写审计），inbox 里的件与队列语义原样保留；`session_start` 也不再装轮询定时器 |
 | `PI_MAILBOX_POLL_MS` | `4000` | 轮询间隔毫秒；非负整数才生效（空 / 非法回落 4000），`0` = 不装 `setInterval`（只在 `session_start` 时尝试 drain 一次） |
 | `PI_MAILBOX_STARTUP_PENDING_GRACE_MS` | `1000` | 冷启动时离线 pending 的投递宽限（毫秒，非负整数，`0` = session_start 立即 drain）；让 hub 用户 kickoff 先落地，避免被系统注入抢跑 |
-| `PI_RUNTIME_QUIET` | 未设置 | 统一静默开关：`1` / `on` / `true` / `yes` = 不装定时器且不自动 drain（`session_start` 不再自动投递）；显式 `/mailbox` 命令仍可用 |
+| `PI_SESSION_REGISTRY_OFF` | 未设置 | 兼容旧开关：`off` / `0` / `false` / `no` 只关闭名册心跳与定时清扫；启动清扫、事件刷新和收件轮询不受影响 |
+| `PI_RUNTIME_QUIET` | 未设置 | `1` / `on` / `true` / `yes` 同样停止名册定时器，另外停止收件轮询和启动自动投递；显式 `/mailbox` 仍可用 |
 | `PI_MAILBOX_EMPTY_DIR_TTL_MS` | `300000`（5 min） | 非负毫秒数（诊断/测试用）；空/非法回落默认，没有「关掉」——它只是「空死目录」的早删阈值 |
 | `PI_WECHAT_INBOX_TTL_MS` | 未设置（停用） | 历史写方（旧版微信网关 mailbox 模式）自己读的入站有效期（当时默认 12 小时、`0` = 不过期）；本包不读它——过期只看件里的 `expiresAt`，不设即可 |
 
-另会读取下列宿主/兼容位（**不改变本包行为**，只有装了对应包才出现）：`PI_CODING_AGENT_DIR`（只用于附件根，
-**不影响信箱根**）、`PI_HUB_BOOT`、`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`、
+另会读取下列宿主/兼容位：`PI_CODING_AGENT_DIR`（用于附件根及名册日志，**不影响信箱根**）、
+`PI_BOOT` / `PI_HUB_BOOT`、`PI_BOOT_SESSION` / `PI_BOOT_SESSION_ID`、`PI_RUN_DIR`、`PI_GUARD_DIR`、`PI_SUBAGENT_*`、`PI_ASYNC_NATIVE_RUNNER`、
 `PI_FABRIC_*`、`PI_AUTO_STATE_DIR` / `PI_AUTO_AGENT_STATE` / `PI_AUTO_SESSION_ID` / `PI_AUTO_SKIP_DAEMON_CHECK`、
 `PI_AGENT_HANDOFF_CONFIG` —— 它们归宿主/兄弟包，本包只读不设。
 
@@ -310,7 +321,9 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
 
 ## 排障（失败看哪里）
 
-证据全在 `<root>/logs/`（`<root>` = 信箱根，默认 `~/.pi/agent/mailbox`），一行一条 JSON，超阈值轮转成
+名册日志沿用 `<agentDir>/state/session-registry/logs/`（`<agentDir>` 为 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`）。启动看 `presence.log`，死件清扫看 `presence-gc.log`，写入失败或标签被丢弃看 `error.log`。上下文失效只记 `teardown.log` 的 `stale-ctx:*`，不会每拍刷错。若只在启动时在线，先查 `PI_SESSION_REGISTRY_OFF` 和 `PI_RUNTIME_QUIET`。
+
+投递日志在 `<root>/logs/`（`<root>` = 信箱根，默认 `~/.pi/agent/mailbox`），一行一条 JSON，超阈值轮转成
 `<kind>.log.<pid>`：
 
 - **消息没送到**：先看 `requeued.log`（每次「放回」一行：`file` / `claimedPid` / `ageMs` / `staleMs` / `dead`），
@@ -333,7 +346,9 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
 npm test   # node --test 'test/*.test.mjs'
 ```
 
-覆盖：rpc 会话必须进名册、无 UI 会话不进名册、旧 ctx 失效不刷错误日志、过期件不注入且留痕、
+[writer 生命周期](test/presence-writer.test.mjs) 覆盖 UI 模式、事件与心跳、清扫、旧开关、所有权和 stale 上下文；[单一真源测试](test/presence-single-source.test.mjs) 核对双入口及契约复用。
+
+投递测试覆盖：过期件不注入且留痕、
 投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、同批合并与去重、
 `send` 返回 promise 时 reject 不丢件、幂等键（`id` 同批/跨批、`dedupeKey` 跨批）、`delivered.log`/`requeued.log`
 新字段、`.delivering` 带认领 pid 时「活的慢投递不放回、死了立即放回」、自投闸（`--list` 标本会话 /

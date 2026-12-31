@@ -1,15 +1,26 @@
-// pi-session-registry writer 扩展（extensions/pi-session-registry.ts）生命周期与加固判据。
+// 只加载 pi-mailbox 的第二入口，用假宿主验证真实名册与日志。
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { DEAD_PRESENCE_AGE_MS, pidAlive, readProcStart } from "../src/registry.mjs";
+import {
+	DEAD_PRESENCE_AGE_MS,
+	DEFAULT_HEARTBEAT_MS,
+	DEFAULT_STALE_MS,
+	listLivePresence,
+	pidAlive,
+	PRESENCE_GC_INTERVAL_MS,
+	readProcStart,
+} from "pi-presence-contract";
+import { listPresence, readPresence } from "../src/addressing.mjs";
 
 const ENV_KEYS = [
 	"PI_MAILBOX_DIR",
 	"PI_CODING_AGENT_DIR",
+	"PI_SESSION_REGISTRY_OFF",
+	"PI_RUNTIME_QUIET",
 	"PI_MAILBOX_LABELS",
 	"PI_MAILBOX_LABELS_MAX",
 	"PI_MAILBOX_LABELS_FILE_MAX_BYTES",
@@ -32,7 +43,7 @@ function findDeadPid() {
 
 /** 启动一个假宿主 + 全新模块实例（模块级 state/token 每实例独立），名册落到临时根。 */
 async function boot({ mode = "tui", hasUI = true, throwStale = false, cwd, name = null, env = {}, seed } = {}) {
-	const root = mkdtempSync(path.join(os.tmpdir(), "pi-registry-ext-"));
+	const root = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-writer-ext-"));
 	const prevEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 	for (const k of ENV_KEYS) delete process.env[k];
 	process.env.PI_MAILBOX_DIR = root;
@@ -43,11 +54,11 @@ async function boot({ mode = "tui", hasUI = true, throwStale = false, cwd, name 
 		if (v === undefined) delete process.env[k];
 		else process.env[k] = v;
 	}
-	const workCwd = cwd ?? mkdtempSync(path.join(os.tmpdir(), "pi-registry-cwd-"));
+	const workCwd = cwd ?? mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-writer-cwd-"));
 	if (seed) await seed(root, workCwd);
 
 	const ctxState = { cwd: workCwd, sessionId: "sid-1", sessionFile: "/tmp/s.jsonl", name, idle: true, stale: throwStale };
-	const mod = await import(`../extensions/pi-session-registry.ts?t=${Math.random()}`);
+	const mod = await import(`../extensions/presence-writer.ts?t=${Math.random()}`);
 	const handlers = {};
 	const unexpected = [];
 	const pi = {
@@ -81,7 +92,7 @@ async function boot({ mode = "tui", hasUI = true, throwStale = false, cwd, name 
 	const presenceDir = path.join(root, "presence");
 	const presence = path.join(presenceDir, `${process.pid}.json`);
 	const read = () => JSON.parse(readFileSync(presence, "utf8"));
-	// 日志落本包自己的 state 根（`<agentDir>/state/session-registry/logs`），不再借用 mailbox 根的 `logs/`。
+	// 保留原 writer 日志路径，与投递日志隔离。
 	const logsDir = path.join(agentRoot, "state", "session-registry", "logs");
 	const readLog = (name) => {
 		const file = path.join(logsDir, name);
@@ -129,7 +140,7 @@ test("rpc 会话写入完整名册（含 token/procStart）；退出时删名册
 		assert.ok(Number.isFinite(Date.parse(p.heartbeatAt)));
 		assert.equal(typeof p.token, "string");
 		assert.ok(p.token.length >= 16, "token 是每实例随机串");
-		assert.equal("delivered" in p, false, "delivered 不再由 registry 计算（省略，读方按可选）");
+		assert.equal("delivered" in p, false, "名册不统计投递条数");
 		assert.equal("labels" in p, false, "没有标签就不写 labels 字段");
 		const actualStart = readProcStart(process.pid);
 		if (actualStart !== undefined) assert.equal(p.procStart, actualStart, "procStart 与 kit 同口径");
@@ -142,9 +153,9 @@ test("rpc 会话写入完整名册（含 token/procStart）；退出时删名册
 	}
 });
 
-test("print / json（无 UI）会话不写名册", async () => {
-	for (const mode of ["print", "json"]) {
-		const b = await boot({ mode, hasUI: false });
+test("无 UI 或模式不是 tui/rpc 的会话不写名册", async () => {
+	for (const [mode, hasUI] of [["print", false], ["json", false], ["print", true], ["json", true], ["rpc", false], ["tui", false]]) {
+		const b = await boot({ mode, hasUI });
 		try {
 			assert.equal(existsSync(b.presence), false, `${mode} 模式不写 presence`);
 			assert.deepEqual(b.unexpected, []);
@@ -159,7 +170,7 @@ test("stale ctx 不抛：立刻 teardown、不写 error.log、留 teardown 记�
 	try {
 		assert.equal(existsSync(b.presence), false, "stale ctx 不能留下名册");
 		assert.equal(existsSync(path.join(b.logsDir, "error.log")), false, "stale 不得写成 error（否则每拍一条刷屏）");
-		assert.equal(existsSync(path.join(b.logsDir, "teardown.log")), true, "teardown 落本包 state 根日志目录");
+		assert.equal(existsSync(path.join(b.logsDir, "teardown.log")), true, "teardown 落原 writer 日志目录");
 		assert.equal(existsSync(path.join(b.root, "logs")), false, "不再写 mailbox 根的 logs/");
 		const teardown = b.readLog("teardown.log");
 		assert.equal(teardown.length, 1);
@@ -227,7 +238,7 @@ test("boot 标记：PI_HUB_BOOT=1 ⇒ boot:true + bootSession='hub-boot'；PI_BO
 });
 
 test("labels：env 覆盖文件且规范化小写；丢弃/截断告警落 error.log（where:'labels'，重复刷新不刷屏）", async () => {
-	const cwd = mkdtempSync(path.join(os.tmpdir(), "pi-registry-ext-labels-"));
+	const cwd = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-writer-ext-labels-"));
 	mkdirSync(path.join(cwd, ".pi"), { recursive: true });
 	writeFileSync(path.join(cwd, ".pi", "mailbox-target"), "repo:from-file\n");
 	const b = await boot({
@@ -247,7 +258,7 @@ test("labels：env 覆盖文件且规范化小写；丢弃/截断告警落 error
 		rmSync(cwd, { recursive: true, force: true });
 	}
 
-	const cwd2 = mkdtempSync(path.join(os.tmpdir(), "pi-registry-ext-labels2-"));
+	const cwd2 = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-writer-ext-labels2-"));
 	mkdirSync(path.join(cwd2, ".pi"), { recursive: true });
 	writeFileSync(
 		path.join(cwd2, ".pi", "mailbox-target"),
@@ -281,13 +292,13 @@ test("session_info_changed / agent_start / agent_settled 刷新字段（不发�
 		const before = b.read();
 		b.ctxState.sessionId = "sid-2";
 		b.ctxState.sessionFile = "/tmp/s2.jsonl";
-		b.ctxState.cwd = "/tmp/renamed-project";
+		b.ctxState.cwd = path.join(b.root, "renamed-project");
 		b.ctxState.name = "renamed";
 		b.handlers.session_info_changed({}, b.ctx);
 		const after = b.read();
 		assert.equal(after.sessionId, "sid-2");
 		assert.equal(after.sessionFile, "/tmp/s2.jsonl");
-		assert.equal(after.cwd, "/tmp/renamed-project");
+		assert.equal(after.cwd, b.ctxState.cwd);
 		assert.equal(after.name, "renamed");
 		assert.equal(after.token, before.token, "同一实例 token 不变");
 
@@ -331,5 +342,113 @@ test("启动自愈：session_start 清掉死 pid 且过 5min 宽限的残留，�
 		assert.equal(existsSync(path.join(b.root, "logs")), false, "GC 日志也不落 mailbox 根");
 	} finally {
 		b.close();
+	}
+});
+
+test("writer 名册可从寻址面和活会话契约读回；过期或残缺时不误读、不误删", async () => {
+	const b = await boot();
+	try {
+		const entry = b.read();
+		assert.deepEqual(readPresence(process.pid, b.root), entry);
+		assert.deepEqual(listLivePresence({ root: b.root }), [entry]);
+		const now = Date.parse(entry.heartbeatAt) + DEFAULT_STALE_MS + 1;
+		assert.deepEqual(listPresence(b.presenceDir, { now }), []);
+		assert.deepEqual(listLivePresence({ root: b.root, now }), []);
+		if (entry.procStart) {
+			writeFileSync(b.presence, JSON.stringify({ ...entry, procStart: entry.procStart + "9" }));
+			assert.deepEqual(listLivePresence({ root: b.root }), [], "pid 复用时不算在线");
+		}
+		writeFileSync(b.presence, '{"pid":');
+		assert.equal(readPresence(process.pid, b.root), null);
+		b.handlers.session_shutdown({ reason: "reload" });
+		assert.equal(existsSync(b.presence), true, "坏件无法证明所有权");
+	} finally {
+		b.close();
+	}
+});
+
+test("15s 心跳刷新 busy，60s 才清扫死件；stale 后撤销心跳且不再写入", async (t) => {
+	const start = Date.now();
+	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start });
+	const b = await boot();
+	try {
+		const original = b.read();
+		const dead = path.join(b.presenceDir, findDeadPid() + ".json");
+		writeFileSync(dead, "{}");
+		const past = (start - DEAD_PRESENCE_AGE_MS - 1000) / 1000;
+		utimesSync(dead, past, past);
+		b.ctxState.idle = false;
+		t.mock.timers.tick(DEFAULT_HEARTBEAT_MS - 1);
+		assert.deepEqual(b.read(), original);
+		t.mock.timers.tick(1);
+		assert.equal(b.read().busy, true);
+		assert.equal(Date.parse(b.read().heartbeatAt), start + DEFAULT_HEARTBEAT_MS);
+		assert.equal(b.read().token, original.token);
+		assert.equal(existsSync(dead), true);
+		for (let elapsed = DEFAULT_HEARTBEAT_MS; elapsed < PRESENCE_GC_INTERVAL_MS; elapsed += DEFAULT_HEARTBEAT_MS) {
+			t.mock.timers.tick(DEFAULT_HEARTBEAT_MS);
+			assert.equal(existsSync(dead), elapsed + DEFAULT_HEARTBEAT_MS < PRESENCE_GC_INTERVAL_MS);
+		}
+		b.ctxState.stale = true;
+		t.mock.timers.tick(DEFAULT_HEARTBEAT_MS);
+		assert.equal(existsSync(b.presence), false);
+		b.ctxState.stale = false;
+		b.handlers.session_info_changed({}, b.ctx);
+		writeFileSync(dead, "{}");
+		utimesSync(dead, past, past);
+		t.mock.timers.tick(PRESENCE_GC_INTERVAL_MS);
+		assert.equal(existsSync(dead), true, "teardown 后不再定时清扫");
+		assert.equal(existsSync(b.presence), false);
+		assert.equal(b.readLog("teardown.log").length, 1);
+		assert.deepEqual(b.readLog("error.log"), []);
+	} finally {
+		b.close();
+	}
+});
+
+test("重复 session_start 复用一个不阻塞退出的心跳，停用轮询时撤销", async (t) => {
+	const timer = t.mock.method(globalThis, "setInterval");
+	const clear = t.mock.method(globalThis, "clearInterval");
+	const b = await boot();
+	try {
+		await b.handlers.session_start({ reason: "resume" }, b.ctx);
+		assert.equal(timer.mock.callCount(), 1);
+		const handle = timer.mock.calls[0].result;
+		assert.equal(handle.hasRef(), false);
+		process.env.PI_SESSION_REGISTRY_OFF = "0";
+		await b.handlers.session_start({ reason: "resume" }, b.ctx);
+		assert.equal(clear.mock.callCount(), 1);
+		assert.equal(clear.mock.calls[0].arguments[0], handle);
+		assert.equal(timer.mock.callCount(), 1);
+		assert.equal(existsSync(b.presence), true);
+	} finally {
+		b.close();
+	}
+});
+
+test("历史开关与统一静默只关定时器，保留启动清扫和事件写入", async (t) => {
+	const timer = t.mock.method(globalThis, "setInterval");
+	for (const env of [{ PI_SESSION_REGISTRY_OFF: " OFF " }, { PI_RUNTIME_QUIET: "1" }]) {
+		const dead = findDeadPid();
+		const b = await boot({
+			env,
+			seed(root) {
+				const dir = path.join(root, "presence");
+				mkdirSync(dir);
+				const file = path.join(dir, dead + ".json");
+				writeFileSync(file, "{}");
+				utimesSync(file, 1, 1);
+			},
+		});
+		try {
+			assert.equal(timer.mock.callCount(), 0);
+			assert.deepEqual(b.readLog("presence-gc.log")[0].removed, [dead]);
+			assert.equal(b.read().busy, false);
+			b.ctxState.idle = false;
+			b.handlers.agent_start({}, b.ctx);
+			assert.equal(b.read().busy, true);
+		} finally {
+			b.close();
+		}
 	}
 });

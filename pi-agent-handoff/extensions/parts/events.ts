@@ -12,8 +12,7 @@ import type { HandoffRuntime } from "./runtime.ts";
 export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime): void {
 	// The tool cannot replace a session while the agent runs; do it once the run has settled.
 	// 这一次派发会被 `/handoff-new` 以 `via: "auto"` 记进审计（`replay=true`），这里不重复记录。
-	// 同一 settle 周期只许一个派发者（kit `claimSettleDispatch`）：pi-reload-queue 也会在 settle 后
-	// 派 `/reload-later`，两个命令撞一条 deferred 队列时谁也不比谁重要，以前靠扩展注册顺序分先后。
+	// 同一 settle 周期只许一个派发者（kit `claimSettleDispatch`），与旧扩展共享仲裁。
 	// 拿不到仲裁**不清 pending、不发**：下一个 settle 周期会重试（pending 与 brief 都在盘上）。
 	pi.on("agent_settled", (event, ctx) => {
 		// 工具内 hub 交接：投递已成功、旧轮在本地请求 abort 后落到 settle。只记一次旧轮终止结果
@@ -35,7 +34,7 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 		if (!runtime.provider.pending()) return;
 		const claim = claimSettleDispatch(event, "handoff");
 		if (!claim.ok) {
-			// 这一周期派发权归别人（典型：pi-reload-queue 的 `/reload-later`）。不发、也不清 pending：
+			// 这一周期派发权归别人。不发、也不清 pending：
 			// 下一个 settle 周期会重试（brief 与 pending 都在盘上）。落一条审计，否则「那次自动换手怎么晚了一轮」无从归因。
 			appendHandoffAudit(runtime.stateDir, {
 				event: "deferred",

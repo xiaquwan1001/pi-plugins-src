@@ -20,7 +20,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { writePresenceFile } from "pi-session-registry/lib";
+import { writePresenceFile } from "pi-presence-contract";
 
 import { selfCheckMailbox } from "../index.ts";
 import { collectInboxGarbage } from "../src/gc.ts";
@@ -32,7 +32,7 @@ const M = (t) => `【pi:mailbox】 ${t}`;
 /**
  * 装一份全新模块实例（`state` 是模块级的）+ 假宿主；`PI_MAILBOX_DIR` 指到临时目录。
  * `sessionId` 可换（`/new` 换实例就是换 ctx 的 sessionId），`labels` 直接预写进名册夹具
- * （2026-12-18 起名册由 `pi-session-registry` 写，mailbox 只读；夹具用库的 `writePresenceFile()` 模拟写方）。
+ * （只加载投递入口，用 `writePresenceFile()` 模拟独立的名册写入入口）。
  */
 async function boot({ sessionId = "sid-A", labels, guard } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-inst-"));
@@ -68,7 +68,7 @@ async function boot({ sessionId = "sid-A", labels, guard } = {}) {
 	};
 	mod.default(pi);
 	const inboxDir = join(root, "inbox", String(process.pid));
-	/** 写名册夹具（模拟 `pi-session-registry` writer）：labels/sessionId 与真机同形，mailbox 只读。 */
+	/** 写名册夹具：labels/sessionId 与真机同形，投递入口只读。 */
 	const seedPresence = () => {
 		writePresenceFile(
 			process.pid,

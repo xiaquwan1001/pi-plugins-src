@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { maskQuoted } from "pi-bash-guard";
 import {
 	actionFingerprint,
 	hasFullReadEvidence,
@@ -445,6 +446,14 @@ test("heredoc 遮蔽保持等长/偏移：终止行之后的命令与引号都�
 	// heredoc 正文里的变异字样不算（终止行必须被识别并一起遮蔽）
 	assert.equal(isRulesSurfaceBash("cat <<'EOF'\nrm -f .pi/rules/registry.json\nEOF"), false);
 	assert.equal(isRulesSurfaceBash("cat <<'EOF'\nhello\nEOF\ncat .pi/rules/registry.json"), false);
+});
+
+test("规则面 bash 复用 pi-bash-guard 的 maskQuoted：heredoc 掩码保持等长并保留真实改写", () => {
+	const command = "cat <<'EOF'\nrm -f .pi/rules/registry.json\nEOF\nsed -i s/a/b/ .pi/rules/registry.json";
+	const masked = maskQuoted(command);
+	assert.equal(masked.length, command.length);
+	assert.equal(isRulesSurfaceBash(command), true);
+	assert.equal(isRulesSurfaceBash('cat <<\'EOF\'\necho "sed -i .pi/rules/registry.json"\nEOF'), false);
 });
 
 test("阴控：规则面 bash 常见改写路径全部命中（sed -i / cd+重定向 / node -e / git checkout）", () => {

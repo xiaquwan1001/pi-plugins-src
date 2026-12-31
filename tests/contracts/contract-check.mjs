@@ -1154,7 +1154,7 @@ async function checkSystemdUnitRendering() {
 function checkPresenceRequired() {
 	const id = "C20 presence 必填集 doc⊇code";
 	// 2026-12-27 名册契约独立成零依赖 pi-presence-contract：PRESENCE_REQUIRED 真源在该包；
-	// pi-session-registry/lib 与 pi-mailbox/src/presence.mjs 只转出。
+	// pi-mailbox/src/presence.mjs 只转出。
 	const src = read("pi-presence-contract/index.mjs");
 	if (src === undefined) {
 		bad(id, "pi-presence-contract/index.mjs 不存在");
@@ -1395,8 +1395,7 @@ function checkPresenceEntryUnique() {
 		"wechat-gateway-cli/src/presence.ts", // 刻意的独立实现，C27 对拍
 		"pi-peer-agent/src/state.mjs", // 可选插件独立读方（C1 对拍根解析；不装 mailbox 也要能找同 cwd 活会话）
 		"pi-presence-contract/index.mjs", // 名册零依赖契约库（presence 路径/读写/GC 的唯一实现，2026-12-27）
-		"pi-session-registry/src/registry.mjs", // 名册 peer 判据出口（契约面转出 pi-presence-contract，不另造路径口径）
-		"pi-session-registry/extensions/pi-session-registry.ts", // 名册 writer 实现（经库的 presenceDir() 算路径并原子写，不另造口径）
+		"pi-mailbox/extensions/presence-writer.ts", // 名册 writer 实现（经库的 presenceDir() 算路径并原子写，不另造口径）
 		"tests/contracts/contract-check.mjs", // 本门自己的判据文本
 	]);
 	const patterns = [
@@ -1457,7 +1456,7 @@ function checkRegistryNpmVersions() {
 	for (const line of tsv.split("\n")) {
 		if (!line.trim() || line.startsWith("#")) continue;
 		const cols = line.split("\t");
-		if (cols.length < 6) continue;
+		if (cols.length < 6 || cols[6]?.trim() === "退役") continue;
 		const rawPath = cols[2].trim();
 		// 邻仓外部包行：候选目录全缺时拿不到 package.json 可比 ⇒ 该行诚实跳过（不把缺邻仓当 FAIL）。
 		if (EXTERNAL_PKG_CANDIDATES[cols[0]] && !externalPkgDir(cols[0])) {
@@ -2081,7 +2080,6 @@ async function checkHubPluginPeerOptional() {
 		"pi-session-integrity": "pi-session-integrity",
 		"pi-auto-unattended": "pi-auto-unified/pi-auto",
 		"pi-auto-core": "pi-auto-unified/pi-auto-core",
-		"pi-session-registry": "pi-session-registry",
 		"pi-presence-contract": "pi-presence-contract",
 		"pi-session-jsonl": "pi-session-jsonl",
 		"pi-session-inject": "pi-session-inject",

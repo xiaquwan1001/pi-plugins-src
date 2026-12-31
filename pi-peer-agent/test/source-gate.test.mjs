@@ -1,10 +1,3 @@
-// pi-source-gate：来源闸判据的单元测试。
-//
-// 覆盖迁移前两边实现的 3 处行为差异（详见 ASSESSMENT §1.7 / 专项 4）：
-//   1. `parseAllowDocument` 失败时带 `problem` 码、成功时无 `problem` 键（精确 deepEqual 不多键）；
-//   2. `allowWorkspace` 要求调用方已 realpath（本库不 realpath）；pump 侧薄适配负责 realpath 与剥 problem；
-//   3. `resolveAllowFile` 的 `PI_SPAWN_ALLOW_FILE` > `PI_TASKBOARD_ALLOW_FILE` > 默认路径；
-// 以及 schema 非法 / 未知版本 / 空文档 / 缺省值 / workspaces 相对路径 / 家目录展开 / 来源闸。
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,22 +5,20 @@ import path from "node:path";
 import test from "node:test";
 
 import {
-	SOURCE_GATE_API_VERSION,
 	UNATTENDED_SOURCES,
 	allowWorkspace,
 	parseAllowDocument,
 	resolveAllowFile,
 	sourceAllowed,
-} from "../index.mjs";
+} from "../src/spawn/allow.mjs";
 
-function tmpDir(t, label = "pi-source-gate-") {
+function tmpDir(t, label = "peer-source-gate-") {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), label));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	return dir;
 }
 
-test("导出面与常量锁定：SOURCE_GATE_API_VERSION=1、UNATTENDED_SOURCES 词表", () => {
-	assert.equal(SOURCE_GATE_API_VERSION, 1);
+test("来源闸与无值守来源词表", () => {
 	assert.deepEqual(UNATTENDED_SOURCES, ["mailbox", "auto", "handoff"]);
 	for (const fn of [parseAllowDocument, allowWorkspace, resolveAllowFile, sourceAllowed]) {
 		assert.equal(typeof fn, "function");
@@ -49,7 +40,7 @@ test("parseAllowDocument 合法文档：条目 enabled 缺省 true、显式 fals
 	assert.equal(Object.prototype.hasOwnProperty.call(parsed, "problem"), false);
 });
 
-test("差异 1：成功时精确 deepEqual 无 problem 键；workspaces 缺省 = 空表（合法）", () => {
+test("成功时精确 deepEqual 无 problem 键；workspaces 缺省 = 空表（合法）", () => {
 	assert.deepEqual(parseAllowDocument({ version: 1, defaultEnabled: false }), { defaultEnabled: false, workspaces: {} });
 	const parsed = parseAllowDocument({ version: 1, defaultEnabled: true, workspaces: [] });
 	assert.deepEqual(parsed, { defaultEnabled: true, workspaces: {} });
@@ -130,7 +121,7 @@ test("allowWorkspace：条目优先，否则 defaultEnabled；空 cwd 一律 fal
 	assert.equal(allowWorkspace({ defaultEnabled: false, workspaces: { "/b": true } }, "/b/"), false);
 });
 
-test("差异 2：allowWorkspace 不做 realpath（调用方负责），符号链接路径需由调用方 realpath 后匹配", (t) => {
+test("allowWorkspace 不做 realpath（调用方负责），符号链接路径需由调用方 realpath 后匹配", (t) => {
 	const dir = tmpDir(t);
 	const real = path.join(dir, "real-project");
 	fs.mkdirSync(real);
@@ -144,37 +135,6 @@ test("差异 2：allowWorkspace 不做 realpath（调用方负责），符号链
 	assert.equal(allowWorkspace(allowByReal, link), false);
 	// 调用方先 realpath 后匹配。
 	assert.equal(allowWorkspace(allowByReal, realpath), true);
-
-	// pump 的 workspaceAllowed 薄适配等价物：内部 realpathSync（失败保留原串）+ allowWorkspace。
-	const pumpWorkspaceAllowed = (doc, cwd) => {
-		let cwdReal = String(cwd ?? "");
-		try {
-			cwdReal = fs.realpathSync(cwdReal);
-		} catch {
-			/* 不可解析保持原串比较 */
-		}
-		return allowWorkspace(doc, cwdReal);
-	};
-	assert.equal(pumpWorkspaceAllowed(allowByReal, link), true);
-	// cwd 不可 realpath（不存在）⇒ 保留原串：defaultEnabled 生效，白名单不匹配。
-	assert.equal(pumpWorkspaceAllowed({ defaultEnabled: false, workspaces: { [realpath]: true } }, path.join(dir, "missing")), false);
-	assert.equal(pumpWorkspaceAllowed({ defaultEnabled: true, workspaces: {} }, path.join(dir, "missing")), true);
-});
-
-test("差异 1（消费方适配）：剥掉 problem 后与 pump 精确形状一致，失败仍 fail-closed", () => {
-	const slimParse = (doc) => {
-		const { defaultEnabled, workspaces } = parseAllowDocument(doc);
-		return { defaultEnabled, workspaces };
-	};
-	assert.deepEqual(slimParse({ defaultEnabled: true, workspaces: [] }), { defaultEnabled: false, workspaces: {} });
-	assert.deepEqual(slimParse({ version: 1, defaultEnabled: true, workspaces: [{ path: "/x", enabled: "yes" }] }), {
-		defaultEnabled: false,
-		workspaces: {},
-	});
-	assert.deepEqual(slimParse({ version: 1, defaultEnabled: false, workspaces: [{ path: "/x" }] }), {
-		defaultEnabled: false,
-		workspaces: { "/x": true },
-	});
 });
 
 test("sourceAllowed：非无值守来源放行，无值守来源要 explicitAllow 或白名单", () => {
@@ -228,35 +188,12 @@ test("resolveAllowFile：PI_AUTO_AGENT_STATE 覆盖默认 auto 根（trim 后非
 	);
 });
 
-test("差异 3：PI_SPAWN_ALLOW_FILE > PI_TASKBOARD_ALLOW_FILE > 默认路径", () => {
-	const both = {
-		PI_SPAWN_ALLOW_FILE: "/spawn/allow.json",
-		PI_TASKBOARD_ALLOW_FILE: "/taskboard/allow.json",
-		PI_AUTO_AGENT_STATE: "/auto/root",
-	};
-	assert.equal(resolveAllowFile(both), "/spawn/allow.json");
-	// 空白 spawn 按未设，落到 taskboard 覆盖
-	assert.equal(
-		resolveAllowFile({ ...both, PI_SPAWN_ALLOW_FILE: "   " }),
-		"/taskboard/allow.json",
-	);
-	// 只设 taskboard ⇒ 用它（默认行为）
-	assert.equal(
-		resolveAllowFile({ PI_TASKBOARD_ALLOW_FILE: " /tb/allow.json ", PI_AUTO_AGENT_STATE: "/auto/root" }),
-		"/tb/allow.json",
-	);
-	// taskboardEnv:false 关闭 taskboard 层（peer 旧口径）
-	assert.equal(
-		resolveAllowFile({ PI_TASKBOARD_ALLOW_FILE: "/tb/allow.json", PI_AUTO_AGENT_STATE: "/auto/root" }, { taskboardEnv: false }),
-		path.join("/auto/root", "takeover", "allow.json"),
-	);
-	assert.equal(
-		resolveAllowFile(
-			{ PI_SPAWN_ALLOW_FILE: "/spawn/allow.json", PI_TASKBOARD_ALLOW_FILE: "/tb/allow.json" },
-			{ taskboardEnv: false },
-		),
-		"/spawn/allow.json",
-	);
+test("Peer 只读 PI_SPAWN_ALLOW_FILE，不读 PI_TASKBOARD_ALLOW_FILE", () => {
+	const env = { PI_TASKBOARD_ALLOW_FILE: "/tb/allow.json", PI_AUTO_AGENT_STATE: "/auto/root" };
+	const fallback = path.join("/auto/root", "takeover", "allow.json");
+	assert.equal(resolveAllowFile(env), fallback);
+	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: "   " }), fallback);
+	assert.equal(resolveAllowFile({ ...env, PI_SPAWN_ALLOW_FILE: " /spawn/allow.json " }), "/spawn/allow.json");
 });
 
 test("resolveAllowFile 显式路径展开：~ / ~/x / ~user / 相对路径原样保留", () => {

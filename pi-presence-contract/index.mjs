@@ -4,7 +4,7 @@
  * 零 runtime 依赖、零 `@earendil-works/*` 导入：不依赖 pi、不依赖 pi-plugin-kit，也不含任何插件 / 会话语义。
  * 只定义 `<root>/presence/<pid>.json` 契约：根/路径解析（`PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`）、
  * 文件字段与版本、心跳窗口、pid/procStart 判活、labels 解析、GC 判据、原子写与读面。
- * `pi-session-registry`（writer + peer 判据）、`pi-mailbox`、`pi-peer-agent` 与外部 `wechat-gateway` 共用本库。
+ * `pi-mailbox`（writer）、`pi-peer-agent`（peer 判据） 与外部 `wechat-gateway` 共用本库。
  */
 import fs from "node:fs";
 import os from "node:os";

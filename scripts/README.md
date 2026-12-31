@@ -19,7 +19,7 @@
 
 | 入口 | 判什么 | 跑法 |
 |---|---|---|
-| `check-catalog.mjs` | `pi-plugins-ecosystem/catalog.json`（随包发布的数据）↔ 根 `workspaces` ↔ 各包 `package.json` 的对拍：双向全集、npm 名、家族内依赖、cli/skill 入口、summary 及 [registry](../registry.tsv) 退役状态 | `node scripts/check-catalog.mjs`（verify 腿）/ `--write` 只回填 npm 名并移除旧 version（不生成整份 catalog） |
+| `check-catalog.mjs` | `pi-plugins-ecosystem/catalog.json`（随包发布的数据）↔ 根 `workspaces` ↔ 各包 `package.json` 的对拍：活跃项双向全集、npm 名、家族内依赖、cli/skill 入口、summary 及 [registry](../registry.tsv) 退役状态 | `node scripts/check-catalog.mjs`（verify 腿）/ `--write` 只回填 npm 名并移除旧 version（不生成整份 catalog） |
 | [pi-plugins](../bin/pi-plugins) | 本机清单、接线检查；沙箱用例覆盖对象来源、版本和作用域、退役残留与孤儿路径 | `python3 bin/pi-plugins doctor --self-test --offline`（不访问真实配置、不调模型）；`doctor --offline` 检查本机 |
 | `check-portability.mjs` | 「别人的机器拿到这个包能不能跑」：P1 清单入口都在 tarball / P2 裸 import 都有声明（宿主包不许进 dependencies）/ P3 相对 import 不逃出包根 / P4 两次 `npm pack` 同 sha256 + tarball 无 node_modules·越界路径 / P5 每个 bin 在 `env -i` 下启动不崩；P6 只报 `/proc`、`process.platform` 的 caveat | `node scripts/check-portability.mjs`（verify 腿；`--json` 机读，`--only <dir>` 单包，`--root <dir>` 阴性控制用 fixture） |
 | `check-portability-selftest.sh` | 上面那条门的**阴性控制**：好样本必须绿；未声明 import / 入口不在 tarball / 宿主包进 dependencies / bin 启动即崩 / 相对 import 逃出包根 五类坏值必须各自红在对应判据 | `bash scripts/check-portability-selftest.sh`（末行 `SUMMARY pass=6`） |

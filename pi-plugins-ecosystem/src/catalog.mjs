@@ -37,6 +37,7 @@ export function catalogChecks(catalog) {
 		return problems;
 	}
 	const npmNames = new Set();
+	const retired = new Set();
 	const dirs = new Set();
 	for (const [i, p] of catalog.packages.entries()) {
 		const at = `packages[${i}]`;
@@ -52,14 +53,20 @@ export function catalogChecks(catalog) {
 		if (!TIERS.includes(p.tier)) problems.push(`${at}.tier must be one of ${TIERS.join("/")}`);
 		if (!Array.isArray(p.loadsAs) || p.loadsAs.length === 0) problems.push(`${at}.loadsAs must be a non-empty array`);
 		if (!Array.isArray(p.requires)) problems.push(`${at}.requires must be an array`);
+		if ("conflictsWith" in p && (!Array.isArray(p.conflictsWith) || !p.conflictsWith.length ||
+			p.conflictsWith.some((name) => typeof name !== "string" || !name.trim() || name === p.npm))) {
+			problems.push(`${at}.conflictsWith must list other package names`);
+		}
 		if (npmNames.has(p.npm)) problems.push(`${at}.npm duplicated: ${p.npm}`);
 		if (dirs.has(p.dir)) problems.push(`${at}.dir duplicated: ${p.dir}`);
+		if (p.tier === "retired") retired.add(p.npm);
 		npmNames.add(p.npm);
 		dirs.add(p.dir);
 	}
 	for (const [i, p] of catalog.packages.entries()) {
 		if (!Array.isArray(p?.requires)) continue;
 		for (const dep of p.requires) {
+			if (retired.has(dep)) problems.push(`packages[${i}].requires names a retired package: ${dep}`);
 			if (!npmNames.has(dep)) problems.push(`packages[${i}].requires names an unknown package: ${dep}`);
 		}
 	}
@@ -79,9 +86,9 @@ export function findEntry(catalog, name) {
 	);
 }
 
-/** Retired packages remain discoverable but, like internal libraries, are never install targets. */
+/** Bulk targets only. Packages with conflicts require a deliberate, named selection. */
 export function installable(catalog, tiers = TIERS) {
-	return catalog.packages.filter((p) => p.kind !== "lib" && p.tier !== "retired" && tiers.includes(p.tier));
+	return catalog.packages.filter((p) => p.kind !== "lib" && p.tier !== "retired" && !p.conflictsWith && tiers.includes(p.tier));
 }
 
 /** `npm:<name>` for one entry (version is deliberately not bound). */

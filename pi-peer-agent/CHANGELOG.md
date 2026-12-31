@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- 来源白名单与平级会话筛选改由本包实现，不再安装 `pi-source-gate` 和 `pi-session-registry`。名册读面继续由 `pi-presence-contract` 提供，原有来源、复用判据和路径优先级不变。
+
 ## 0.15.0 — 2026-12-31
 
 - `spawn_peer_session`、provider、`/spawn` 与 CLI 可选精确 `model`。未确认不发 prompt，重放核实在线模型；不同模型独立去重。模型解析依赖 `pi-plugin-kit@>=0.6.23`。

@@ -157,7 +157,7 @@ const rows = fs
 	.filter((line) => line.trim() && !line.startsWith("#"))
 	.map((line) => line.split("\t"));
 for (const cols of rows) {
-	if (cols.length < 6) continue;
+	if (cols.length < 6 || cols[6]?.trim() === "退役") continue;
 	const name = cols[0].trim();
 	let dir = cols[2].trim().replace(/^~/, process.env.HOME);
 	// 本机外 checkout：第 3 列指向别人的家目录 ⇒ 等价物是仓库根下的同名目录（basename 是包目录名）

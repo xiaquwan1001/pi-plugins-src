@@ -43,7 +43,7 @@ const CASES = [
 		npm: "pi-mailbox",
 		expectedExtensions: ["./index.ts", "./extensions/presence-writer.ts"],
 		expectCommands: ["mailbox"],
-		internalLibs: ["pi-presence-contract", "pi-session-registry", "pi-session-inject", "pi-auto-core", "pi-plugin-kit"],
+		internalLibs: ["pi-presence-contract", "pi-session-inject", "pi-auto-core", "pi-plugin-kit"],
 	},
 	{
 		npm: "pi-auto-unattended",
@@ -184,7 +184,10 @@ function inspectInstalledTree(agentDir, caseSpec) {
 		}
 	}
 	// D2 内部库只有顶层一份，且保持非扩展形状
-	for (const lib of caseSpec.internalLibs) {
+	// Pre-consolidation Mailbox snapshots also need the external writer checked.
+	const internalLibs = new Set(caseSpec.internalLibs);
+	if (caseSpec.npm === "pi-mailbox" && rootManifest.dependencies?.["pi-session-registry"]) internalLibs.add("pi-session-registry");
+	for (const lib of internalLibs) {
 		const copies = installed.filter((p) => p.name === lib);
 		if (copies.length === 0) {
 			problems.push(`内部依赖 ${lib} 未安装`);

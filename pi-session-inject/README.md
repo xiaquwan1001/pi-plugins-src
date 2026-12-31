@@ -62,7 +62,7 @@ await injectCommand(pi, "/handoff-new", { deliverAs: "followUp" });
 ## 边界（有意不做的事）
 
 - 不做「何时注入」的决策：排程、合批、仲裁、去重、重试归调用方或 `pi-plugin-kit`。
-- 不做会话选择：对谁注入由调用方 / `pi-session-registry` 编排。
+- 不做会话选择：对谁注入由调用方编排。
 - 不写盘、无状态、无定时器；不注册任何注册面。
 - 不 await 宿主返回值，也不把异步 reject 转成同步错误（`tryInjectUserMessage` 只覆盖同步 throw）。
 

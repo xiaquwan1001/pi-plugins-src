@@ -59,7 +59,7 @@ pi-peer-agent --cwd . --kickoff-file brief.md --model custom.ustc-pool/deepseek-
      （hub 回的 pid/时间比等名册刷新快；`pi -p`/`json` 模式的会话根本不留名册）；
   2. **名册扫描**：`<mailboxRoot>/presence/*.json` 里同 cwd 的新条目（人手开的第二个 TUI 走这条），
      加入时间取 `startedAt`，老名册没有就退回 `heartbeatAt`。
-     只认**真·平级会话**（`src/state.mjs:peerSessionPresence`）：排除自己、**自己拉起的后代进程**
+     只认**真·平级会话**（[peerSessionPresence](src/peer-selection.mjs)）：排除自己、**自己拉起的后代进程**
      （子代理 runner、临时 `pi --mode rpc` 探针 —— 它们同 cwd、独立 pid、也会进名册）、以及
      **子代理 run 归档会话**（`…/subagent-artifacts/<runId>/run-0/session.jsonl` 或 `…/<uuid>/run-<n>/session.jsonl`）。
      判据同样用在写侧：`spawn()` 的 `peers`（谁收通报、谁是复用目标）走同一份过滤，避免「提醒自己」。
@@ -164,6 +164,7 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
    depth = `max(env 继承, 显式 --depth) + 1` ≤ `PI_SPAWN_MAX_DEPTH`（默认 0 = 不限制）。
 2. **来源闸**：无值守来源（`mailbox`/`auto`/`handoff`）要 `--allow` 或该 realpath 在 handoff-watch 的
    `allow.json` 里 `enabled`（缺文件 = 全关，fail-closed）；`tool`/`cli` 默认放行。
+   [来源闸](src/spawn/allow.mjs) 优先读 `PI_SPAWN_ALLOW_FILE`，否则用 Auto 根下的 `takeover/allow.json`，不读 Taskboard 的路径覆盖。
 3. **复用闸**：`reuseLive:true` 且该 cwd 有**不忙**的活会话 ⇒ 先把 brief 归档成文件，再经
    `pi-notify-core` 复用投递出口（`buildReuseDeliveryEvent` → `planReuseDelivery` → `dispatchMailboxNotification`，
    目标优先 `--session-id` 否则 `--pid`，带 `--id` 幂等、绝不 `--queue-if-offline`）把**文件指针**投给它

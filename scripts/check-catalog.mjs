@@ -4,7 +4,7 @@
  *
  * catalog.json 随包发布，既决定 status 的缺项，也决定 add 的安装目标。离线检查：
  *
- *   a. 双向全集：根 package.json 的 workspaces ↔ catalog.packages 的 dir，双向差集必须为空
+ *   a. 双向全集：根 workspaces ↔ catalog 活跃项；退役条目仅与 registry 核对
  *   b. 身份一致：catalog.npm == 该目录 package.json 的 name（不记录/校验 version）
  *   c. 依赖一致：catalog.requires ↔ 该包 package.json 的 dependencies 中属于本 catalog 的那部分（双向）
  *   d. 结构合法：直接复用包内 `src/catalog.mjs` 的 catalogChecks（不写第二份校验）
@@ -67,6 +67,7 @@ async function main(argv) {
 	if (mode === "write") {
 		let changed = 0;
 		for (const entry of catalog.packages ?? []) {
+			if (entry.tier === "retired") continue;
 			const manifest = readManifest(entry.dir);
 			if (!manifest) continue;
 			const before = `${entry.npm}#${"version" in entry ? "has-version" : "no-version"}`;
@@ -89,7 +90,7 @@ async function main(argv) {
 		process.stderr.write(`FAIL ${problems.length} 处漂移；--write 只修 npm 名和遗留版本字段，其余须手工核对\n`);
 		return 1;
 	}
-	process.stdout.write(`PASS catalog 与 ${(catalog.packages ?? []).length} 个 workspace 包一致\n`);
+	process.stdout.write(`PASS catalog 与 ${rootPkg.workspaces.length} 个 workspace 包一致\n`);
 	return 0;
 }
 
@@ -119,18 +120,19 @@ async function check(rootPkg, catalog) {
 
 	// 按完整 workspace 后缀匹配，不访问登记的物理路径；支持异地 checkout、嵌套目录及 npm 别名。
 	const registry = new Map();
+	const dirs = entries.map((entry) => entry.dir);
 	const rows = readFileSync(REGISTRY, "utf8").split(/\r?\n/);
 	for (const line of rows) {
 		if (!line.trim() || line.trimStart().startsWith("#")) continue;
 		const [, , location, , , , lifecycle] = line.split("\t").map((s) => s.trim());
-		const dir = workspaces.find((w) => location === w || location?.endsWith(`/${w}`));
+		const dir = dirs.find((w) => location === w || location?.endsWith(`/${w}`));
 		if (!dir) continue; // registry 也收录独立仓
 		if (registry.has(dir)) problems.push(`${dir}: registry 重复登记`);
 		registry.set(dir, lifecycle);
 	}
 
 	// a. 双向全集
-	const catalogDirs = new Set(entries.map((e) => e.dir));
+	const catalogDirs = new Set(entries.filter((e) => e.tier !== "retired").map((e) => e.dir));
 	const workspaceDirs = new Set(workspaces);
 	for (const dir of workspaces) if (!catalogDirs.has(dir)) problems.push(`workspace ${dir} 不在 catalog 里`);
 	for (const dir of catalogDirs) if (!workspaceDirs.has(dir)) problems.push(`catalog 里的 ${dir} 不是 workspace`);
@@ -138,22 +140,26 @@ async function check(rootPkg, catalog) {
 	// b/c/e. 每个条目与它的 package.json 对拍
 	const catalogNpm = new Set(entries.map((e) => e.npm));
 	for (const entry of entries) {
+		const lifecycle = registry.get(entry.dir);
+		if (lifecycle !== (entry.tier === "retired" ? "退役" : "活跃")) {
+			problems.push(`${entry.dir}: registry lifecycle=${lifecycle ?? "缺失"} 与 tier=${entry.tier} 不一致`);
+		}
+		if (typeof entry.summary !== "string" || !entry.summary.trim()) problems.push(`${entry.dir}: summary 为空`);
+		else if (entry.summary.length > 240) problems.push(`${entry.dir}: summary ${entry.summary.length} 字符（>240）`);
+		if (entry.tier === "retired") {
+			if (entry.requires.length) problems.push(`${entry.dir}: 退役条目不能要求安装依赖`);
+			continue;
+		}
 		const manifest = readManifest(entry.dir);
 		if (!manifest) {
 			problems.push(`${entry.dir}: package.json 缺失或不可解析`);
 			continue;
-		}
-		const lifecycle = registry.get(entry.dir);
-		if (lifecycle !== (entry.tier === "retired" ? "退役" : "活跃")) {
-			problems.push(`${entry.dir}: registry lifecycle=${lifecycle ?? "缺失"} 与 tier=${entry.tier} 不一致`);
 		}
 		for (const [tag, present] of [["cli", manifest.bin], ["skill", manifest.pi?.skills?.length]]) {
 			if (Boolean(present) !== entry.loadsAs.includes(tag)) problems.push(`${entry.dir}: loadsAs 的 ${tag} 与清单不一致`);
 		}
 		if (manifest.private === true) problems.push(`${entry.dir}: 是 private 包，不能进 catalog`);
 		if (entry.npm !== manifest.name) problems.push(`${entry.dir}: catalog npm=${entry.npm} != package.json name=${manifest.name}`);
-		if (typeof entry.summary !== "string" || !entry.summary.trim()) problems.push(`${entry.dir}: summary 为空`);
-		else if (entry.summary.length > 240) problems.push(`${entry.dir}: summary ${entry.summary.length} 字符（>240）`);
 
 		const depsInFamily = Object.keys(manifest.dependencies ?? {}).filter((d) => catalogNpm.has(d));
 		const requires = new Set(entry.requires ?? []);

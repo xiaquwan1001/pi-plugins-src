@@ -14,7 +14,7 @@
 
 | 优先级 | 抽什么 | 目标形态 / 消费方 | 边界 |
 |---|---|---|---|
-| 1 | **在线名册（presence）契约库** | 零 pi / 零插件依赖的纯库；`pi-session-registry` 与 `wechat-gateway` 共用，消除双实现 | 只含 `<root>/presence/<pid>.json` 契约、心跳、pid/procStart 判活、labels、GC 判据、原子写；不含 mailbox / pi 会话 / 插件逻辑 |
+| 1 | **在线名册（presence）契约库** | 零 pi / 零插件依赖的纯库；`pi-mailbox`、`pi-peer-agent` 与 `wechat-gateway` 共用，消除双实现 | 只含 `<root>/presence/<pid>.json` 契约、心跳、pid/procStart 判活、labels、GC 判据、原子写；不含 mailbox / pi 会话 / 插件逻辑 |
 | 2 | **会话 JSONL 只读解析层** | 零 pi runtime 依赖的纯解析库；`pi-last-report`、`pi-session-integrity`（只读部分）、`pi-workspace-sync`、`pi-session-rehome` 可共享 | 活跃分支解析、尾部截断/提示、compaction、`.gz`、UTF-8 边界；不含写操作、owner、单写者防护、salvage 安全逻辑 |
 | 3 | **hub ↔ TUI/插件的通用命令桥薄协议** | 只定义通用命令发现/调用/结果/事件流；hub 只展示和调用 TUI 等价命令 | 不定义插件能力 schema、权限模型、per-plugin GUI 逻辑；插件动作、参数形状、失败语义留在插件；不把 handoff/lease/spawn 等业务 API 固化进 hub |
 | 4 | **hub HTTP 传输面复用** | `pi-hub-client` 继续作为传输层唯一实现；`pi-auto-lease` 等直接 `fetch` 收敛到它（`pi-taskboard` 已删除 `pi-hub-client` 依赖，webhook 保持原实现） | 只收口端点解析、鉴权头、JSON 传输、错误信封；失败词表、超时、重试、`pi-auto-lease` 的严格安全门槛留在原包；hub 保持 pi 特化，不要求客户端脱离 pi |
@@ -31,7 +31,7 @@
 | 类别 | 包 | 原因 |
 |---|---|---|
 | hub 本体与客户端 | `pi-hub-server`、`pi-hub-client`（`pi-hub-live-relay` 已按 D24 并入 `pi-hub-server` 0.86.0） | hub 继续特化 pi；做 TUI 等价展示/调用与实时流；逐插件 GUI、权限、能力定义归插件 |
-| 安全/权限边界 | `pi-file-write-guard`、`pi-bash-timeout-guard`、`pi-sudo-gate`、`pi-project-rules`、`pi-session-integrity`、`pi-source-gate` | 权限与 fail-closed 语义归各自插件，不由 hub 或公共控制层持有；只共享叶子判据（如 `pi-bash-guard`） |
+| 安全/权限边界 | `pi-file-write-guard`、`pi-bash-timeout-guard`、`pi-sudo-gate`、`pi-project-rules`、`pi-session-integrity`、[Peer 来源闸](../pi-peer-agent/src/spawn/allow.mjs) | 权限与 fail-closed 语义归各自插件，不由 hub 或公共控制层持有；只共享叶子判据（如 `pi-bash-guard`） |
 | pi TUI/工具薄插件 | `context-meter`、`pi-last-report`、`pi-pool-signal`、`pi-undo-stack` | 各自绑定不同 tool/command/UI 事件；只把纯解析逻辑外置为独立库 |
 | 独立状态机 | `pi-taskboard`、`pi-auto-timer`、`pi-auto-bg`、`pi-auto-boot`、`pi-auto-lease` | 数据模型与生命周期不同；共享运行时继续在 `pi-auto-core`，不做成 hub 能力 |
 | 协议失败语义不同 | `pi-agent-handoff`、`pi-peer-agent` | 只复用通用传输，不合并失败语义与回退策略 |
@@ -47,6 +47,8 @@
 5. **统一通知出口**；凭据库等第二个消费方出现后再抽。
 
 ## 五、进展
+
+- 2026-12-31：[名册写入](../pi-mailbox/extensions/presence-writer.ts)归 Mailbox；[平级筛选与复用](../pi-peer-agent/src/peer-selection.mjs)和来源闸归 Peer。两者独立消费 `pi-presence-contract`，不反向依赖。`pi-session-registry` 和 `pi-source-gate` 仅为历史版本保留 npm 兼容，`pi-reload-queue` 仅保留退役记录。`pi-session-inject` 与 `pi-bash-guard` 继续独立。
 
 - 2026-12-27：第 1 项已落地——新增零依赖 L1 包 `pi-presence-contract`（0.1.0），`pi-session-registry` / `pi-mailbox` / `pi-peer-agent` 已迁移；`wechat-gateway` 侧迁移要点已记录（需发版后在其独立仓接入）。受影响包测试 + `contract-check` 37 项全 PASS。
 - 2026-12-27：`pi-auto-lease` 的 hub HTTP 传输已收敛到 `pi-hub-client`（严格安全门槛保留在包内）；`pi-taskboard` 的 webhook 因签名原始字节/自定义鉴权语义不同保留原实现。

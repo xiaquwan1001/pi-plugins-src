@@ -8,7 +8,7 @@
  *
  * 名册读判据（2026-12-27 起）直接来自零依赖 `pi-presence-contract`（`registryRoot` / `listLivePresence` /
  * `DEFAULT_STALE_MS`）；pi 会话语义的 peer 判据（`canonPath` / `peersInCwd` / `peerSessionPresence` /
- * `isSubagentRunSessionFile` / `isDescendantProcess` / `pickReusablePeer`）来自 `pi-session-registry/lib`。
+ * `isSubagentRunSessionFile` / `isDescendantProcess` / `pickReusablePeer`）来自 `peer-selection.mjs`。
  * 本文件不自带第二份实现，只 import + re-export；本地保留 ledger 合并（`peerSessionsInCwd`）与 mailbox 投递。
  */
 import fs from "node:fs";
@@ -24,7 +24,7 @@ import {
 	peerSessionPresence,
 	peersInCwd,
 	pickReusablePeer,
-} from "pi-session-registry/lib";
+} from "./peer-selection.mjs";
 
 import { peerTask, shortText } from "./peer-preview.mjs";
 
@@ -185,11 +185,6 @@ export function peerSessionsInCwd(input = {}) {
 		};
 	});
 }
-
-/**
- * 复用目标：判据唯一实现在 `pi-session-registry/lib#pickReusablePeer`（与 taskboard 共用）；
- * 这里只薄转出，保留既有导出名。
- */
 
 /**
  * 复用投递的幂等键（`mailbox-send --id`）：同一目标 + 同一正文 ⇒ 同一个 id，重试/双投只投一次；

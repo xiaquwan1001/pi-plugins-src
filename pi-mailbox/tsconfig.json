@@ -3,6 +3,7 @@
   "extends": "../tsconfig.json",
   "include": [
     "index.ts",
+    "extensions/**/*.ts",
     "src/**/*.ts",
     "src/**/*.mts"
   ]

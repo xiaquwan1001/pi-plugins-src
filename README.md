@@ -31,24 +31,23 @@ node scripts/check-catalog.mjs --check                   # 核对仓内目录
 | `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 82 |
 | `pi-mailbox` | `pi-mailbox` | 给正在跑的交互会话递消息（含 presence writer 入口，用户只需配置本包）：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截… |
 | `pi-session-jsonl` | `pi-session-jsonl` | 会话 JSONL 只读解析库（L1，零 runtime 依赖、零宿主 import）：行/文本解析、header 发现、活跃分支/尾信号/compaction、.gz 透明、UTF-8 边界截断、尾窗体检、摘要归约、目录列举/布局；不含写/修复/owner/claim/锁与汇报选择策略；供 pi-last-report / pi-session-integrity 消费… |
-| `pi-session-registry` | `pi-session-registry` | 在线名册（presence）库（唯一实现，内部依赖；writer 入口由 pi-mailbox 加载… |
-| `pi-presence-contract` | `pi-presence-contract` | 在线名册（presence）契约库（L1，零 runtime 依赖、零宿主 import）：根/路径、字段与版本、心跳、pid/procStart 判活、labels、GC 判据、原子写、读面；供 pi-session-registry / pi-mailbox / pi-peer-agent 与外部 wechat-gateway 共用… |
+| `pi-presence-contract` | `pi-presence-contract` | 在线名册（presence）契约库（L1，零 runtime 依赖、零宿主 import）：根/路径、字段与版本、心跳、pid/procStart 判活、labels、GC 判据、原子写、读面；供 pi-mailbox / pi-peer-agent 与外部 wechat-gateway 共用… |
 | [pi-auto](pi-auto-unified/pi-auto/README.md) | `pi-auto-unattended` | 会话内 loop、交接提醒、计时器、后台命令、开机简报与宿主保活共用一个入口；[模型策略](pi-auto-unified/pi-auto/docs/model-policy.md)默认对 Astra / Sol 计数和提醒。[独立启动器](pi-auto-unified/autostart/README.md)按目录自启，不依赖 Hub。 |
 | [pi-auto-core](pi-auto-unified/pi-auto-core/README.md) | `pi-auto-core` | 纯 Node 库：会话状态、策略、调度、只读判活契约 v5 和独立的等待箱写入口。 |
 | `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
 | [web-search](web-search/README.md) | `pi-web-search-local` | 通过 `web-search-core` 搜索和抓取网页，首次使用后端或检查状态时才读取凭据。 |
-| `pi-reload-queue` | `pi-reload-queue` | 已退役（DEPRECATED：不再改活跃工具面，已从 settings.json 移除，不再加载）；原职责把「忙时想 /reload」的意图排队（/reload-later、/rl、ctrl+shift+r、reload_runtime… |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
 | [pi-peer-agent](pi-peer-agent/README.md) | `pi-peer-agent` | 通过 `spawn_peer_session`、`/spawn` 或 CLI 启动平级会话。指定 `model` 时在发送任务前核对实际模型。 |
 | `pi-plugins-ecosystem` | `pi-plugins-ecosystem` | 生态入口（不是功能插件）：catalog.json 随包发布全部包的 npm 名/种类/tier/依赖（不记版本）（与清单、registry 退役状态对拍）… |
 | [pi-taskboard](pi-taskboard/README.md) | `pi-taskboard` | 用 SQLite 管理任务、租约和派发。首次写入会迁移到 v11；升级前请核对所有写端和同步端。 |
 | `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
-| `pi-source-gate` | `pi-source-gate` | takeover/allow.json 来源闸（G5 source-gate）唯一库实现：parseAllowDocument（失败带 problem 码）/ allowWorkspace / resolveAllowFile / sour… |
 | `pi-notify-core` | `pi-notify-core` | 统一通知核心（L1 库）：normalizeNotificationEvent（事件契约/互斥校验）/ planNotification（deliver/queue/spawn/wake/reject/drop 纯决策… |
 | `pi-sudo-gate` | `pi-sudo-gate` | 插件侧 sudo 审批门（替代 hub 侧 Unix socket sudo bridge）：两步 ctx.ui.confirm 准入 + ctx.ui.input 取密码（须确认 masked/sensitive 两项能力），不建 socket；拒绝/取消/超时/非 TLS 非本机 403 一律 fail-closed… |
-| `pi-project-rules` | `pi-project-rules` | 项目自注册规则（.pi/rules/registry.json + 准则文档）：确定性校验/漂移门禁 + tool_call 阅读引导/单次人工确认/规则面写保护；不抗同 uid 蓄意绕过；用例 25 |
+| `pi-project-rules` | `pi-project-rules` | 项目自注册规则：校验准则文档、引导工具调用、保护规则文件；Shell 引号与 heredoc 遮蔽复用 `pi-bash-guard`。 |
 | `pi-pool-signal` | `pi-pool-signal` | 只读模型池网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 pool_signal… |
 | [pi-last-report](pi-last-report/README.md) | `pi-last-report` | 用 `last_report` 或 `pi-last-report/service` 只读查询其他会话的正式汇报。 |
+
+已退役的 `pi-reload-queue` 只在目录里提示旧配置。`pi-sudo-gate` 需点名安装，与 `@pi-archimedes/sudo` 二选一。
 
 装一个活跃插件：`pi install npm:<包名>`（本地检出则让 `<agent dir>/settings.json` 的 `packages` 指向该目录）。
 

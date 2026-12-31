@@ -38,8 +38,7 @@ PI_MAILBOX_DIR          # 唯一正式名（优先）
 
 ## 1. `<root>/presence/<pid>.json` —— 在线名册（一个会话一份，每 15s 刷新，退出删除）
 
-唯一写方：`pi-session-registry`（writer 扩展 `extensions/pi-session-registry.ts` + 零依赖契约库
-`pi-presence-contract`；2026-12-18 起名册从 pi-mailbox 独立为运行时状态服务，2026-12-27 契约抽到 `pi-presence-contract`）。
+唯一写方：[pi-mailbox 的 presence writer](../pi-mailbox/extensions/presence-writer.ts)，读写与清扫都使用零依赖契约库 [pi-presence-contract](../pi-presence-contract/README.md)。
 它同时是唯一清扫方：死 pid 的 `<pid>.json` 由库的 `collectPresenceGarbage()` 删掉
 （判据 = pid 已不在 且 mtime 超过 5 分钟宽限期；活 pid 与其名册一律不动）。
 `pi-mailbox/index.ts` 只读名册（收件实例校验、`/mailbox` 展示），不再写/删/清扫名册。
@@ -89,12 +88,12 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 **代码判据就是这三个**：`PRESENCE_REQUIRED = ["pid", "cwd", "heartbeatAt"]`（真源 `pi-presence-contract/index.mjs`，
 `pi-mailbox/src/presence.mjs` 与 `contract.mjs` 转出；`selfCheckMailbox()` 的自检按它判「缺字段」⇒ 这一条才是 `problems` 口径）。本表的**必填**列只表示「缺失会不会
-让读方把它当失败」，`busy` / `boot` 标「可选（写方总是写）」：写方（`pi-session-registry` writer 扩展）每次都写，
+让读方把它当失败」，`busy` / `boot` 标「可选（写方总是写）」：写方（`pi-mailbox` 的 writer 扩展）每次都写，
 但读方**不许**因为缺这两个字段丢弃名册或判契约失败。
 
 ### boot 标记表（`boot` / `bootSession` 的判据）
 
-写方（`pi-session-registry` writer 扩展）按环境变量现算，读方不得自己猜。**判据由 `pi-plugin-kit.bootMarker(env)` 给出**
+写方（`pi-mailbox` 的 writer 扩展）按环境变量现算，读方不得自己猜。**判据由 `pi-plugin-kit.bootMarker(env)` 给出**
 （写方只调它、不自己拼 env 名字；名单与 trim 规则以 kit 为准），下表是它的口径：
 
 | env | 生产者 | `boot` | `bootSession` |
@@ -240,7 +239,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 1 | `pi-mailbox/bin/mailbox-send`（Node） | `<root>/inbox/<pid>/*.json` 或 §2b 离线件：`text` / `from` / `ts`（+ 可选 `id` / `deliverAs` / `expiresAt` / `attachments`，附件只写路径；默认 `--pin` 另写 `toPid` / `toSessionId` / `toLabel`，`--no-pin` 不写） | `mailboxRoot()` |
 | 2 | 外部脚本（托管会话的启动器、watchdog、手工 nudge） | `<root>/inbox/<pid>/*.json` 或读 `<root>/presence/` | 自行按 §0 解析 |
 
-唯一写 presence 的是 `pi-session-registry`（writer 扩展经 `pi-presence-contract` 的 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方按上表投件，不写 presence。
+唯一写 presence 的是 `pi-mailbox` 的 `presence-writer`（writer 扩展经 `pi-presence-contract` 的 `writePresenceFile()`）；`pi-mailbox/contract` 的 `writePresenceFile` 只是转出该库。其余写方按上表投件，不写 presence。
 
 ## 5. 未知字段与版本策略
 

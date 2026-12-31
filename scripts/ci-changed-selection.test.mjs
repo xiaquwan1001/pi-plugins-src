@@ -34,10 +34,7 @@ const KIT_CONSUMERS = [
   'pi-plugins-ecosystem',
   'pi-pool-signal',
   'pi-project-rules',
-  'pi-reload-queue',
   'pi-session-integrity',
-  'pi-session-registry',
-  'pi-source-gate',
   'pi-taskboard',
 ];
 
@@ -67,6 +64,12 @@ test('真实仓：pi-plugin-kit 改动覆盖全部直接/传递消费方，不�
     jobs.map((e) => e.pkg).sort(),
     KIT_CONSUMERS.filter((k) => realMatrix.some((e) => e.pkg === k)).sort(),
   );
+});
+
+test('真实仓：Bash 判据覆盖三个消费者，不扩大到整个 kit 依赖树', () => {
+  const got = select(['pi-bash-guard/index.mjs'], realWorkspaces, realGraph);
+  assert.equal(got.all, false);
+  assert.deepEqual(got.pkgs, ['pi-bash-guard', 'pi-bash-timeout', 'pi-file-write-guard', 'pi-project-rules']);
 });
 
 test('真实仓：pi-session-jsonl 链路覆盖 context-meter / pi-session-integrity / pi-last-report / pi-mailbox / pi-peer-agent / pi-auto', () => {

@@ -19,7 +19,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { readProcStart, resolveLabels, writePresenceFile } from "pi-session-registry/lib";
+import { readProcStart, resolveLabels, writePresenceFile } from "pi-presence-contract";
+import { readPresence } from "../src/addressing.mjs";
 
 const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
 const ISO_UTC_MS = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
@@ -360,12 +361,9 @@ test("T15 显式 --all 与 --to 并给：两序同义（广播面 = 所有满足
 	});
 });
 
-// ── 名册 labels 来源 + procStart（契约 §1）：2026-12-18 写方迁到 pi-session-registry ──────────────
-// 写侧（env 覆盖文件、小写规范化、逐条丢弃、64KiB 截断、procStart 现取）的真源是 registry 的
-// resolveLabels()/writePresenceFile()；这里验证 mailbox 读侧拿到的是同一形状（不再由 mailbox 写名册）。
+// 名册 labels 来源 + procStart（契约 §1）：通过契约库写入，用 mailbox 寻址面读回。
 function readOwnPresence(root) {
-	// 直接走 mailbox 的读面（../src/presence.mjs 已转出 pi-session-registry/lib 的 readPresence）
-	return JSON.parse(readFileSync(join(root, "presence", `${process.pid}.json`), "utf8"));
+	return readPresence(process.pid, root);
 }
 
 function seedFromLabels(root, cwd, resolved) {

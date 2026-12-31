@@ -7,8 +7,8 @@
  * 需求是「直接注入一条会话消息到那个 agent 窗口」。
  *
  * 机制（进程内插件 + 文件信箱，不依赖 tmux/tty/输入法）：
- *   1. 在线名册 `<mailboxRoot()>/presence/<pid>.json` 由 `pi-session-registry` 维护（2026-12-18 起
- *      本包不再是 presence 写方，只读名册做收件实例校验与 `/mailbox` 展示）。
+ *   1. 在线名册 `<mailboxRoot()>/presence/<pid>.json` 由第二入口 `extensions/presence-writer.ts` 维护。
+ *      本投递入口只读名册，做收件实例校验与 `/mailbox` 展示。
  *   2. 外部脚本 `bin/mailbox-send`（Node）往 `<mailboxRoot()>/inbox/<pid>/` 落一个 JSON 文件。
  *   3. 本插件每 4s 扫自己的收件箱，读到就经 `injectUserMessage(pi, content, { deliverAs })` 注入 ——
  *      等同于用户自己敲这句话（会真正起一轮）。`content` 默认是正文纯字符串；消息带 `attachments[]`

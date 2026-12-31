@@ -1,8 +1,8 @@
 # pi-presence-contract
 
 **在线名册（presence）契约库（L1，零 runtime 依赖、零 pi / 宿主 import）**：把
-`<root>/presence/<pid>.json` 的契约逻辑收口成纯 Node 库，供 `pi-session-registry`（writer + peer 判据）、
-`pi-mailbox`、`pi-peer-agent` 与外部 `wechat-gateway` 共用。
+`<root>/presence/<pid>.json` 的契约逻辑收口成纯 Node 库，供 `pi-mailbox`（writer）、
+`pi-peer-agent`（平级会话筛选） 与外部 `wechat-gateway` 共用。
 
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不进 `settings.packages`。
 不依赖 `pi-plugin-kit` 或任何 `@earendil-works/*`，纯 `.mjs` + 手写 `index.d.mts`。
@@ -26,7 +26,7 @@
 - **原子写**：`writePresenceFile(pid, payload, root)`（单行 JSON、mode 0644、tmp+rename+fsync 目录）。
 
 **不含**：mailbox 投递（inbox/pending/logs）、pi 会话/插件语义（subagent、后代进程、可复用 peer 判据）、
-宿主生命周期。这些留在 `pi-session-registry` 或各自插件。
+宿主生命周期。这些留在各自插件。
 
 ## 用法
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `extensions/presence-writer.ts` 直接维护在线名册，不再依赖 `pi-session-registry`。投递与名册仍由两个入口分别加载；名册 v2、心跳、清扫、旧开关、日志路径与按实例清理行为不变。
+- 直接依赖 `pi-presence-contract >=0.1.0`、`pi-plugin-kit >=0.6.22`、`pi-session-inject >=0.1.1`。迁入 writer 生命周期测试，包内类型检查覆盖扩展入口。
+
 ## 0.22.0 — 2026-12-31
 
 - 任务板和 peer 完成回调在 Auto 暂停或停用期间只留回执，不注入或自动恢复。需配套 `pi-auto-core@^1.1.0`，由 `pi-auto-unattended@>=9.1.0` 写入暂停状态。

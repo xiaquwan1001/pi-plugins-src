@@ -130,9 +130,7 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
   用法：派发方在 `pi.sendUserMessage()` **之前**调一次；拿到 `ok:false` 就本次不派发，把自己的 pending 原样留着，
   下一个周期重试（最坏晚一个周期，不会丢、也不会两个一起发）。参数不合法（空 `owner`、非对象 `cycle`）直接抛。
 
-  背景：`agent_settled` 有四方 handler，其中 pi-agent-handoff（派 `/handoff-new`）与 pi-reload-queue（派
-  `/reload-later`）都会在 settle 后 `sendUserMessage`，宿主把它们塞进同一条 deferred 队列按调用顺序执行 ——
-  顺序取决于扩展注册顺序，撞一起时一个会吃掉另一个的 settle 语义。
+  `pi-agent-handoff` 仍在派发前领取仲裁，兼容旧版扩展。`pi-reload-queue` 已退役，不再加载。
 
 ## TS 擦类型 loader
 
@@ -182,7 +180,7 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - `procCmdline(pid)`：`/proc/<pid>/cmdline`（NUL 分隔的 argv 拼成空格分隔的一行）；读不到 ⇒ `""`。
 - `procAncestors(pid, {depth?}) → number[]`：祖先链 `[pid, 父, 祖父, …]`（**从自己开始**），最多 `depth` 跳（默认 16）；
   读不到父 pid / 自环（`ppid === 当前`）/ 爬到 `ppid === 1` 即停（1 会进链，之后不再上溯）；非法 pid ⇒ `[]`。
-  消费方：`pi-session-registry#isDescendantProcess`（大小写/环检测/`pid===1` 短路仍在消费方）与 `mailbox-send` 的「本会话 pi 进程」上溯。
+  消费方：`pi-peer-agent` 的 `isDescendantProcess`（大小写/环检测/`pid===1` 短路仍在消费方）与 `mailbox-send` 的「本会话 pi 进程」上溯。
 - `homeDir(env?)`：家目录口径的唯一实现 —— `env.HOME` trim 后非空就用它，否则 `os.homedir()`。`agentDir()` / `expandHome()` 与各消费方共用这一处，不再各写本地 `() => os.homedir()`。
 - `expandHome(p, env?)`：`~` / `~/x` ⇒ `<home>/x`（`HOME` trim 后优先，否则 `os.homedir()`）。`~user/x`、
   非字符串、空串**原样返回**，不抛；`agentDir()` 与它共用同一个家目录口径。string 入参在 TS 侧通过 JSDoc

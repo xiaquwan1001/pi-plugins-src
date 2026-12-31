@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-29",
+  "updated": "2026-12-31",
   "note": "Curated catalog checked against workspaces, package manifests and registry lifecycle. Versions live in git / npm view / pi list.",
   "packages": [
     {
@@ -34,8 +34,7 @@
         "pi-plugin-kit",
         "pi-presence-contract",
         "pi-session-inject",
-        "pi-session-jsonl",
-        "pi-session-registry"
+        "pi-session-jsonl"
       ]
     },
     {
@@ -48,19 +47,6 @@
       ],
       "summary": "Message injection: zero-dependency lib for the single sendUserMessage call surface (option normalization, command channel, sync-throw wrapper, stale-context predicate).",
       "requires": []
-    },
-    {
-      "dir": "pi-source-gate",
-      "npm": "pi-source-gate",
-      "kind": "lib",
-      "tier": "lib",
-      "loadsAs": [
-        "lib"
-      ],
-      "summary": "Source gate: lib depending only on the zero-dependency pi-plugin-kit for takeover/allow.json (fail-closed parse with problem codes, workspace allow matching, allow-file path resolution, unattended-source gate).",
-      "requires": [
-        "pi-plugin-kit"
-      ]
     },
     {
       "dir": "pi-notify-core",
@@ -79,13 +65,16 @@
       "dir": "pi-sudo-gate",
       "npm": "pi-sudo-gate",
       "kind": "plugin",
-      "tier": "core",
+      "tier": "optional",
       "loadsAs": [
         "extension",
         "lib"
       ],
-      "summary": "Plugin-side sudo approval gate replacing hub Unix-socket sudo bridge: two-step ctx.ui confirm+input approval, fail-closed on deny/cancel/timeout/insecure transport, password never logged.",
-      "requires": []
+      "summary": "Explicit install only: interactive sudo approval. Do not combine with another sudo_exec provider.",
+      "requires": [],
+      "conflictsWith": [
+        "@pi-archimedes/sudo"
+      ]
     },
     {
       "dir": "pi-project-rules",
@@ -98,6 +87,7 @@
       ],
       "summary": "Project-local rules registry: schema/doc-hash validation, tool matchers, read-the-runbook gate, single-use human confirm, rules-surface write guard, snapshot/diff drift gate.",
       "requires": [
+        "pi-bash-guard",
         "pi-plugin-kit"
       ]
     },
@@ -206,21 +196,6 @@
       ]
     },
     {
-      "dir": "pi-session-registry",
-      "npm": "pi-session-registry",
-      "kind": "lib",
-      "tier": "lib",
-      "loadsAs": [
-        "lib"
-      ],
-      "summary": "Presence registry library (root/scan/liveness/labels/GC; extension body exported as pi-session-registry/extension, loaded via pi-mailbox). Not a standalone user package.",
-      "requires": [
-        "pi-plugin-kit",
-        "pi-presence-contract",
-        "pi-session-inject"
-      ]
-    },
-    {
       "dir": "pi-presence-contract",
       "npm": "pi-presence-contract",
       "kind": "lib",
@@ -253,10 +228,7 @@
         "tools"
       ],
       "summary": "Retired: legacy /reload queue kept for compatibility only. Do not enable on new deployments.",
-      "requires": [
-        "pi-plugin-kit",
-        "pi-session-inject"
-      ]
+      "requires": []
     },
     {
       "dir": "pi-undo",
@@ -302,9 +274,7 @@
         "pi-notify-core",
         "pi-plugin-kit",
         "pi-presence-contract",
-        "pi-session-jsonl",
-        "pi-session-registry",
-        "pi-source-gate"
+        "pi-session-jsonl"
       ],
       "needs": "a reachable pi-hub 0.87.0+ (GET/POST /v1/sessions + prompt); not needed for --peers or /peers"
     },
