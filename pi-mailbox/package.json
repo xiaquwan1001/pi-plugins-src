@@ -55,8 +55,8 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0",
-    "pi-agent-handoff": ">=0.18.0",
-    "pi-taskboard": ">=0.12.0"
+    "pi-agent-handoff": ">=0.19.0",
+    "pi-taskboard": ">=0.13.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {

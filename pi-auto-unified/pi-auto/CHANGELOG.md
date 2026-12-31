@@ -1,6 +1,9 @@
 # CHANGELOG
 
-## 待发布
+## 9.0.0 — 2026-12-31
+
+- **升级**：只加载 Auto 一个扩展，删除单列的 Timer、BG、Boot、Lease 入口。配套 Core 1.x 与已迁移的 Mailbox、Taskboard、Handoff。
+- 精简到线和短会话提醒，累计用量按需查询。
 
 - 可单独启用 `PI_AUTO_REDACT_TOOL_URLS=1`。保护最终工具输出与历史发送副本，不改变嵌套工具的本地计算。需配套含 `urlUserinfo` 的 Core。
 - 区分请求拒绝与会话停止；换叶提示未配对工具，提供只输出元数据的风险分叉检查。

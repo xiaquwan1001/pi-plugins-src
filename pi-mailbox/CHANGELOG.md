@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased — 2026-12-30（ARCH-04 认领过滤消费任务板新契约）
+## 0.21.0 — 2026-12-31
+
+- 等待箱改用 Auto Core 1.x 的 `/waiting`，认领过滤消费任务板新契约。
 
 - `pi-mailbox/tasks`（`CLAIMED_TASK_API_VERSION=2`）：`claimedTask` 只接受 `pi-taskboard/contract` 的当前有效认领
   （`valid:true`/`status:"active"`），保留 `observedAt`/`expiresAt`/`taskExpiresAt`/`status`/`matchedBy`；
@@ -15,7 +17,7 @@
   PID/procStart 正反例、仅历史 handoff、未来 schema/坏库 fail-open、旧路由与 spawn/wake 用法门回归。
 
 
-## 0.21.0 — 2026-12-30（breaking：附件白名单 A 类 hub 退役 + 台账锁下沉 kit）
+### 附件白名单变更与台账锁下沉
 
 - **BREAKING**：`src/attachments.ts#uploadsDirs` 删除旧 hub 私有 env `PI_HUB_UPLOAD_DIR` 与 `<home>/.cache/pi-hub/uploads` 旧根。
   白名单现在只有两种形态：`PI_MAILBOX_UPLOAD_DIRS` 设了 ⇒ 只认这些根（`path.delimiter` 多根）；否则 ⇒ 单根 `<agentDir>/uploads`。

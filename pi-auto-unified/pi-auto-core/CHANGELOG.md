@@ -1,10 +1,12 @@
 # CHANGELOG
 
-## 待发布
+## 1.0.0 — 2026-12-31
+
+- **不兼容变更**：判活契约 v5 只读；等待箱写入请改用 `/waiting`。不要单独升级有旧消费者的 Core，原环境请锁定 0.7.0 或整批升级。
 
 - `inspectContent` 新增独立 `urlUserinfo` 选项与命中计数，支持跨文本块、结构化输出和检查失败隔离。
 
-## 0.7.1 — 2026-12-30（重复能力下沉：等待锁与审计委托 pi-plugin-kit）
+### 等待锁与审计委托 pi-plugin-kit
 
 - `src/waiting-lock.mjs` 改为 `pi-plugin-kit` 文件锁的薄包装：token + 陈旧回收 + TOCTOU 复核算法不再本地实现。
   保留全部导出名（`WAITING_LOCK_STALE_MS` / `WAITING_LOCK_RETRIES` / `WAITING_LOCK_RETRY_DELAY_MS` / `waitingLockPath` /

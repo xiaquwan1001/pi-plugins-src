@@ -1,10 +1,12 @@
 # CHANGELOG
 
-## 未发布 — 交接后的完成通知
+## 0.14.0 — 2026-12-31
+
+- 使用 Hub sessions 接口；完成通知跟随已核实的交接。
 
 - `notifyOnDone` 订给派发者自己时，发送前用可选的 `pi-agent-handoff/contract` 的 `readHandoffRoute` 解析接手者。只发一次，审计保留原目标和实际目标；第三方收件人不变。
 
-## 未发布 — 2026-12-30（mailbox 新会话投递来源契约用例）
+### Mailbox 新会话投递来源契约
 
 - 新增 `test/mailbox-source-contract.test.mjs`：钉住 `--source mailbox` 无 `--allow`/allow.json 时 fail-closed `cwd_not_allowed`
   （零 hub 请求），以及带 `--allow` 时走当前 hub 通用 sessions API 建新会话 + 投 kickoff、stdout 单行 JSON 供

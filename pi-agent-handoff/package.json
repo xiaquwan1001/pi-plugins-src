@@ -63,7 +63,7 @@
     "typebox": "latest"
   },
   "dependencies": {
-    "pi-hub-client": ">=0.1.4",
+    "pi-hub-client": ">=0.1.7",
     "pi-plugin-kit": ">=0.6.21",
     "pi-session-inject": ">=0.1.0",
     "pi-auto-core": "^1.0.0"

@@ -1,6 +1,8 @@
 # Changelog
 
-## 未发布 — 2026-12-30（ARCH-05 交接审计降为历史上下文，批内单遍读取）
+## 0.19.0 — 2026-12-31
+
+- 采用 Auto Core 1.x 与 Hub sessions 接口；交接审计降为历史上下文，批内单遍读取。
 
 - 新增 `readHandoffRoute`，按工作区、订阅时间和连续换手记录为完成通知解析接手会话，成环时不返回收件人。
 - 只读契约新增 `readHandoffDeparture`，按原会话、工作区和时间窗核对成功交出动作。Hub 审计同时记录 `relation`，避免把 fork、spawn 或 relay 当成交接。
