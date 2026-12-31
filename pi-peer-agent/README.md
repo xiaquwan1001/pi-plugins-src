@@ -10,6 +10,8 @@
 运行期契约名（provider 符号、`PI_SESSION_SPAWN_*` / `PI_SPAWN_*`、状态目录、工具名 `spawn_peer_session`、
 命令 `/spawn`、`/peers`）**不跟包名走**：外部消费方与已有配额账本都按它们走路。
 
+**新建会话需要 pi-hub 0.87.0+**。用 `pi-peer-agent --capability --json` 检查可用性。只读 `--peers` 和 `--list` 不需要 Hub。
+
 **跨仓派活用它，别用 `subagent` 带外部 `cwd`**：子代理的会话永远归档在**父项目**的会话目录下
 （`sessions/<父项目>/<父会话>/<runId>/run-0/session.jsonl`，带 `parentSession` 链接），`cwd` 只改子进程
 工作目录、不改归档位置 —— 目标项目拿不到可 resume 的 agent（2026-12-13 P40pro → kirin-tool 就是这么丢的）。
@@ -113,39 +115,33 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
   的 `-p`/`json` 会话不写名册时：hub 给了 pid 就按 pid 退出兜底，既无 pid 又无名册条目则等
   `PI_SESSION_SPAWN_NOTIFY_TIMEOUT_MS` 到期记 `expired`（不发假完成通知）。
 
-## v1 的传输面（当前 hub：通用 sessions API；仅旧 hub 回退 legacy `/v1/handoff`）
+## v1 的传输面（pi-hub 0.87.0+）
 
-**当前 hub（0.87.0+，窄令牌已放行通用会话面）主路径**：探活 `GET /v1/sessions?live=1`（200 即可用）→
-建会话 `POST /v1/sessions {cwd, clientRequestId}` → 投 kickoff `POST /v1/sessions/:id/prompt {text, clientMessageId}`。
-本包不 abort 别人的会话（平级 spawn），主路径不依赖已删除的 `/v1/handoff`。
+只用通用会话 API：探活 `GET /v1/sessions?live=1` → 建会话 `POST /v1/sessions {cwd, clientRequestId}`
+→ 投 kickoff `POST /v1/sessions/:id/prompt {text, clientMessageId}`。平级 spawn 不会 abort 别人的会话。
+任何一步返回 403、404 或 405 都直接报错，不发第二次请求。
 
-- 头 `【pi:handoff:kickoff】 # <goal>` 由本包拼（与旧 hub 传输结果同形）；`brief` 字段仍是首轮 kickoff 正文
-  （默认文件指针；远端 hub 或写盘失败退回全文）。
+- 本包在 `text` 开头写入 `【pi:handoff:kickoff】 # <goal>` 和来源信息。`from` 用于标识来源、计算操作键和记账，不作为建会话参数传给 Hub。
 - **幂等归 Hub**：`clientRequestId` 和 `clientMessageId` 复用包含版本、来源、真实目录、目标与 kickoff 正文的操作键。创建窗口为 **60 秒**，消息窗口为 **同一会话内 10 分钟**，都是进程内缓存；重启、过期或淘汰后不能保证去重。`createDedupe` 与 `promptDedupe` 分别报告两阶段命中；通用接口缺字段不猜命中。
 - 若返回 `sessionCreated:true, promptFailed:true`，请先核对已建会话，不要重新发起创建。程序调用 `spawn()` 时可在**同一操作**上用返回的 `sessionId` 作为 `existingSessionId` 只重投 prompt；不要拿它改投其他目标。CLI 和工具没有这个参数。本地 ledger 不作幂等表。
-- **旧 hub 兼容（仅旧 hub）**：只有旧 hub 没有通用 `/v1/sessions` 路由（404/405），或旧版窄令牌还只放行
-  古早 handoff 路由（403）时，才回退 legacy `GET/POST /v1/handoff`（旧 `hub-handoff-r1` 冻结面：
-  `{cwd, brief, goal?, kind, stopOld:false, from?}`）。legacy 专属的 `kind` 映射
-  （`source ∈ {auto,handoff}` ⇒ `auto`；其余 ⇒ `tool`）、`404 from_not_found` / `409 old_busy` 掉 `from`
-  重试一次（结果带 `lineage:"dropped:old_busy"`）只在旧 hub 回退路径生效；`stopOld` 恒 `false`。
-- **brief 至少 40 字符**、至多 32 KiB（hub 契约）。短于 40 字符 ⇒ `invalid_input`，不偷偷 padding。
+- **brief 至少 40 字符**、至多 32 KiB（本包校验）。短于 40 字符 ⇒ `invalid_input`，不偷偷 padding。
 - **首轮 kickoff 统一为文件指针**（与 `pi-agent-handoff` 共用 `pi-plugin-kit` 的 `prepareKickoff`）：
   brief 全文归档到 `<agentDir>/state/session-spawn/briefs/<操作键前24>-<owner前8>.md`，投给 hub / 复用会话的
-  只是「文件在哪」的指针正文（首个 `【交接进度文件】` 行 + 绝对路径），不再把 brief 预注入新会话首轮 token。
+  只是「文件在哪」的指针正文（首个 `【交接进度文件】` 行 + 绝对路径），远端 Hub 或归档失败时改发全文。
 
 ## v1 明确**没有**的能力（别当成漏了，这是冻结口径）
 
 | 能力 | v1 | 原因 |
 |---|---|---|
-| `name` / `model` | ❌ ⇒ `invalid_input` | hub 建会话请求体没有这两个字段 |
+| `name` / `model` | ❌ ⇒ `invalid_input` | 本包不向 Hub 传这两个字段 |
 | `boot`（`PI_HUB_BOOT=1`） | ❌ ⇒ `invalid_input` | 同上：没有 env/位通道 |
 | `labels` / `role`（`PI_MAILBOX_LABELS`） | ❌ ⇒ `invalid_input` | 同上 |
-| `workScope`（kickoff 尾注） | ❌ ⇒ `invalid_input` | 头/尾注由 hub 决定；请把工作域写进 brief 正文 |
+| `workScope`（kickoff 尾注） | ❌ ⇒ `invalid_input` | 本包不添加工作域尾注；请把工作域写进 brief 正文 |
 | 子进程 env 注入（`PI_SESSION_SPAWN_*`） | ❌ `capability().envInjection === false` | hub 拉起的子进程不接受调用方 env（真话，不是假绿） |
 | 本地传输（tmux / 自养 rpc supervisor） | ❌ `not-implemented` | 退役方案不复活；P2 |
 | 本地幂等闸（`--dedupe-key` / `--accept-dedupe`） | ❌ 已删 | 幂等归 hub，插件不做第二层判据 |
 
-给了被禁参数就是**用法错**（exit 2），文案是「v1 不支持（hub handoff 无此通道），见 PLAN §10 P2」（历史文案保留）。
+给了被禁参数就是**用法错**（exit 2），提示「v1 不支持，见 PLAN §10 P2」。
 不做静默忽略——静默忽略会让调用方以为 `name`/`labels` 生效了。
 
 ## 判定链（一次 `spawn` 的固定顺序，纯函数）
@@ -161,7 +157,7 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
    投递失败 ⇒ `mailbox_missing`/`mailbox_failed`/`timeout`，**不**退化成新建（且回滚刚写的归档文件，失败路径零残留）。
 4. **配额闸**：同 cwd 活 peer ≥ `PI_SPAWN_MAX_PEERS_PER_CWD`（默认 0 = 不限制）⇒ `too_many_peer`；
    本小时全局 spawn ≥ `PI_SPAWN_MAX_PER_HOUR`（默认 0 = 不限制）⇒ `quota`。
-5. **传输闸**：当前 hub 通用面可达 ⇒ `POST /v1/sessions` → prompt；不可达/无可用面 ⇒ `hub_unreachable` / `hub_too_old`（旧 hub 才回退 legacy `/v1/handoff`）。
+5. **传输闸**：探活成功后建会话、投 prompt。不可达、权限拒绝和缺少端点分别报错，见下表。
 6. **落账**：成功才写 `state/session-spawn/spawns/<sessionId>.json` + `audit.log` 一行。
    **失败路径零写盘**（阴性控制：hub 不可达时连状态目录都不出现）。
 
@@ -173,13 +169,12 @@ spawn 账本目标；没有目标的文件指针可回退到本包账本对应�
 |---|---|---|
 | `429 too_many_live`（`MAX_LIVE` 满额） | `too_many_live` | `true` |
 | `409 session_locked` | `session_locked` | `false`（「别抢」） |
-| `409 old_busy`（旧 hub legacy 带了 `from`） | 不带 `from` 重试一次（成功时结果带 `lineage:"dropped:old_busy"`） | — |
-| `409 old_busy`（没带 `from`）/ `409 prompt_rejected` | 原码保留 | `true`（对端暂时忙） |
-| `400 brief_too_short` / `brief_too_large`（旧 hub legacy） | `invalid_input` | `false` |
+| `409 old_busy` / `409 prompt_rejected` | 原码保留 | `true`（对端暂时忙） |
+| `400 brief_too_short` / `brief_too_large` | `invalid_input` | `false` |
 | `400 cwd_missing` | `cwd_missing` | `false` |
-| `404 from_not_found`（旧 hub legacy） | 不带 `from` 重试一次 | — |
-| `404`/`405`（通用面与旧 fallback 都不存在） | `hub_too_old` | — |
-| 连不上 / `401` / 坏 JSON / 403 且旧 fallback 已删 | `hub_unreachable` | `true` |
+| `403`（会话令牌权限不足） | `session_token_forbidden` | `false` |
+| `404` / `405`（缺少通用端点） | `hub_too_old` | `false` |
+| 连不上 / `401` / 创建响应不是 JSON | `hub_unreachable` | `true` |
 
 ## CLI
 
@@ -196,7 +191,7 @@ pi-peer-agent --peers [--cwd DIR] [--parent-session ID] [--json]
 
 - `--json` 时 stdout **只有一行** `JSON.stringify(result)`，其余日志进 stderr。
 - `--dry-run` 只跑判定链，返回 `{ok:true, dryRun:true, plan, depth}`，不探测传输、不建会话、不写盘。
-- 退出码：`0` 成功（含 hub 幂等命中）/ `2` 用法 / `3` 前置不满足（白名单、配额、深度）/
+- 退出码：`0` 成功（含 hub 幂等命中）/ `2` 用法 / `3` 前置不满足（白名单、配额、深度、令牌权限）/
   `4` 环境不可用（hub 不可达、hub 太老、internal）。
 - `--list` 的 `live` 是「presence 里还能看到这个 sessionId」的只读读数，不额外发请求。
 
@@ -222,7 +217,7 @@ depth 只在真的 spawn 一次时 +1。
 
 `reason` 词表冻结（调用方只写日志、不按字符串分支）：`invalid_input` / `cwd_missing` /
 `cwd_not_allowed` / `no-transport` / `too_many_peer` / `quota` / `depth_exceeded` / `dedupe` /
-`too_many_live` / `prompt_rejected` / `session_locked` / `hub_unreachable` / `hub_too_old` / `internal`。
+`too_many_live` / `prompt_rejected` / `session_locked` / `session_token_forbidden` / `hub_unreachable` / `hub_too_old` / `internal`。
 （`dedupe` 留在词表里兼容旧调用方，v1 不再产生它：幂等命中是 `ok:true, dedupe:true`。）
 
 ## 进程内 provider
@@ -302,7 +297,7 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
 1. **本地传输**（tmux / 自养 rpc supervisor）——hub 掉线时不再是唯一失败面。
 2. **`reuseLive` 上 hub**（显式 `reuseLive:true`，命中不广播 `session_added`）——现在的复用是本地
    presence 判定 + `mailbox-send` 投递。
-3. **`boot-sessions.json` 扩 `labels`/`role`** 与 `name`/`model`/`prefix` 字段——v1 的 handoff 没有这些通道。
+3. **`boot-sessions.json` 扩 `labels`/`role`** 与 `name`/`model`/`prefix` 字段——本包 v1 不支持这些参数。
 4. **子进程 env 注入**（`PI_SESSION_SPAWN_*` / `PI_HUB_BOOT` / `PI_MAILBOX_LABELS`）——
    `src/env.mjs` 的 `buildChildEnv()` 已写好形状，v1 **不调用**它。
 
@@ -315,7 +310,8 @@ presence 与 `allow.json` 都是**只读**；复用路径的投递**只经 `mail
 - **零写盘是阴性控制**：传输前失败（判定/探活/复用投递失败）连状态目录都不出现（复用失败会回滚刚建的归档）；
   成功才写 `<agentDir>/state/session-spawn/`（`briefs/*.md`、`spawns/<sessionId>.json` 账本、`audit.log`
   一行/次；`peer-notices/<pid>/*.json` 仅在通报开关开启时写）。
-- **常见 reason 对应关系**：`hub_unreachable` / `hub_too_old` = hub 不可达或没有可用传输面（当前 hub 看 `/v1/sessions`；旧 hub 才回退看 `/v1/handoff`）；
+- **常见 reason 对应关系**：`hub_unreachable` 检查连接和认证；`session_token_forbidden`（403）检查会话令牌对相应端点的权限；
+  `hub_too_old`（404/405）检查 Hub 地址、版本和 `/v1/sessions` 路由；
   `cwd_not_allowed` = 无值守来源没 `--allow` 且 `allow.json` 缺文件（fail-closed 全关）；
   `too_many_peer` / `quota` / `depth_exceeded` = 配额与递归闸；`invalid_input` 含 brief < 40 字符或 > 32 KiB；
   `mailbox_missing` / `mailbox_failed` / `timeout` = 复用路径投递失败（不退化成一个新会话）；
@@ -338,11 +334,3 @@ pi install npm:pi-peer-agent
 ```
 
 依赖 `pi-session-jsonl@>=0.2.0`（会话只读解析）、`pi-plugin-kit@>=0.6.21`、`pi-notify-core@>=0.2.0`（通知事件/出口底座：完成通知 + 复用投递的事件/plan/argv 拼装、queued 回执解析与失败词表统一由它提供）；peer 是宿主 `@earendil-works/pi-coding-agent`（≥1.8.0）与 `typebox`。
-
-
-## hub 传输（0.9.0+）
-
-当前 hub（0.87.0+，窄令牌可调通用会话面）主传输走通用 hub API：探活 `GET /v1/sessions?live=1`，建会话+投
-kickoff 走 `POST /v1/sessions` → `POST /v1/sessions/:id/prompt`（带幂等键；kickoff 文本与旧 handoff 同形 ——
-文件指针也是同一个 `brief` 字段），主路径不依赖已删除的 `/v1/handoff`。**仅旧 hub**（通用端点 404/405，或旧版
-窄令牌 403）才自动回退旧 `GET/POST /v1/handoff`，错误词表与重试逻辑不变。

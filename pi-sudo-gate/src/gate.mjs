@@ -65,12 +65,11 @@ function explicitTransportSource(opts) {
 }
 
 /**
- * 传输门判据（与 hub `bridgePasswordTransportAllowed` 同口径的插件侧版本）：
+ * 传输门判据：
  * TLS（显式 `tls:true` / `https:` URL）或本机直连（显式 `local:true` / 回环 URL）或显式逃生阀；
  * 其余一律拒绝（fail-closed）。
  *
- * 传输信息优先取**显式传入**的 `url` / `origin` / `host`（扩展可从 `ctx` / options 给出）；
- * 环境变量仅作兼容回退（`PI_HUB_URL` 为旧 hub 场景保留）。两边都没有 ⇒ `unknown_transport`（拒绝）。
+ * 传输信息只取**显式传入**的 `url` / `origin` / `host`（扩展可从 `ctx` / options 给出）；没有来源 ⇒ `unknown_transport`（拒绝）。
  *
  * @param {{tls?:boolean, local?:boolean, url?:string, origin?:string, host?:string,
  *   env?:NodeJS.ProcessEnv, allowPlaintext?:boolean}} [opts]
@@ -82,9 +81,7 @@ export function isSecureTransport(opts = {}) {
 	if (opts.allowPlaintext === true) return { allowed: true, reason: "allow_plaintext" };
 	const env = opts.env ?? {};
 	if (String(env.PI_SUDO_GATE_ALLOW_PLAINTEXT ?? "") === "1") return { allowed: true, reason: "allow_plaintext" };
-	const urlText =
-		explicitTransportSource(opts) ||
-		(typeof env.PI_HUB_URL === "string" ? env.PI_HUB_URL.trim() : "");
+	const urlText = explicitTransportSource(opts);
 	if (urlText) {
 		let parsed;
 		try {

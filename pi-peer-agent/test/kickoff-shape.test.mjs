@@ -33,23 +33,23 @@ test("A11 首轮 body 是文件指针：brief 全文落盘、正文不进 body�
 		const result = await spawn({ cwd, kickoff: brief, source: "cli", goal: "接好 B 包" }, { env });
 		assert.equal(result.ok, true);
 
-		const posted = hub.requests.find((request) => request.method === "POST");
-		assert.match(posted.body.brief, /^【交接进度文件】/);
-		assert.equal(posted.body.brief.includes(brief), false, "brief 正文不预注入首轮 token");
-		assert.equal(posted.body.brief.includes("npm test -w pi-mailbox"), false, "验收/待办也不抄进指针");
-		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		const posted = hub.requests.find((request) => request.path.endsWith("/prompt"));
+		assert.match(posted.body.text, /^【交接进度文件】/m);
+		assert.equal(posted.body.text.includes(brief), false, "brief 正文不预注入首轮 token");
+		assert.equal(posted.body.text.includes("npm test -w pi-mailbox"), false, "验收/待办也不抄进指针");
+		const pointer = posted.body.text.match(/^  (.+)$/m)?.[1];
 		assert.ok(pointer && fs.existsSync(pointer), "指针必须指向真的文件");
 		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief), "全文一个字不少地落在盘上");
 		assert.equal(result.briefFile, pointer);
 		assert.equal(result.kickoffMode, "pointer");
 		assert.equal(
-			posted.body.brief.includes("【pi:session-spawn"),
+			posted.body.text.includes("【pi:session-spawn"),
 			false,
 			"v1 不再自带标签（头由 hub 拼）",
 		);
-		assert.equal(posted.body.goal, "接好 B 包");
+		assert.match(posted.body.text, /目标：接好 B 包/);
 		// 工作域由调用方自己写进 brief：没有 `[--- 工作域：…]` 尾注。
-		assert.equal(posted.body.brief.includes("[--- 工作域"), false);
+		assert.equal(posted.body.text.includes("[--- 工作域"), false);
 	} finally {
 		await hub.close();
 		iso.cleanup();

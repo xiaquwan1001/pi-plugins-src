@@ -33,12 +33,8 @@ node scripts/check-catalog.mjs --check                   # 核对仓内目录
 | `pi-session-jsonl` | `pi-session-jsonl` | 会话 JSONL 只读解析库（L1，零 runtime 依赖、零宿主 import）：行/文本解析、header 发现、活跃分支/尾信号/compaction、.gz 透明、UTF-8 边界截断、尾窗体检、摘要归约、目录列举/布局；不含写/修复/owner/claim/锁与汇报选择策略；供 pi-last-report / pi-session-integrity 消费… |
 | `pi-session-registry` | `pi-session-registry` | 在线名册（presence）库（唯一实现，内部依赖；writer 入口由 pi-mailbox 加载… |
 | `pi-presence-contract` | `pi-presence-contract` | 在线名册（presence）契约库（L1，零 runtime 依赖、零宿主 import）：根/路径、字段与版本、心跳、pid/procStart 判活、labels、GC 判据、原子写、读面；供 pi-session-registry / pi-mailbox / pi-peer-agent 与外部 wechat-gateway 共用… |
-| [pi-auto](pi-auto-unified/pi-auto/README.md) | `pi-auto-unattended` | 会话内 loop、开机简报与交接；[声明式模型策略](pi-auto-unified/pi-auto/docs/model-policy.md) 默认对 Astra / Sol 计数和提醒，本地守卫默认关（[守卫侵入面审查](docs/astra-guard-review.md)）；[独立启动器](pi-auto-unified/autostart/README.md) 按目录自启，不依赖 Hub。 |
-| `pi-auto-unified/pi-auto-bg` | `pi-auto-bg` | 后台命令（独立 L2 插件包）：auto_bg 起与 pi 脱离的长命令，rc 落盘即带日志尾叫醒归属会话；超时保底（默认 6h，procStart 身份核对后杀进程组）；按 sessionId/origin 归属与结单留档… |
-| `pi-auto-unified/pi-auto-timer` | `pi-auto-timer` | 会话内计时器（独立 L2 插件包）：auto_timer set/list/cancel + /timer；相对时长最长 7 天，按 sessionId/origin 归属，fork/交棒收养、reload/resume 继承… |
-| `pi-auto-unified/pi-auto-core` | `pi-auto-core` | pi-auto 家族共享运行时与 `pi-auto-core/model-policy` 纯判据（L1 库，非扩展）：autoRoot/statePath/audit、AutoState/readState/writeState/pruneDeadSessionStates… |
-| `pi-auto-unified/pi-auto-lease` | `pi-auto-lease` | 等待件会话保活，优先注册宿主后台工作，回退 HTTP 心跳（内部依赖；入口由 pi-auto-unattended 的 lease 薄入口加载… |
-| `pi-auto-unified/pi-auto-boot` | `pi-auto-boot` | 开机简报实现库（内部依赖；入口由 pi-auto-unattended 的 boot 薄入口加载，不在 pi list 单列）：PI_BOOT=1 + startup 认领 INBOX（rename CAS）+ 指针首轮简报；/boot-inbox TUI 命令（status/set/clear/pointers）… |
+| [pi-auto](pi-auto-unified/pi-auto/README.md) | `pi-auto-unattended` | 会话内 loop、交接提醒、计时器、后台命令、开机简报与宿主保活共用一个入口；[模型策略](pi-auto-unified/pi-auto/docs/model-policy.md)默认对 Astra / Sol 计数和提醒。[独立启动器](pi-auto-unified/autostart/README.md)按目录自启，不依赖 Hub。 |
+| [pi-auto-core](pi-auto-unified/pi-auto-core/README.md) | `pi-auto-core` | 纯 Node 库：会话状态、策略、调度、只读判活契约 v5 和独立的等待箱写入口。 |
 | `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
 | `web-search` | `pi-web-search-local` | pi 薄适配包（通用核心拆到独立仓 web-search-core）：多后端联网搜索/抓取（扩展与 MCP 共用核心实现：Firecrawl/Brave/Exa/Tavily/Brig… |
 | `pi-reload-queue` | `pi-reload-queue` | 已退役（DEPRECATED：不再改活跃工具面，已从 settings.json 移除，不再加载）；原职责把「忙时想 /reload」的意图排队（/reload-later、/rl、ctrl+shift+r、reload_runtime… |

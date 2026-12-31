@@ -16,7 +16,7 @@
 //   C25–C28 registry↔package.json / CI 矩阵↔workspaces / presence 列表同式 / 名册入口唯一
 //   C29 next/*.json marker 形状↔handoff-watch（纯函数在 `tests/contracts/contract-c29.mjs`）
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
-//   C35 lease hub 端点解析 env 口径（`pi-auto-lease#resolveLeaseEndpoint` ↔ C33 resolver 对拍）
+//   C35 presence ↔ kit 行为对拍
 //   C38 hub 插件依赖闭包（mailbox/integrity 两契约及其传递库）host peer 全 optional，且纯 Node 契约入口无 host import
 //   C41 会话认领任务只读契约（taskboard 当前认领、handoff 历史上下文与 --avoid-claimed 路由）
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
@@ -129,7 +129,7 @@ const EXTERNAL_PKG_CANDIDATES = {
 	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), ...npmPackageDirs("pi-hub-client")],
 };
 /** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
-const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core", "pi-auto-bg": "pi-auto-unified/pi-auto-bg", "pi-auto-boot": "pi-auto-unified/pi-auto-boot", "pi-auto-timer": "pi-auto-unified/pi-auto-timer", "pi-auto-lease": "pi-auto-unified/pi-auto-lease" };
+const MOVED_PACKAGE_PREFIX = { "pi-auto": "pi-auto-unified/pi-auto", "pi-auto-core": "pi-auto-unified/pi-auto-core" };
 /**
  * 邻仓外部包（已迁出 pi-plugins workspace）：返回第一个存在的候选目录，全缺返回 undefined。
  * 只在候选目录全缺时由调用方走 SKIP；目录在但内容/形状不对仍归 FAIL（不误跳真红）。
@@ -549,8 +549,8 @@ function checkAutoUnits() {
 		}
 	}
 	const entries = json("pi-auto/package.json")?.pi?.extensions;
-	// pi-auto-unattended 是用户可见的功能包：主入口 + boot + lease 三个薄入口（设计定稿 2026-12-24）。
-	const expectedEntries = ["./extensions/pi-auto.ts", "./extensions/pi-auto-boot.ts", "./extensions/pi-auto-lease.ts"];
+	// pi-auto-unattended 是用户可见的功能包：单入口装配全部单元。
+	const expectedEntries = ["./extensions/pi-auto.ts"];
 	if (!Array.isArray(entries) || JSON.stringify(entries) !== JSON.stringify(expectedEntries)) {
 		problems.push(`pi.extensions=${JSON.stringify(entries)}（应为 ${JSON.stringify(expectedEntries)}）`);
 	}
@@ -1991,39 +1991,19 @@ async function checkHubHttpTransport() {
 		}
 		if (narrowPeerSeen.some((url) => url.includes("/v1/handoff"))) fail("peer 窄令牌主路径不应请求 /v1/handoff");
 
-		// 3. 旧 hub 回退（阴性控制/兼容）：通用端点不可用（404）⇒ 才回退 legacy /v1/handoff，
-		//    from_not_found 掉 from 重试一次 + 超时信号 + 401/坏 JSON 词表。
-		const postBodies = [];
-		const peerRetryUrls = [];
-		const peerRetry = await peer.hubSpawn(
-			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
-			{
-				cwd: "/p",
-				brief: "x".repeat(60),
-				source: "cli",
-				from: "parent-abc",
+		// 3. The sessions endpoint is authoritative, including permission and version errors.
+		for (const status of [403, 404, 405]) {
+			const urls = [];
+			const result = await peer.hubSpawn({ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" }, {
+				cwd: "/p", brief: "x".repeat(60), source: "cli",
 				fetchImpl: async (url, init) => {
-					peerRetryUrls.push(url);
+					urls.push(url);
 					if (!(init.signal instanceof AbortSignal)) fail("peer hubSpawn 必须继续挂 AbortSignal");
-					if (url.endsWith("/v1/sessions")) {
-						return jsonResponse(404, { error: { code: "not_found", message: "old hub" } });
-					}
-					const body = JSON.parse(init.body);
-					postBodies.push(body);
-					return body.from
-						? jsonResponse(404, { error: { code: "from_not_found", message: "no such session" } })
-						: jsonResponse(201, { id: "sess-c34" });
+					return jsonResponse(status, { error: { code: "denied" } });
 				},
-			},
-		);
-		if (peerRetry.ok !== true || peerRetry.sessionId !== "sess-c34" || peerRetry.lineage !== "dropped:from_not_found") {
-			fail("peer from_not_found 掉 from 重试分支漂移");
-		}
-		if (peerRetryUrls[0] !== `${BASE}/v1/sessions` || peerRetryUrls[1] !== `${BASE}/v1/handoff`) {
-			fail(`peer 主传输/回退 URL 漂移：${peerRetryUrls.join(",")}`);
-		}
-		if (postBodies.length !== 2 || postBodies[0].from !== "parent-abc" || "from" in postBodies[1]) {
-			fail("peer 掉 from 重试请求体漂移");
+			});
+			if (result.ok || result.reason !== (status === 403 ? "session_token_forbidden" : "hub_too_old") ||
+				urls.length !== 1 || urls[0] !== BASE + "/v1/sessions") fail("peer sessions 拒绝语义漂移: " + status);
 		}
 		const peerDenied = await peer.hubSpawn(
 			{ url: BASE, token: "narrow", tokenSource: "PI_HUB_TOKEN" },
@@ -2045,104 +2025,45 @@ async function checkHubHttpTransport() {
 	}
 
 	if (problems.length === 0) {
-		ok(id, "hubFetchJson/hubErrorOf/HUB_PATHS + 当前 hub 窄令牌主路径（零 /v1/handoff）+ handoff（无超时/401/非 JSON）+ 旧 hub 回退（掉 from 重试/超时信号/401）全过");
+		ok(id, "hubFetchJson/hubErrorOf/HUB_PATHS + 当前 hub 窄令牌主路径（零 /v1/handoff）+ handoff（无超时/401/非 JSON）+ peer（无回退/超时信号/401）全过");
 	} else {
 		bad(id, problems.slice(0, 4).join(" | "));
 	}
 }
 
-/**
- * C35：lease 的 hub 端点解析纳入契约对拍 —— `pi-auto-lease/src/lease.ts#resolveLeaseEndpoint`。
- *
- * lease 的 env 口径：`PI_HUB=1` + `PI_HUB_URL` + `PI_HUB_TOKEN` 三件套齐全且 URL 是 http(s) 才成立；
- * URL 去首尾空白与尾斜杠、token 去首尾空白。与 C33 的两个 resolver 在「显式 PI_HUB_URL + PI_HUB_TOKEN」
- * 的 env 下对拍（同一 URL 归一 + 同一令牌），其余分支用阴性控制钉住（缺一 / 非 1 / 非 http(s) / 坏 URL）。
- */
-async function checkLeaseEndpoint() {
-	const id = "C35 lease hub 端点解析 env 口径（与 C33 resolver 对拍 + 阴性控制）";
-	let lease;
-	let handoffHub;
-	let peerHub;
+/** C35: keep the standalone presence library independent; compare its externally observable primitives. */
+async function checkPresenceParity() {
+	const id = "C35 presence ↔ kit 行为对拍";
+	const presence = await import("../../pi-presence-contract/index.mjs");
+	const kit = await import("../../pi-plugin-kit/index.mjs");
+	const { default: assert } = await import("node:assert/strict");
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "presence-parity-"));
 	try {
-		[lease, handoffHub, peerHub] = await Promise.all([
-			importTs("pi-auto-lease/src/lease.ts"),
-			importTs("pi-agent-handoff/src/providers/hub.ts"),
-			importTs("pi-peer-agent/src/transports/hub.mjs"),
-		]);
-	} catch (error) {
-		bad(id, `import 失败: ${short(error)}`);
-		return;
-	}
-	const problems = [];
-	if (typeof lease?.resolveLeaseEndpoint !== "function") problems.push("pi-auto-lease/src/lease.ts 未导出 resolveLeaseEndpoint");
-	if (typeof handoffHub?.resolveHubEndpoint !== "function") problems.push("handoff hub.ts 未导出 resolveHubEndpoint");
-	if (typeof peerHub?.resolveHubEndpoint !== "function") problems.push("peer-agent hub.mjs 未导出 resolveHubEndpoint");
-	if (problems.length > 0) {
-		bad(id, problems.join(" | "));
-		return;
-	}
-
-	const key = (value) =>
-		value === undefined ? "undefined" : JSON.stringify({ url: value.url, token: value.token });
-	const cases = [
-		[
-			"三件套齐全 ⇒ 端点",
-			{ PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "t" },
-			{ url: "http://127.0.0.1:6768", token: "t" },
-		],
-		[
-			"URL 尾斜杠/空白 + token 空白归一",
-			{ PI_HUB: "1", PI_HUB_URL: "  http://127.0.0.1:6768///  ", PI_HUB_TOKEN: " tok " },
-			{ url: "http://127.0.0.1:6768", token: "tok" },
-		],
-		[
-			"https 放行",
-			{ PI_HUB: "1", PI_HUB_URL: "https://hub.local/", PI_HUB_TOKEN: "t" },
-			{ url: "https://hub.local", token: "t" },
-		],
-		["缺 PI_HUB", { PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "t" }, undefined],
-		["PI_HUB 非 1", { PI_HUB: "0", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "t" }, undefined],
-		["缺 PI_HUB_URL", { PI_HUB: "1", PI_HUB_TOKEN: "t" }, undefined],
-		["缺 PI_HUB_TOKEN", { PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768" }, undefined],
-		["空白 token", { PI_HUB: "1", PI_HUB_URL: "http://127.0.0.1:6768", PI_HUB_TOKEN: "   " }, undefined],
-		["非 http(s)", { PI_HUB: "1", PI_HUB_URL: "file:///tmp/x", PI_HUB_TOKEN: "t" }, undefined],
-		["坏 URL", { PI_HUB: "1", PI_HUB_URL: "not a url", PI_HUB_TOKEN: "t" }, undefined],
-	];
-	for (const [label, env, want] of cases) {
-		const got = lease.resolveLeaseEndpoint(env);
-		if (key(got) !== key(want)) problems.push(`${label}: lease=${key(got)} want=${key(want)}`);
-	}
-
-	// 与 C33 resolver 对拍：只给「显式 http(s) URL + token」的 env（C33 无 PI_HUB 门，可回退 listen.json/回环），
-	// 配置目录指向空临时目录，避免本机 listen.json/token 干扰。
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "contract-lease-endpoint-"));
-	try {
-		for (const [label, url, token] of [
-			["回环", "http://127.0.0.1:6768", "narrow-tok"],
-			["尾斜杠 + 空白", "http://hub.example.test:8080///", " tok "],
-			["https", "https://hub.local/", "t2"],
-		]) {
-			const env = { PI_HUB_CONFIG_DIR: dir, PI_HUB_URL: url, PI_HUB_TOKEN: token };
-			const leaseGot = lease.resolveLeaseEndpoint({ PI_HUB: "1", ...env });
-			const handoffGot = handoffHub.resolveHubEndpoint(env);
-			const peerGot = peerHub.resolveHubEndpoint(env);
-			if (!leaseGot) {
-				problems.push(`${label}: lease 未解析出端点`);
-				continue;
-			}
-			if (handoffGot?.url !== leaseGot.url) problems.push(`${label}: url lease=${leaseGot.url} handoff=${handoffGot?.url}`);
-			if (peerGot?.url !== leaseGot.url) problems.push(`${label}: url lease=${leaseGot.url} peer=${peerGot?.url}`);
-			if (handoffGot?.token !== leaseGot.token) problems.push(`${label}: token lease=${leaseGot.token} handoff=${handoffGot?.token}`);
-			if (peerGot?.token !== leaseGot.token) problems.push(`${label}: token lease=${leaseGot.token} peer=${peerGot?.token}`);
+		assert.deepEqual(Object.keys(json("pi-presence-contract/package.json").dependencies ?? {}), []);
+		const env = { HOME: root };
+		for (const p of ["~", "~/state", "relative", root, "~someone"]) {
+			assert.equal(presence.expandHome(p, env), kit.expandHome(p, env), p);
 		}
-	} finally {
-		fs.rmSync(dir, { recursive: true, force: true });
-	}
-
-	if (problems.length === 0) ok(id, `${cases.length} 组 env 口径 + 3 组与 handoff/peer-agent resolver 对拍一致`);
-	else bad(id, problems.slice(0, 4).join(" | "));
+		for (const pid of [process.pid, 99999999]) {
+			const start = kit.procStart(pid);
+			assert.equal(presence.readProcStart(pid), start);
+			for (const identity of [undefined, start, "not-this-process"]) {
+				assert.equal(presence.pidAlive(pid, identity), kit.pidAlive(pid, identity));
+			}
+		}
+		const file = path.join(root, "kit.json");
+		for (const revision of [1, 2]) {
+			const payload = { pid: process.pid, cwd: root, heartbeatAt: new Date().toISOString(), revision };
+			assert.ok(kit.writeJsonAtomic(file, payload, { mode: 0o644 }));
+			const dest = presence.writePresenceFile(process.pid, payload, root);
+			assert.deepEqual(kit.readJson(dest), kit.readJson(file));
+			assert.equal(fs.statSync(dest).mode, fs.statSync(file).mode);
+			assert.equal(kit.fileMtimeMs(dest), fs.statSync(dest).mtimeMs);
+		}
+		ok(id, "独立零依赖；HOME/展开、pid/starttime、写入与覆盖、权限与读取一致");
+	} catch (error) { bad(id, short(error)); }
+	finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
-
 
 /**
  * C38：hub 侧安装面只消费插件契约，不能因宿主 peer 自动装出整套 pi-coding-agent / LLM SDK。
@@ -2158,8 +2079,6 @@ async function checkHubPluginPeerOptional() {
 		"pi-mailbox": "pi-mailbox",
 		"pi-session-integrity": "pi-session-integrity",
 		"pi-auto-unattended": "pi-auto-unified/pi-auto",
-		"pi-auto-boot": "pi-auto-unified/pi-auto-boot",
-		"pi-auto-lease": "pi-auto-unified/pi-auto-lease",
 		"pi-auto-core": "pi-auto-unified/pi-auto-core",
 		"pi-session-registry": "pi-session-registry",
 		"pi-presence-contract": "pi-presence-contract",
@@ -2186,9 +2105,11 @@ async function checkHubPluginPeerOptional() {
 			if (!optional) problems.push(`${name}: 宿主 peer ${peer} 未标 optional（会触发 npm 自动安装 pi/LLM SDK）`);
 		}
 	}
+	if (Object.keys(manifests.get("pi-auto-core")?.manifest.dependencies ?? {}).join() !== "pi-plugin-kit") problems.push("pi-auto-core 只依赖 pi-plugin-kit");
 	const contracts = [
 		["pi-mailbox", "./contract"],
 		["pi-session-integrity", "./core"],
+		...[".", "./contract", "./waiting", "./state", "./policy", "./schedule", "./ports", "./model-policy", "./next-marker"].map(sub => ["pi-auto-core", sub]),
 	];
 	for (const [name, subpath] of contracts) {
 		const info = manifests.get(name);
@@ -2200,8 +2121,10 @@ async function checkHubPluginPeerOptional() {
 	}
 	const importRe = /(?:^|[\s;])(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm;
 	const seen = new Set();
+	const stack = new Set();
 	const visitFile = (file, from) => {
 		const abs = path.resolve(file);
+		if (stack.has(abs) && abs.includes("/pi-auto-core/")) problems.push(`Auto core cycle: ${from} → ${path.relative(ROOT, abs)}`);
 		if (seen.has(abs)) return;
 		seen.add(abs);
 		let source;
@@ -2211,6 +2134,7 @@ async function checkHubPluginPeerOptional() {
 			problems.push(`${from}: import 目标不可读 ${path.relative(ROOT, abs)}（${short(error)}）`);
 			return;
 		}
+		stack.add(abs);
 		for (const match of source.matchAll(importRe)) {
 			const spec = match[1];
 			if (spec.startsWith("node:") || spec.startsWith("./") || spec.startsWith("../")) {
@@ -2245,6 +2169,7 @@ async function checkHubPluginPeerOptional() {
 			}
 			visitFile(path.join(targetInfo.dir, rel), path.relative(ROOT, abs));
 		}
+		stack.delete(abs);
 	};
 	for (const [name, subpath] of contracts) {
 		const info = manifests.get(name);
@@ -2801,7 +2726,7 @@ const checks = [
 	["C32", checkNoWildcardExports],
 	["C33", checkHubEndpointResolvers],
 	["C34", checkHubHttpTransport],
-	["C35", checkLeaseEndpoint],
+	["C35", checkPresenceParity],
 	["C38", checkHubPluginPeerOptional],
 	["C39", checkNotifyCoreSingleExit],
 	["C40", checkSessionJsonlSingle],

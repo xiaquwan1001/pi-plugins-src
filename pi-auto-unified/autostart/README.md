@@ -11,7 +11,7 @@
    /srv/project two
    ```
 
-2. 在每个项目准备首轮任务。长期入口：把任务说明写入项目的 `WORK.md`，在 `.pi/boot/pointers` 写一行 `WORK.md`；一次性任务：用 `/boot-inbox set 任务内容` 写入 `.pi/boot/INBOX.md`（24 小时内有效，认领后归档）。没有有效简报只开终端，不发模型请求。详见[开机简报](https://github.com/xiaquwan1001/pi-plugins-src/tree/main/pi-auto-unified/pi-auto-boot#readme)。
+2. 在每个项目准备首轮任务。长期入口：把任务说明写入项目的 `WORK.md`，在 `.pi/boot/pointers` 写一行 `WORK.md`；一次性任务：用 `/boot-inbox set 任务内容` 写入 `.pi/boot/INBOX.md`（24 小时内有效，认领后归档）。没有有效简报只开终端，不发模型请求。详见[开机简报](../pi-auto/README.md#开机简报)。
 
 3. 预览目录并启用下次自启（不立刻跑任务）：
 

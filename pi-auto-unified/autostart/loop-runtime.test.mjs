@@ -9,7 +9,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { loadExtension, makeAgentDir } from "../../pi-agent-handoff/test/harness.mjs";
 import auto from "../pi-auto/extensions/pi-auto.ts";
-import boot from "../pi-auto-boot/extensions/pi-auto-boot.ts";
 import { waitFor } from "../pi-auto/test/helpers.mjs";
 
 function reply(model, part) {
@@ -55,7 +54,7 @@ test("boot → two loop messages → session_handoff → replacement kickoff →
 		];
 		const create = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
 			const services = await createAgentSessionServices({ cwd, agentDir,
-				resourceLoaderOptions: { extensionFactories: [auto, boot, handoff.default] },
+				resourceLoaderOptions: { extensionFactories: [auto, handoff.default] },
 			});
 			services.modelRuntime.streamSimple = (model, context) => {
 				const part = script[calls.length];

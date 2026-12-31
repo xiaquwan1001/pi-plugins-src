@@ -22,7 +22,7 @@ function brokenSnapshot(snapshotDir, parentDir, mode) {
 	const file = path.join(staging, "manifest.json");
 	const manifest = json(file);
 	if (mode === "missing") {
-		delete manifest.packages["pi-auto-lease"];
+		delete manifest.packages["pi-auto-core"];
 	} else {
 		const pkg = manifest.packages[auto];
 		const tarball = path.join(staging, pkg.artifact);
@@ -34,7 +34,7 @@ function brokenSnapshot(snapshotDir, parentDir, mode) {
 			pkg.dependencies["pi-auto-core"] = m.dependencies["pi-auto-core"] = ">=999.0.0";
 			fs.writeFileSync(source, JSON.stringify(m));
 		} else {
-			fs.unlinkSync(path.join(cwd, "package", "extensions", "pi-auto-boot.ts"));
+			fs.unlinkSync(path.join(cwd, "package", "extensions", "pi-auto.ts"));
 		}
 		const files = fs.readdirSync(cwd, { recursive: true }).filter((n) => fs.statSync(path.join(cwd, n)).isFile());
 		fs.unlinkSync(tarball);
@@ -102,16 +102,15 @@ test("本地快照：真实 Pi 单根安装，关 registry 后重开并复核来
 	}
 	assert.deepEqual(a.load.rpc, { commands: ["mailbox"], presenceFiles: 1 });
 	assert.equal(a.load.cli, "mailbox-send --list");
-	assert.deepEqual(b.load.rpc.commands.sort(), ["astra-guard", "auto"]);
+	assert.deepEqual(b.load.rpc.commands.sort(), ["astra-guard", "auto", "boot-inbox", "timer"]);
 	assert.equal(b.load.rpc.boot, "no-brief");
-	assert.ok(b.load.lease.leasePosts > 0);
-	assert.deepEqual(b.load.lease.filter.extensions, ["extensions/pi-auto-lease.ts"]);
-	assert.ok(b.installed.some((p) => p.name === "pi-hub-client"));
+	assert.ok(a.installed.some((p) => p.name === "pi-hub-client"));
+	assert.ok(!b.installed.some((p) => ["pi-hub-client", "pi-auto-lease", "pi-auto-boot", "pi-auto-bg", "pi-auto-timer"].includes(p.name)));
 
 	for (const [label, mode, pattern] of [
-		["快照缺内部依赖，不得借用已发版", "missing", /缺少依赖 pi-auto-lease/],
+		["快照缺内部依赖，不得借用已发版", "missing", /缺少依赖 pi-auto-core/],
 		["声明下限高于实际依赖", "floor", /下限不符.*pi-auto-core/],
-		["包内扩展入口缺失", "entry", /入口 .*pi-auto-boot/],
+		["包内扩展入口缺失", "entry", /入口 .*pi-auto/],
 	]) await t.test(label, async () => {
 		const broken = brokenSnapshot(snapshotDir, tmp, mode);
 		await expectRed(() => installLocalAgent({ snapshotDir: broken, name: auto, parentDir, keep: true }), pattern);

@@ -6,36 +6,30 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
-  addWaitingChangeListener,
   AUTO_API_VERSION,
   auditLegacyOnce,
   autoRoot,
-  clearSharedWaker,
-  clearWaitingChangeHandler,
   coalesceMs,
   createSessionScope,
-  createSharedWake,
   createWaker,
   describeSession,
   initialKeepAlive,
   isOwnWaitingEntry,
-  offerSharedWaker,
   parseAfter,
   pruneDeadSessionStates,
   readState,
   rehydrateState,
-  notifyWaitingChange,
-  removeWaitingChangeListener,
   sessionParked,
-  setWaitingChangeHandler,
   statePath,
   timersPath,
   waitingPath,
   waitingRoot,
   writeState,
+} from "../index.mjs";
+import {
   writeWaitingEntry,
   removeWaitingEntries,
-} from "../index.mjs";
+} from "pi-auto-core/waiting";
 
 test("autoRoot：默认 <agentDir>/state/auto，PI_AUTO_AGENT_STATE 优先", () => {
   const saved = { ...process.env };
@@ -179,8 +173,8 @@ test("会话状态：read/write/pruneDeadSessionStates 与回灌身份闸", () =
   }
 });
 
-test("判活契约：AUTO_API_VERSION=4，无状态 fail-open，keepAlive 即 parked", () => {
-  assert.equal(AUTO_API_VERSION, 4);
+test("判活契约：AUTO_API_VERSION=5，无状态 fail-open，keepAlive 即 parked", () => {
+  assert.equal(AUTO_API_VERSION, 5);
   assert.deepEqual(
     { found: describeSession({}).found, parked: sessionParked({}), problem: describeSession({}).problem },
     { found: false, parked: false, problem: "no-pid" },
@@ -266,32 +260,6 @@ test("v3 waiting：有效 expectWake ⇒ waiting/parked、reasons+waiting、inac
   }
 });
 
-test("共享槽多播：两个 listener 都收到、退订一个、单个抛错隔离、旧 changeHandler 兼容", () => {
-  const calls = [];
-  const first = () => calls.push("first");
-  const boom = () => {
-    calls.push("boom");
-    throw new Error("listener boom");
-  };
-  const second = () => calls.push("second");
-  const legacy = () => calls.push("legacy");
-  const unsubs = [addWaitingChangeListener(first), addWaitingChangeListener(boom), addWaitingChangeListener(second)];
-  try {
-    setWaitingChangeHandler(legacy);
-    notifyWaitingChange();
-    assert.deepEqual(calls, ["first", "boom", "second", "legacy"], "两个 listener + 抛错隔离 + 旧 changeHandler 都执行");
-
-    calls.length = 0;
-    unsubs[0]();
-    removeWaitingChangeListener(second);
-    notifyWaitingChange();
-    assert.deepEqual(calls, ["boom", "legacy"], "退订的 listener 不再收到，其余照常");
-  } finally {
-    for (const unsubscribe of unsubs) unsubscribe();
-    clearWaitingChangeHandler(legacy);
-  }
-});
-
 test("autoRoot/waitingRoot：opts.env PI_AUTO_AGENT_STATE 优先，其次 opts.agentDir/env 的 agentDir（单一实现）", () => {
   assert.equal(autoRoot({ env: { PI_AUTO_AGENT_STATE: "  /tmp/x-auto  " } }), "/tmp/x-auto", "trim 后生效");
   assert.equal(autoRoot({ env: { PI_CODING_AGENT_DIR: "/tmp/agent" } }), "/tmp/agent/state/auto");
@@ -362,24 +330,16 @@ test("createSessionScope：无状态走 fallback 且 fail-open 接收；有状�
   }
 });
 
-test("createSharedWake：无共享槽走 ownWaker，有共享槽优先共享，清槽后回落 ownWaker", () => {
-  const own = [];
-  const shared = [];
-  const makeWaker = (sink) => ({ wake: (message) => sink.push(message), flush: () => 0, clear: () => 0, pending: () => [], dispose: () => {} });
-  const ownWaker = makeWaker(own);
-  const sharedWaker = makeWaker(shared);
-  const wake = createSharedWake(ownWaker);
-  try {
-    wake({ text: "a" });
-    assert.deepEqual(own.map((m) => m.text), ["a"], "无共享槽回落自己的 waker");
-    offerSharedWaker(sharedWaker);
-    wake({ text: "b" });
-    assert.deepEqual(shared.map((m) => m.text), ["b"], "共享槽优先");
-    assert.equal(own.length, 1, "共享槽生效时不再写自己的队列");
-  } finally {
-    clearSharedWaker(sharedWaker);
-    clearSharedWaker(ownWaker);
-  }
-  wake({ text: "c" });
-  assert.deepEqual(own.map((m) => m.text), ["a", "c"], "清槽后回到自己的 waker");
+test("control release is instance-specific; no shared wake, owner or waiting units", async () => {
+  const root = await import("pi-auto-core");
+  const ports = await import("pi-auto-core/ports");
+  assert.deepEqual(Object.keys(ports).sort(), ["clearAutoControl", "getAutoControl", "offerAutoControl"]);
+  for (const name of ["getWaitingUnit", "getSharedWaker", "reconcileWaitingUnits", "claimSessionStartOwner", "notifyWaitingChange"]) assert.ok(!(name in root));
+  const old = {}, next = {};
+  ports.offerAutoControl(old);
+  ports.offerAutoControl(next);
+  ports.clearAutoControl(old);
+  assert.equal(ports.getAutoControl(), next);
+  ports.clearAutoControl(next);
+  assert.equal(ports.getAutoControl(), undefined);
 });

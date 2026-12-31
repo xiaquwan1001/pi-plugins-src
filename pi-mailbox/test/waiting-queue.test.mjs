@@ -11,7 +11,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
-import { writeWaitingForSession } from "pi-auto-core/contract";
+import { writeWaitingForSession } from "pi-auto-core/waiting";
 
 import { collectPendingGarbage, drainPendingForSession } from "../src/delivery/pending.ts";
 

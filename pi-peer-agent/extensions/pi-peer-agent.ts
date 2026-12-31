@@ -9,11 +9,10 @@
  *
  * 边界：
  *   - 只做「拉」，不做调度/投递/名单：白名单是 handoff-watch 的 `takeover/allow.json`（只读），
- *     v1 主传输走 hub 会话 API（`POST /v1/sessions` → prompt；旧 hub 回退 `/v1/handoff`），不复活 tmux/自养 rpc supervisor；
- *   - v1 不接受 `name`/`model`/`boot`/`role`/`labels`/`workScope`（hub handoff 没有这些通道，PLAN §10 P2），
+ *     v1 使用 hub 0.87.0+ 会话 API（`POST /v1/sessions` → prompt），不复活 tmux/自养 rpc supervisor；
+ *   - v1 不接受 `name`/`model`/`boot`/`role`/`labels`/`workScope`（PLAN §10 P2），
  *     tool 参数里干脆不出现，别让模型误以为它们生效；
- *   - `from` 只在**本会话由 hub 代管时**（`PI_HUB=1`）给：桌面 TUI 会话没在 hub 注册，
- *     给了只会让 hub 回 `404 from_not_found`（PLAN §4）；
+ *   - `from` 只在**本会话由 hub 代管时**（`PI_HUB=1`）给，用于标识来源；
  *   - 不挂 `agent_settled` / `tool_call`：本包不参与 settle 派发，也不改别的会话；
  *   - 子进程（subagent）里**仍注册 provider**（别的会话可能需要本进程里的这个实例），
  *     但**不注册 tool**（与 pi-agent-handoff 一致：子 agent 不该再拉起平级会话）。
@@ -140,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 			"a file pointer: the brief is archived to disk and the new session's first message carries only the path " +
 			"(read it first, then plan) — not the brief text injected into its first-round tokens. Use it when a project " +
 			"has no agent to receive a mailbox message, or the work should continue in its own session. Transport is the " +
-			"hub's sessions API (with legacy /v1/handoff fallback for old hubs only; fails explicitly if unreachable). " +
+			"sessions API of pi-hub 0.87.0 or newer; a missing route or denied token fails explicitly. " +
 			`The brief is self-contained (${MIN_BRIEF_CHARS} chars min, ≤32 KiB); the new session cannot see this ` +
 			"conversation and cannot be named or given a model, env or mailbox labels in v1. " +
 			"To inspect existing peers without spawning, run `pi-peer-agent --peers` for task previews, then use `tools.last_report({session: sessionId})` for a peer’s last formal report.",
@@ -196,7 +195,7 @@ export default function (pi: ExtensionAPI) {
 						: identity.sessionId ?? undefined,
 				parentSessionId: identity.sessionId ?? undefined,
 				parentCwd: identity.cwd ?? ctx.cwd,
-				// 只有 hub 代管会话才给 `from`（PLAN §4）：否则 hub 回 404 from_not_found。
+				// 只有 hub 代管会话才给 `from`，在 kickoff 和审计中标明来源。
 				from: process.env.PI_HUB === "1" ? identity.sessionId ?? undefined : undefined,
 				parentPid: identity.pid,
 			});

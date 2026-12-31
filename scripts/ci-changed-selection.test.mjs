@@ -23,11 +23,7 @@ const realMatrix = validateMatrix(
 const KIT_CONSUMERS = [
   'pi-agent-handoff',
   'pi-auto',
-  'pi-auto-bg',
-  'pi-auto-boot',
   'pi-auto-core',
-  'pi-auto-lease',
-  'pi-auto-timer',
   'pi-bash-timeout',
   'pi-file-write-guard',
   'pi-last-report',
@@ -63,7 +59,7 @@ test('真实仓：pi-plugin-kit 改动覆盖全部直接/传递消费方，不�
   assert.equal(got.all, false);
   assert.deepEqual(got.pkgs, KIT_CONSUMERS);
   assert.ok(got.pkgs.length < realWorkspaces.length, '应小于全量：非消费方不跑');
-  for (const key of ['pi-auto', 'pi-auto-lease', 'pi-mailbox']) {
+  for (const key of ['pi-auto', 'pi-mailbox']) {
     assert.ok(got.pkgs.includes(key), `缺少消费者 ${key}`);
   }
   const jobs = narrow(realMatrix, got.pkgs, got.all, realWorkspaces);
@@ -99,11 +95,7 @@ test('真实仓：嵌套 workspace 与目录名≠npm 包名（context-meter / p
   assert.deepEqual(nested.pkgs, [
     'pi-agent-handoff',
     'pi-auto',
-    'pi-auto-bg',
-    'pi-auto-boot',
     'pi-auto-core',
-    'pi-auto-lease',
-    'pi-auto-timer',
     'pi-mailbox',
     'pi-taskboard',
   ]);

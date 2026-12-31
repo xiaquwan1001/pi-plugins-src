@@ -18,8 +18,8 @@
  * 退出码沿用 `mailbox-send` 的分层：0 成功 / 2 用法 / 3 前置不满足（白名单、配额、深度）/
  * 4 环境不可用（hub 不可达、hub 太老、写不进 state）。
  *
- * v1 主传输经 hub 通用会话面（`POST /v1/sessions` → prompt；旧 hub 回退 `/v1/handoff`）：`--name/--model/--boot/--role/--labels/--work-scope`
- * 在 v1 兑现不了（hub handoff 没有这些通道），给了就是用法错，不是「静默忽略」。
+ * v1 使用 hub 0.87.0+ 会话 API（`POST /v1/sessions` → prompt）：`--name/--model/--boot/--role/--labels/--work-scope`
+ * 在 v1 不支持，给了就是用法错，不是「静默忽略」。
  * 幂等归 hub，所以**没有** `--dedupe-key` / `--accept-dedupe`。
  */
 import fs from "node:fs";
@@ -159,7 +159,7 @@ function buildSpawnInput(flags) {
 	};
 }
 
-const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会话（v1 主传输走 hub 会话 API：POST /v1/sessions → prompt；旧 hub 回退 /v1/handoff）。
+const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会话（需 pi-hub 0.87.0+：POST /v1/sessions → prompt）。
 
 用法：
   pi-peer-agent --cwd DIR --kickoff TEXT | --kickoff-file PATH [--goal G]
@@ -172,10 +172,10 @@ const HELP = `pi-peer-agent —— 在一个项目里拉起一个平级 pi 会�
   pi-peer-agent --peers [--cwd DIR] [--parent-session ID] [--json]
 查询：--peers 只读同目录活 peer 的最近任务（最多 64 字符）；用 tools.last_report({session: sessionId}) 查看上次正式汇报。
       --list 是历史 spawn 账本，不等于当前同目录的 peer。
-退出码：0 成功 / 2 用法 / 3 前置不满足（白名单·配额·深度）/ 4 环境不可用（hub 不可达·hub 太老·internal）
+退出码：0 成功 / 2 用法 / 3 前置不满足（白名单·配额·深度·令牌权限）/ 4 环境不可用（hub 不可达·hub 太老·internal）
 注：--notify-on-done 发单行收尾通知（目标缺省用 --parent-session；离线先排队，新版 mailbox-send 再尝试经本机 Hub 恢复原会话）；
-    brief 全文归档成文件，新会话首轮只收到文件指针（远端 hub 退回全文）；brief 至少 40 字符（hub 契约）；
-    幂等归 hub（10 min）；--name/--model/--boot/--role/--labels/--work-scope 是 v1 不支持（hub handoff 无此通道），
+    brief 全文归档成文件，新会话首轮只收到文件指针（远端 hub 退回全文）；brief 至少 40 字符；
+    幂等归 hub（创建 60 s，同会话消息 10 min）；v1 不支持 --name/--model/--boot/--role/--labels/--work-scope，
     见 PLAN §10 P2；停止/清理会话不归本命令。`;
 
 /**

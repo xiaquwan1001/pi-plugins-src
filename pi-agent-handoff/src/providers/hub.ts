@@ -17,17 +17,14 @@
  *   → `stopOld` 时 `POST /v1/sessions/:from/abort`
  *   错误码：400 `cwd_missing`、401 `unauthorized`、409 `session_locked|prompt_rejected`
  *
- * 旧 hub 兼容（**仅旧 hub**）：hub 0.87.0 已删除 `/v1/handoff` 路由；只有旧 hub 没有通用
- * `/v1/sessions` 路由（404/405）或旧版窄令牌还只放行古早 handoff 路由（403）时，才回退
- * `GET/POST /v1/handoff`（`hub-handoff-r1` 冻结形状，见 `capabilityBody` / `legacyHubSubmit`）。
- * 当前 hub 主路径不经过 `/v1/handoff`，错误提示也不把已删除的 `/v1/handoff` 当当前可用面。
+ * Hub 0.87.0+：只走通用会话面，探活、提交失败都不改投其他路由。
  *
  * 鉴权：会话窄令牌 `PI_HUB_TOKEN`（hub spawn 时注入，当前 hub 已放行 GET/POST `/v1/sessions`、
  * prompt/abort/lease）。兜底读 `~/.config/pi-hub/token`（主令牌）——同一 uid 下本来就能读，
  * 窄令牌只是把误用面收窄。
  * base URL：`PI_HUB_URL` 优先；否则读 `~/.config/pi-hub/listen.json`（`0.0.0.0` 按 127.0.0.1 算）。
  *
- * 失败口径：端点不存在（无通用面且无旧 fallback）、连不上、401、坏 JSON ⇒ **当没有这个 provider**
+ * 探活失败：端点不存在、连不上、401/403、坏 JSON ⇒ **当没有这个 provider**
  * （调用方退回 `not-tui` 的明确失败），绝不假装交棒成功。
  */
 import {
@@ -59,7 +56,7 @@ export interface HubCapability {
 	maxBriefBytes?: number;
 }
 
-/** `relation` 词表（与 hub 旧 `handoff.mjs` 同形，仅旧 hub legacy 回退携带）：`handoff` 写 `handedOffTo` 并强制旧会话 inactive。 */
+/** 关系用于区分操作幂等键，不写入 Hub 血缘。 */
 export type HubRelation = "handoff" | "spawn" | "relay" | "fork";
 
 export interface HubSubmitInput {
@@ -76,7 +73,7 @@ export interface HubSubmitInput {
 	 * 不静默假装成功，而是继续投递并把 `modelFallback` 明确带给审计与回执。
 	 */
 	modelSource?: "explicit" | "inherited";
-	/** Q2：关系分流；仅旧 hub legacy /v1/handoff 回退路径透传。 */
+	/** 关系分流，仅参与幂等键计算。 */
 	relation?: HubRelation;
 	/** W1：create 已成功但 prompt 失败后的重试目标；给出时只重投 prompt，不再建会话。 */
 	existingSessionId?: string;
@@ -101,7 +98,7 @@ export type HubSubmitResult =
 			promptDedupe?: boolean;
 			operationKey?: string;
 			id: string;
-			/** Legacy `/v1/handoff` persisted lineage; generic `/v1/sessions` has none ⇒ null (never fake from). */
+			/** `/v1/sessions` does not persist lineage ⇒ null (never fake from). */
 			parentId?: string | null;
 			briefHash?: string;
 			stoppedOld?: boolean;
@@ -148,7 +145,7 @@ export const resolveHubEndpoint = (env: NodeJS.ProcessEnv = process.env): HubEnd
 /** 是否处于 hub 代管会话（`PI_HUB=1` 由 hub spawn 时注入）—— 转出 `pi-hub-client`。 */
 export { hubManaged, isLocalEndpoint };
 
-/** 旧 hub 的 cap 常量（与 hub legacy capability 一致；通用端点没有该元数据时回退它）。 */
+/** 通用端点未提供元数据时的 brief 限制。 */
 const DEFAULT_MIN_BRIEF_CHARS = 40;
 const DEFAULT_MAX_BRIEF_BYTES = 32768;
 
@@ -180,52 +177,22 @@ function operationKeyFor(input: HubSubmitInput, canonicalCwd: string): string {
 	});
 }
 
-function capabilityBody(body: Record<string, unknown>, defaults = false): HubCapability {
-	return {
-		available: true,
-		provider: typeof body.provider === "string" ? body.provider : "hub",
-		mode: typeof body.mode === "string" ? body.mode : "rpc",
-		minBriefChars: Number(body.minBriefChars) > 0 ? Number(body.minBriefChars) : defaults ? DEFAULT_MIN_BRIEF_CHARS : undefined,
-		maxBriefBytes: Number(body.maxBriefBytes) > 0 ? Number(body.maxBriefBytes) : defaults ? DEFAULT_MAX_BRIEF_BYTES : undefined,
-	};
-}
-
-/** 旧 hub 通用端点不可用 ⇒ 是否值得回退 legacy `/v1/handoff`（仅旧 hub / 旧版窄令牌）。 */
-function shouldFallbackToLegacy(status: number): boolean {
-	return status === 403 || status === 404 || status === 405;
-}
-
 /** 网络/解析类失败一律当「没有这个能力」（返回 `undefined`），让调用方退回明确的 not-tui。 */
 export async function hubCapability(
 	endpoint: HubEndpoint,
 	fetchImpl: FetchLike = fetch as unknown as FetchLike,
 ): Promise<HubCapability | undefined> {
-	// 1) 通用 `/v1/sessions`（当前 hub 主传输，窄令牌放行）：200 JSON 即可判能力（元数据缺失按冻结默认 40/32768）。
-	let generic: Awaited<ReturnType<typeof hubFetchJson>>;
 	try {
-		generic = await hubFetchJson(endpoint, { method: "GET", apiPath: `${HUB_PATHS.sessions}?limit=1`, fetchImpl });
-	} catch {
-		return undefined;
-	}
-	if (generic.ok && generic.parsed) {
-		const body = generic.body && typeof generic.body === "object" ? (generic.body as Record<string, unknown>) : {};
-		// 兼容旧夹具：若响应恰好是 available:true 形状也认它的字段。
-		return capabilityBody(body, true);
-	}
-	if (generic.ok && !generic.parsed) {
-		// 坏 JSON：按旧口径继续试 legacy，最终仍解析不了返回 undefined。
-	} else if (generic.status === 401) {
-		return undefined;
-	} else if (!shouldFallbackToLegacy(generic.status)) {
-		return undefined;
-	}
-	// 2) 仅旧 hub 兼容：回退旧 `GET /v1/handoff`（当前 hub 已删除该路由，主路径不依赖它）。
-	try {
-		const res = await hubFetchJson(endpoint, { method: "GET", apiPath: HUB_PATHS.handoff, fetchImpl });
+		const res = await hubFetchJson(endpoint, { method: "GET", apiPath: `${HUB_PATHS.sessions}?limit=1`, fetchImpl });
 		if (!res.ok || !res.parsed) return undefined;
-		const body = res.body as Record<string, unknown> | null;
-		if (!body || typeof body !== "object" || body.available !== true) return undefined;
-		return capabilityBody(body);
+		const body = res.body && typeof res.body === "object" ? (res.body as Record<string, unknown>) : {};
+		return {
+			available: true,
+			provider: typeof body.provider === "string" ? body.provider : "hub",
+			mode: typeof body.mode === "string" ? body.mode : "rpc",
+			minBriefChars: Number(body.minBriefChars) > 0 ? Number(body.minBriefChars) : DEFAULT_MIN_BRIEF_CHARS,
+			maxBriefBytes: Number(body.maxBriefBytes) > 0 ? Number(body.maxBriefBytes) : DEFAULT_MAX_BRIEF_BYTES,
+		};
 	} catch {
 		return undefined;
 	}
@@ -292,7 +259,7 @@ function errorResultOf(
 	body: Record<string, unknown>,
 ): Extract<HubSubmitResult, { ok: false }> {
 	const { code: rawCode, message } = hubErrorOf(body, res.status);
-	const code = rawCode || `http-${res.status}`;
+	const code = res.status === 403 ? "session_token_forbidden" : rawCode || `http-${res.status}`;
 	// Q8：优先读 hub additive 的 `retryable` / `retryAfterMs`（顶层或 error 信封内均可），缺失按旧判据兜底。
 	const errorEnvelope = body.error && typeof body.error === "object" ? (body.error as Record<string, unknown>) : {};
 	const explicitRetryable =
@@ -308,54 +275,10 @@ function errorResultOf(
 		ok: false,
 		reason: HUB_REASON[code] ?? code,
 		message,
-		retryable: explicitRetryable ?? (code === "old_busy" || res.status >= 500),
+		retryable: res.status === 403 ? false : explicitRetryable ?? (code === "old_busy" || res.status >= 500),
 		status: res.status,
 		...(retryAfterMs === undefined ? {} : { retryAfterMs }),
 	};
-}
-
-/**
- * 旧 hub 回退提交：`POST /v1/handoff`（仅旧 hub，保留既有错误词表与行为）。
- * 当前 hub 已删除该路由，主路径不调用它。
- */
-async function legacyHubSubmit(
-	endpoint: HubEndpoint,
-	input: HubSubmitInput,
-	fetchImpl: FetchLike = fetch as unknown as FetchLike,
-): Promise<HubSubmitResult> {
-	const payload = {
-		from: input.from,
-		cwd: input.cwd,
-		brief: input.brief,
-		...(input.goal ? { goal: input.goal } : {}),
-		...(input.kind ? { kind: input.kind } : {}),
-		stopOld: input.stopOld !== false,
-		relation: relationFor(input),
-	};
-	let res: Awaited<ReturnType<typeof hubFetchJson>>;
-	try {
-		res = await hubFetchJson(endpoint, { method: "POST", apiPath: HUB_PATHS.handoff, body: payload, fetchImpl });
-	} catch (error) {
-		return { ok: false, reason: "hub-unreachable", message: String(error), retryable: true };
-	}
-	const body: Record<string, unknown> =
-		res.parsed && res.body && typeof res.body === "object" ? (res.body as Record<string, unknown>) : {};
-	if (res.ok) {
-		const id = typeof body.id === "string" ? body.id : "";
-		if (!id) return { ok: false, reason: "hub-bad-response", message: "no session id in response", retryable: false };
-		return {
-			ok: true,
-			dedupe: body.dedupe === true,
-			id,
-			parentId: typeof body.parentId === "string" ? body.parentId : null,
-			briefHash: typeof body.briefHash === "string" ? body.briefHash : undefined,
-			stoppedOld: body.stoppedOld === true,
-			...(body.stoppedOld === true ? { oldStop: "stopped" as const } : {}),
-		};
-	}
-	// 真实 hub 的错误体是嵌套信封 `{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）；
-	// 早期契约/测试夹具用过扁平 `{code,message}`，两种都认，否则错误码永远映射不到词表（只剩 `http-4xx`）。
-	return errorResultOf(res, body);
 }
 
 function modelStringOf(model: unknown): string | undefined {
@@ -377,10 +300,7 @@ function abortErrorOf(res: Awaited<ReturnType<typeof hubFetchJson>>): string {
 /**
  * 提交一次交接：**主传输走当前 hub 的通用会话 API**（`POST /v1/sessions` →
  * `POST /v1/sessions/:id/prompt`，stopOld 时 `POST /v1/sessions/:from/abort`）。
- * 只有未指定/继承模型且旧 hub 的通用端点返回 403/404/405 才回退 legacy `POST /v1/handoff`；
- * 当前 hub 的窄令牌已放行通用面，主路径不依赖已删除的 `/v1/handoff`。
- * `handoffs.json` 仍是 hub 自有状态；本包只读取/报告，不直接改写它。通用 API 没有持久化血缘，
- * `parentId` 如实返回 null（legacy 路径才回显响应的 parentId）；需要时用 `hubReadLineage` 只读查询。
+ * `parentId` 如实返回 null；需要时用 `hubReadLineage` 只读查询。
  * 旧会话终止状态（`oldStop`）与 kickoff 投递结果分开返回，abort 5xx/异常不把已投递说成失败。
  */
 export async function hubSubmit(
@@ -412,34 +332,14 @@ export async function hubSubmit(
 		}
 		const createBody: Record<string, unknown> =
 			created.parsed && created.body && typeof created.body === "object" ? (created.body as Record<string, unknown>) : {};
-		// Legacy cannot honor an explicit model; never retry the handoff there without it.
 		if (input.model && !inheritedModel && (created.status === 404 || created.status === 405)) {
 			return {
 				ok: false, reason: "model-unsupported", retryable: false, status: created.status, ...beforeKickoff,
 				message: "This hub cannot create a handoff session with an explicit model. Upgrade the hub or omit the model argument.",
 			};
 		}
-		// 未指定模型或继承父模型（可回退）时，旧 hub 通用端点不可用才回退 legacy。
-		if ((!input.model || inheritedModel) && shouldFallbackToLegacy(created.status)) {
-			const legacy = await legacyHubSubmit(endpoint, input, fetchImpl);
-			// 当前 hub 已删除 /v1/handoff：若主端点 403 而 legacy 404/405，说明是主端点权限拒绝，
-			// 不让「legacy 路由不存在」掩盖真正的 403（只回主端点错误，不把 /v1/handoff 当当前可用面）。
-			if (!legacy.ok && created.status === 403 && (legacy.status === 404 || legacy.status === 405)) {
-				return created.parsed ? errorResultOf(created, createBody) : {
-					ok: false,
-					reason: "unauthorized",
-					message: `POST /v1/sessions returned ${created.status}`,
-					retryable: false,
-					status: created.status,
-				};
-			}
-			if (legacy.ok && inheritedModel && input.model) {
-				return { ...legacy, modelFallback: { requested: input.model, actual: null } };
-			}
-			return legacy;
-		}
 		if (!created.ok) {
-			if (!created.parsed) {
+			if (!created.parsed && created.status !== 403) {
 				return {
 					ok: false,
 					reason: "hub-bad-response",
@@ -499,7 +399,7 @@ export async function hubSubmit(
 	if (!prompted.ok) {
 		const promptBody: Record<string, unknown> =
 			prompted.parsed && prompted.body && typeof prompted.body === "object" ? (prompted.body as Record<string, unknown>) : {};
-		if (!prompted.parsed) {
+		if (!prompted.parsed && prompted.status !== 403) {
 			return {
 				ok: false,
 				reason: "hub-bad-response",

@@ -1,5 +1,4 @@
 // hub provider：当前 hub 走通用 sessions API（GET/POST /v1/sessions + prompt/abort）；
-// 旧 hub 才回退 legacy `GET/POST /v1/handoff`（hub-handoff-r1）。
 //
 // 这里用真实 `node:http` 假服务器测传输层（不 spawn 真 hub），钉四件事：
 //   1. 端点解析：`PI_HUB_URL` > `listen.json`（0.0.0.0 → 127.0.0.1）> 默认；token 窄令牌 > 主令牌文件；
@@ -26,20 +25,13 @@ const BRIEF =
 	"then verify with `npm run validate` and report the exit code.";
 
 /** 起一个只回固定路由的假 hub；`handler(req, body)` 返回 `{status, body}`。 */
-async function fakeHub(handler, { generic = true } = {}) {
+async function fakeHub(handler) {
 	const seen = [];
 	const server = createServer((req, res) => {
 		const chunks = [];
 		req.on("data", (c) => chunks.push(c));
 		req.on("end", async () => {
 			const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
-			const pathname = String(req.url ?? "").split("?")[0];
-			if (!generic && pathname.startsWith("/v1/sessions")) {
-				// generic=false 才模拟旧 hub：通用端点不存在（404），不记录（legacy 传输用例断言旧请求序列）
-				res.writeHead(404, { "content-type": "application/json" });
-				res.end(JSON.stringify({ error: { code: "not_found", message: `no route ${pathname}` } }));
-				return;
-			}
 			seen.push({ method: req.method, url: req.url, headers: req.headers, body });
 			const out = (await handler(req, body)) ?? { status: 404, body: { error: { code: "not_found" } } };
 			res.writeHead(out.status, { "content-type": "application/json" });
@@ -128,117 +120,16 @@ test("能力探活：200 ⇒ available；404 / 401 / 坏 JSON / 连不上 ⇒ un
 	);
 });
 
-test("旧 hub fallback 提交（显式 legacy）：201 ⇒ ok 带 parentId/briefHash；200 dedupe；409 old_busy 可重试；400 映射词表", async () => {
-	const created = await fakeHub((req, body) => {
-		if (req.method !== "POST" || req.url !== "/v1/handoff") return { status: 404, body: { error: { code: "not_found" } } }; // legacy 旧 hub 夹具
-		return {
-			status: 201,
-			body: {
-				ok: true,
-				dedupe: false,
-				id: "new-session",
-				parentId: body.from,
-				briefHash: "abc123",
-				kickoff: "posted",
-				stoppedOld: true,
-				kind: body.kind,
-			},
-		};
-	}, { generic: false });
-	try {
-		const res = await hubSubmit({ url: created.url, token: "t", tokenSource: "PI_HUB_TOKEN" }, {
-			from: "old-session",
-			cwd: "/tmp/proj",
-			brief: BRIEF,
-			goal: "ship",
-			kind: "renew",
-		});
-		assert.equal(res.ok, true);
-		assert.equal(res.id, "new-session");
-		assert.equal(res.parentId, "old-session");
-		assert.equal(res.briefHash, "abc123");
-		assert.equal(res.dedupe, false);
-		const posted = created.seen.find((s) => s.method === "POST");
-		assert.equal(posted.body.stopOld, true, "默认 stopOld:true（旧会话该收工）");
-		assert.equal(posted.body.relation, "handoff", "Q2：真交棒传 relation=handoff");
-		assert.equal(posted.body.goal, "ship");
-		assert.equal(posted.headers["content-type"], "application/json");
-	} finally {
-		await created.close();
-	}
-
-	const replay = await fakeHub(() => ({ status: 200, body: { ok: true, dedupe: true, id: "same", parentId: "old" } }), { generic: false });
-	try {
-		const res = await hubSubmit({ url: replay.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
-		assert.equal(res.dedupe, true);
-	} finally {
-		await replay.close();
-	}
-
-	// 真实 hub 的错误信封：`{error:{message,code}}`（`pi-hub/src/server.mjs` 统一出口）
-	const busy = await fakeHub(() => ({ status: 409, body: { error: { code: "old_busy", message: "busy" } } }), { generic: false });
-	try {
-		const res = await hubSubmit({ url: busy.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
-		assert.equal(res.ok, false);
-		assert.equal(res.reason, "old-busy");
-		assert.equal(res.retryable, true, "old_busy 是时序问题，可以错开重试一次");
-	} finally {
-		await busy.close();
-	}
-
-	const short = await fakeHub(() => ({ status: 400, body: { error: { code: "brief_too_short", message: "too short" } } }), { generic: false });
-	try {
-		const res = await hubSubmit({ url: short.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
-		assert.equal(res.reason, "brief-too-short");
-		assert.equal(res.retryable, false);
-	} finally {
-		await short.close();
-	}
-
-	const legacy = await fakeHub(() => ({ status: 400, body: { code: "brief_too_short", message: "legacy flat" } }), { generic: false });
-	try {
-		const res = await hubSubmit({ url: legacy.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
-		assert.equal(res.reason, "brief-too-short", "早期契约的扁平错误体也要认（不静默退化成 http-400）");
-		assert.equal(res.message, "legacy flat");
-	} finally {
-		await legacy.close();
-	}
-
-	const broken = await fakeHub(() => ({ status: 500, body: {} }), { generic: false });
-	try {
-		const res = await hubSubmit({ url: broken.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
-		assert.equal(res.retryable, true, "5xx 可重试");
-	} finally {
-		await broken.close();
-	}
-
-	// Q8：解析 hub 错误体 additive 的 retryable / retryAfterMs（顶层或 error 信封内）
-	const throttled = await fakeHub(() => ({
-		status: 429,
-		body: { error: { code: "too_many_live", message: "full" }, retryable: true, retryAfterMs: 1234 },
-	}), { generic: false });
-	try {
-		const res = await hubSubmit({ url: throttled.url, token: "", tokenSource: "none" }, { from: "old", cwd: "/p", brief: BRIEF });
-		assert.equal(res.ok, false);
-		assert.equal(res.status, 429);
-		assert.equal(res.retryable, true);
-		assert.equal(res.retryAfterMs, 1234);
-	} finally {
-		await throttled.close();
-	}
-});
-
 // 模拟 Pi RPC：HTTP abort 只有在当前工具返回、会话 idle 后才会回包。
 // 让「进入 abort」与工具回执竞争；有环时也会立刻判红并打开门，不靠 30s 定时器。
-async function rpcFixture(t, { model, onCreate, onPrompt, onAbort, generic } = {}) {
+async function rpcFixture(t, { model, onCreate, onPrompt, onAbort } = {}) {
 	const agent = makeAgentDir();
 	const hub = await fakeHub((req, body) => {
 		if (req.method === "GET") return { status: 200, body: { available: true } };
 		if (req.url === "/v1/sessions") return onCreate?.(body) ?? { status: 201, body: { session: { id: "new-id", model } } };
 		if (req.url === "/v1/sessions/new-id/prompt") return onPrompt?.(body) ?? { status: 200, body: { claimed: true, disposition: "started" } };
 		if (req.url === "/v1/sessions/old-id/abort") return onAbort?.() ?? { status: 200, body: { ok: true } };
-		if (req.url === "/v1/handoff") return { status: 201, body: { id: "new-id", parentId: body.from } };
-	}, { generic });
+	});
 	const saved = { ...process.env };
 	t.after(async () => {
 		await hub.close();
@@ -514,72 +405,11 @@ test("provider 接线：hub 端点不存在（老 hub/未 tag）⇒ capability �
 	}
 });
 
-test("Q8c relation 推导：显式 relation 优先；kind=relay 未传 relation ⇒ relay；默认 handoff", async () => {
-	// 传输层（旧 hub legacy 回退）：POST /v1/handoff 载荷里的 relation
-	const hub = await fakeHub((req, body) => {
-		if (req.method !== "POST") return { status: 404, body: { error: { code: "not_found" } } };
-		return {
-			status: 201,
-			body: { ok: true, dedupe: false, id: "new-id", parentId: body.from, briefHash: "h", kickoff: "posted", stoppedOld: true },
-		};
-	}, { generic: false });
-	try {
-		const endpoint = { url: hub.url, token: "t", tokenSource: "PI_HUB_TOKEN" };
-		const relationPosted = () => hub.seen.filter((s) => s.method === "POST").at(-1).body.relation;
-		assert.equal((await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "relay" })).ok, true);
-		assert.equal(relationPosted(), "relay", "kind=relay 且未传 relation ⇒ relay");
-		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "relay", relation: "handoff" });
-		assert.equal(relationPosted(), "handoff", "显式 relation 永不被 kind=relay 覆盖");
-		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "relay", relation: "spawn" });
-		assert.equal(relationPosted(), "spawn");
-		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF, kind: "renew" });
-		assert.equal(relationPosted(), "handoff", "普通 kind 默认 handoff（旧行为不变）");
-		await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF });
-		assert.equal(relationPosted(), "handoff");
-		assert.equal(relationFor({ kind: "relay" }), "relay");
-		assert.equal(relationFor({ kind: "relay", relation: "handoff" }), "handoff");
-		assert.equal(relationFor({ kind: "auto" }), "handoff");
-	} finally {
-		await hub.close();
-	}
-
-	// provider 接线：submit 把推导出的 relation 透传给 hub（显式 relation 优先）
-	const wired = await fakeHub((req, body) => {
-		if (req.method === "GET") {
-			return { status: 200, body: { available: true, provider: "hub", mode: "rpc", minBriefChars: 40, maxBriefBytes: 32768 } };
-		}
-		return {
-			status: 201,
-			body: { ok: true, dedupe: false, id: "new-id", parentId: body.from, briefHash: "h", kickoff: "posted", stoppedOld: true },
-		};
-	}, { generic: false });
-	const saved = { ...process.env };
-	try {
-		process.env.PI_HUB = "1";
-		process.env.PI_HUB_URL = wired.url;
-		process.env.PI_HUB_TOKEN = "narrow";
-		const submitWith = async (input) => {
-			const agent = makeAgentDir();
-			try {
-				const mod = await loadExtension(agent.dir);
-				const host = createHost((pi) => mod.default(pi), { mode: "rpc", sessionId: "old-id" });
-				const provider = (await import("../src/provider.ts")).lookupHandoffProvider();
-				const res = await provider.submit(host.ctx, input);
-				assert.equal(res.ok, true);
-				return wired.seen.filter((s) => s.method === "POST").at(-1).body;
-			} finally {
-				agent.cleanup();
-			}
-		};
-		assert.equal((await submitWith({ kind: "relay", brief: BRIEF })).relation, "relay", "provider: kind=relay 未传 relation ⇒ relay");
-		assert.equal((await submitWith({ kind: "relay", brief: BRIEF, relation: "handoff" })).relation, "handoff", "provider: 显式 relation 不被 kind 覆盖");
-		assert.equal((await submitWith({ kind: "auto", brief: BRIEF })).relation, "handoff", "provider: 默认 handoff 不变");
-	} finally {
-		clearSwitchEnv();
-		for (const k of ["PI_HUB", "PI_HUB_URL", "PI_HUB_TOKEN"]) delete process.env[k];
-		for (const [k, v] of Object.entries(saved)) if (process.env[k] !== v) process.env[k] = v;
-		await wired.close();
-	}
+test("relation used for idempotency: explicit wins over kind; relay otherwise follows kind", () => {
+	assert.equal(relationFor({ kind: "relay" }), "relay");
+	assert.equal(relationFor({ kind: "relay", relation: "handoff" }), "handoff");
+	assert.equal(relationFor({ kind: "relay", relation: "spawn" }), "spawn");
+	assert.equal(relationFor({ kind: "auto" }), "handoff");
 });
 
 test("hubSubmit 传输收敛：不得静默加超时；成功非 JSON → hub-bad-response；401 → unauthorized", async () => {
@@ -627,7 +457,7 @@ test("通用传输（新路径）：GET /v1/sessions 探活 + POST /v1/sessions 
 			}
 			return { status: 404, body: { error: { code: "not_found" } } };
 		},
-		{ generic: true },
+
 	);
 	try {
 		const endpoint = { url: hub.url, token: "narrow-token", tokenSource: "PI_HUB_TOKEN" };
@@ -669,68 +499,23 @@ test("通用传输（新路径）：GET /v1/sessions 探活 + POST /v1/sessions 
 	}
 });
 
-test("旧 hub 回退（显式）：通用端点 404 ⇒ 回退 POST /v1/handoff 且保留旧失败词表", async () => {
-	const endpoint = { url: "http://hub.example.test:6768", token: "narrow", tokenSource: "PI_HUB_TOKEN" };
-	const seen = [];
-	const res = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, async (url) => {
-		seen.push(url);
-		if (url.endsWith("/v1/sessions")) {
-			return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found" } }) };
-		}
-		return { ok: true, status: 201, text: async () => JSON.stringify({ ok: true, id: "legacy-2", parentId: "old", briefHash: "h", stoppedOld: true }) };
+for (const status of [403, 404, 405]) {
+	test("handoff: sessions " + status + " never retries a retired route", async () => {
+		const endpoint = { url: "http://hub.example.test:6768", token: "narrow", tokenSource: "PI_HUB_TOKEN" };
+		const seen = [];
+		const fetchImpl = async url => {
+			seen.push(url);
+			return { ok: false, status, text: async () => JSON.stringify({ error: { code: "denied", message: "refused" } }) };
+		};
+		assert.equal(await hubCapability(endpoint, fetchImpl), undefined);
+		const result = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, fetchImpl);
+		assert.equal(result.ok, false);
+		assert.equal(result.reason, status === 403 ? "session_token_forbidden" : "denied");
+		assert.equal(result.retryable, false);
+		assert.match(result.message, /refused/);
+		assert.deepEqual(seen.map(url => url.slice(endpoint.url.length)), ["/v1/sessions?limit=1", "/v1/sessions"]);
 	});
-	assert.equal(res.ok, true);
-	assert.equal(res.id, "legacy-2");
-	assert.deepEqual(seen, [
-		"http://hub.example.test:6768/v1/sessions",
-		"http://hub.example.test:6768/v1/handoff",
-	]);
-
-	// 窄令牌 403（hub 未放行通用端点）也回退 legacy，保持会话内交棒可用
-	const seen403 = [];
-	const res403 = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, async (url) => {
-		seen403.push(url);
-		if (url.endsWith("/v1/sessions")) {
-			return { ok: false, status: 403, text: async () => JSON.stringify({ error: { code: "session_token_forbidden", message: "no" } }) };
-		}
-		return { ok: true, status: 201, text: async () => JSON.stringify({ ok: true, id: "legacy-403" }) };
-	});
-	assert.equal(res403.ok, true);
-	assert.equal(res403.id, "legacy-403");
-	assert.deepEqual(seen403, [
-		"http://hub.example.test:6768/v1/sessions",
-		"http://hub.example.test:6768/v1/handoff",
-	]);
-});
-
-
-test("当前 hub 窄令牌 403 且 legacy /v1/handoff 已删（404）：回主端点 403 错误，不把 legacy 缺失说成当前面", async () => {
-	const endpoint = { url: "http://hub.example.test:6768", token: "narrow", tokenSource: "PI_HUB_TOKEN" };
-	const seen = [];
-	const res = await hubSubmit(endpoint, { from: "old", cwd: "/p", brief: BRIEF }, async (url) => {
-		seen.push(url);
-		if (url.endsWith("/v1/sessions")) {
-			return { ok: false, status: 403, text: async () => JSON.stringify({ error: { code: "session_token_forbidden", message: "denied" } }) };
-		}
-		return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found", message: "no route /v1/handoff" } }) };
-	});
-	assert.equal(res.ok, false);
-	assert.equal(res.reason, "session_token_forbidden", "以主端点 403 词表为准，不返回 legacy 404 的 not_found");
-	assert.match(res.message, /denied/);
-	assert.deepEqual(seen, [
-		"http://hub.example.test:6768/v1/sessions",
-		"http://hub.example.test:6768/v1/handoff",
-	]);
-
-	// capability：主端点 403 + legacy 404 ⇒ undefined（明确没有能力，不假成功）
-	const cap = await hubCapability(endpoint, async (url) => {
-		if (url.includes("/v1/sessions")) {
-			return { ok: false, status: 403, text: async () => JSON.stringify({ error: { code: "session_token_forbidden", message: "denied" } }) };
-		}
-		return { ok: false, status: 404, text: async () => JSON.stringify({ error: { code: "not_found", message: "no route" } }) };
-	});
-	assert.equal(cap, undefined);
-});
+}
 
 test("Hub handoff forwards the requested model, verifies it, and keys retries by model", async () => {
 	const hub = await fakeHub((req, body) => {
@@ -846,7 +631,7 @@ test("hubReadLineage：只读 GET /v1/sessions/:id 交接血缘（parentId/hande
 			}
 			return { status: 404, body: { error: { code: "not_found" } } };
 		},
-		{ generic: true },
+
 	);
 	try {
 		const endpoint = { url: hub.url, token: "t", tokenSource: "PI_HUB_TOKEN" };

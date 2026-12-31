@@ -48,7 +48,7 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 - `bootMarker(env = process.env) → { boot, bootSession }`：`boot` = 「被自动化拉起」（5 个读侧白名单名字：
   `PI_HUB_BOOT` 只认 `"1"`，`PI_AUTO_SESSION_ID` / `PI_BOOT_SESSION_ID` / `PI_RUN_DIR` / `PI_GUARD_DIR`
   trim 后非空即真）；`bootSession` = 这个会话叫什么：`PI_BOOT_SESSION_ID`（trim 后非空）优先，
-  只有 `PI_HUB_BOOT==="1"` 时用固定名 `hub-boot`，否则 `null`（**空串/空白串当没写**，避免
+  `PI_BOOT` 或兼容别名开启 时用固定名 `hub-boot`，否则 `null`（**空串/空白串当没写**，避免
   「`boot:false` 却有 bootSession」的自相矛盾名册记录）。
 - `sessionIdentity(ctx, env?) → { pid, sessionId, sessionFile, cwd, boot, bootSession }`：会话身份的**唯一**
   取法。`cwd` = `sessionManager.getCwd()` 优先、空了退 `ctx.cwd`；取不到一律 `null`（不编 `""` /
@@ -209,7 +209,7 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 | `PI_FABRIC_DEPTH` | 未设置 | `>=1` 即子进程；删掉 |
 | `PI_FABRIC_AGENT_NAME` | 未设置 | 非空即子进程；删掉 |
 | `PI_ASYNC_NATIVE_RUNNER` | 未设置 | `"1"` 即子进程/async runner；删掉 |
-| `PI_HUB_BOOT` | 未设置 | 只认 `"1"`；删掉 = 不算 hub 拉起 |
+| `PI_BOOT` | 未设置 | `1` 表示启动器拉起；仍读取已弃用的 `PI_HUB_BOOT` 别名，启动器请改用 `PI_BOOT`。 |
 | `PI_AUTO_SESSION_ID` | 未设置 | 非空即算「被自动化拉起」（boot）；删掉 |
 | `PI_BOOT_SESSION_ID` | 未设置 | 非空 = `bootSession` 用这个名字；删掉 |
 | `PI_RUN_DIR` | 未设置 | 非空即算 boot；删掉 |

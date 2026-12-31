@@ -6,6 +6,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
+import { writeWaitingEntry } from "pi-auto-core/waiting";
 import * as contract from "pi-auto-core/contract";
 
 const require = createRequire(import.meta.url);
@@ -54,14 +55,14 @@ const PID = process.pid;
 const PS = procStartOf(PID);
 const baseState = { cwd: "/w", sessionId: "s1", keepAlive: false, phase: "idle", updatedAt: new Date().toISOString(), procStart: PS };
 
-test("契约出口与版本：AUTO_API_VERSION=4，可被 CJS require() 加载", () => {
-	assert.equal(contract.AUTO_API_VERSION, 4);
+test("契约出口与版本：AUTO_API_VERSION=5，可被 CJS require() 加载", () => {
+	assert.equal(contract.AUTO_API_VERSION, 5);
 	assert.equal(contract.CONTRACT_VERSION, contract.AUTO_API_VERSION);
 	for (const name of ["autoRoot", "statePath", "timersPath", "bgIndexPath", "readAutoState", "describeSession", "sessionParked"]) {
 		assert.equal(typeof contract[name], "function", `缺出口 ${name}`);
 	}
 	const cjs = require("pi-auto-core/contract");
-	assert.equal(cjs.AUTO_API_VERSION, 4);
+	assert.equal(cjs.AUTO_API_VERSION, 5);
 	assert.equal(typeof cjs.describeSession, "function");
 });
 
@@ -272,7 +273,7 @@ test("v3 waiting 跨包转出：有效 expectWake 驱动 parked/inactive/nextWak
 		writeState(root, PID, baseState);
 		const now = Date.now();
 		const deadline = new Date(now + 30_000).toISOString();
-		assert.equal(contract.writeWaitingEntry({ pid: PID, sessionId: "s1", source: "mailbox", since: new Date(now).toISOString(), deadline, ref: "m1" }), true);
+		assert.equal(writeWaitingEntry({ pid: PID, sessionId: "s1", source: "mailbox", since: new Date(now).toISOString(), deadline, ref: "m1" }), true);
 		const got = contract.describeSession({ pid: PID, sessionId: "s1", now });
 		assert.equal(got.waiting, true);
 		assert.deepEqual(got.expectWake.map((e) => e.source), ["mailbox"]);

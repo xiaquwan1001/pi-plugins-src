@@ -321,30 +321,8 @@ const GENERIC_CONCURRENCY_RE = /concurrent|concurrency|too[\s_-]?many|max[\s_-]?
 const GENERIC_UNAVAILABLE_RE = /rate[\s_-]?limit|429|503|unavailable|overload|server[\s_-]?error|temporar/i;
 
 /**
- * 旧 hub 失败词兼容映射（deprecated；新错误信封应带 `code` + `retryable`）：
- * 只在缺通用错误信封字段时作为 fallback，语义对齐旧 dispatch 的重试口径。
- */
-const LEGACY_HUB_ERROR_COMPAT = Object.freeze({
-	hub_unreachable: Object.freeze({ retryable: true, reasonCode: "runner-unavailable" }),
-	prompt_rejected: Object.freeze({ retryable: true, reasonCode: "runner-unavailable" }),
-	old_busy: Object.freeze({ retryable: true, reasonCode: "concurrency" }),
-	too_many_live: Object.freeze({ retryable: true, reasonCode: "concurrency" }),
-	hub_too_old: Object.freeze({ retryable: true, reasonCode: "spawn-retryable" }),
-});
-
-function legacyHubErrorFor(code, text) {
-	const rawCode = String(code ?? "").trim();
-	if (rawCode && Object.hasOwn(LEGACY_HUB_ERROR_COMPAT, rawCode)) return LEGACY_HUB_ERROR_COMPAT[rawCode];
-	const body = String(text ?? "");
-	for (const [word, entry] of Object.entries(LEGACY_HUB_ERROR_COMPAT)) {
-		if (new RegExp(`\\b${word}\\b`).test(body)) return entry;
-	}
-	return null;
-}
-
-/**
  * 从 outcome / thrown error / peer-agent JSON 提取通用错误信封（顶层或嵌套 `error` 均可）：
- * `{code, message, retryable, retryAfterMs}`（pi-hub-client `hubErrorOf` 的 `{code,message}` 形态也认）。
+ * `{code, message, retryable, retryAfterMs}`。
  */
 function errorEnvelopeOf(source) {
 	if (!source || typeof source !== "object") return {};
@@ -403,26 +381,14 @@ function classifySpawnError(text, { retryableHint, reasonHint, codeHint, retryAf
 		return { kind: "unknown", reasonCode: "timeout", message, retryable: true, ...retryAfter };
 	}
 	const combined = `${message}\n${hint}`;
-	// 1) 旧 hub 词兼容映射（缺通用状态时）。
-	const codeLike = code || hint;
-	const legacy = legacyHubErrorFor(codeLike, "") ?? (codeLike ? null : legacyHubErrorFor("", message));
-	if (legacy) {
-		return {
-			kind: "failure",
-			retryable: retryableHint ?? legacy.retryable,
-			reasonCode: legacy.reasonCode,
-			message,
-			...retryAfter,
-		};
-	}
-	// 2) 通用错误信封优先：显式 retryable 直接决定重试，不让文本启发式覆盖。
+	// 通用错误信封优先：显式 retryable 直接决定重试，不让文本启发式覆盖。
 	if (retryableHint === false) {
 		return { kind: "failure", retryable: false, reasonCode: reasonCodeFor(code, combined, "spawn-rejected"), message, ...retryAfter };
 	}
 	if (retryableHint === true) {
 		return { kind: "failure", retryable: true, reasonCode: reasonCodeFor(code, combined, "spawn-retryable"), message, ...retryAfter };
 	}
-	// 3) 无通用信封字段：沿用既有文本分类。
+	// 无通用信封字段：沿用既有文本分类。
 	if (NON_RETRYABLE_RE.test(message) || NON_RETRYABLE_RE.test(hint)) {
 		return { kind: "failure", retryable: false, reasonCode: reasonCodeFor(code, combined, "spawn-rejected"), message, ...retryAfter };
 	}
@@ -664,7 +630,6 @@ function spawnPeer({ task, briefPath, parentSessionId, env, timeoutMs, peerRun =
 function peerReasonRetryable(reason) {
 	const r = String(reason ?? "");
 	if (!r) return undefined;
-	if (Object.hasOwn(LEGACY_HUB_ERROR_COMPAT, r)) return LEGACY_HUB_ERROR_COMPAT[r].retryable;
 	if (["invalid_input", "cwd_missing", "cwd_not_allowed", "no-transport", "too_many_peer", "quota", "depth_exceeded", "session_locked", "internal"].includes(r)) return false;
 	return undefined;
 }

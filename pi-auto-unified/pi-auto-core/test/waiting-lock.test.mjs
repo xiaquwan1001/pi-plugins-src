@@ -9,16 +9,18 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import {
-  pruneWaiting,
   readWaitingBySessionEnvelope,
   waitingBySessionPath,
-  writeWaitingForSession,
 } from "../index.mjs";
+import {
+  pruneWaiting,
+  writeWaitingForSession,
+} from "pi-auto-core/waiting";
 import { acquireWaitingLock, releaseWaitingLock, waitingLockPath, withWaitingLock } from "../src/waiting-lock.mjs";
 
 const MIN = 60_000;
 const iso = (ms) => new Date(ms).toISOString();
-const INDEX_URL = pathToFileURL(join(import.meta.dirname, "..", "index.mjs")).href;
+const INDEX_URL = pathToFileURL(join(import.meta.dirname, "..", "src", "waiting-api.mjs")).href;
 
 function caseRoot(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-auto-core-lock-"));

@@ -33,6 +33,7 @@ export const REASONS = [
 	"session_locked",
 	"hub_unreachable",
 	"hub_too_old",
+	"session_token_forbidden",
 	"mailbox_missing",
 	"mailbox_failed",
 	"timeout",
@@ -53,7 +54,7 @@ export const V1_UNSUPPORTED_INPUTS = [
 ];
 
 /** 拒收文案（CLI 与 provider 共用一条，避免两处措辞漂移）。 */
-export const V1_UNSUPPORTED_MESSAGE = "v1 不支持（hub handoff 无此通道），见 PLAN §10 P2";
+export const V1_UNSUPPORTED_MESSAGE = "v1 不支持，见 PLAN §10 P2";
 
 /**
  * 找出本次输入里第一个 v1 兑现不了的字段。`undefined`/`null`/空数组/`false` 视为「没给」

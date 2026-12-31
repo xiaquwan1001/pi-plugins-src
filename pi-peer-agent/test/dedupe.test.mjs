@@ -19,8 +19,8 @@ test("幂等归 hub：第一次 201 新建，第二次同 brief ⇒ hub 回 200 
 	// 假 hub 自己当幂等表：同 brief 第二次回 200 + dedupe:true。
 	const seen = new Map();
 	const hub = await startFakeHub({
-		handoff: (body) => {
-			const key = `${body.from ?? "unattached"}\n${body.brief}`;
+		create: (body) => {
+			const key = body.clientRequestId;
 			const hit = seen.get(key);
 			if (hit) return { status: 200, body: { id: hit, dedupe: true } };
 			seen.set(key, "sess-1");
@@ -43,7 +43,7 @@ test("幂等归 hub：第一次 201 新建，第二次同 brief ⇒ hub 回 200 
 		assert.equal(replay.dedupe, true);
 		assert.equal(replay.sessionId, "sess-1");
 		// 本地没有闸：两次都打了 hub（幂等由 hub 判，不由我们猜）。
-		assert.equal(hub.requests.filter((request) => request.method === "POST").length, 2);
+		assert.equal(hub.requests.filter((request) => request.path.endsWith("/prompt")).length, 2);
 
 		assert.deepEqual(ledgerFiles(env), ["sess-1.json"], "同一个 id 只有一条 ledger（不是按 brief 复制）");
 		const audit = readAudit(env);

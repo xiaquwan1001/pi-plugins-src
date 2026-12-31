@@ -370,7 +370,7 @@ read 方（`pi-mailbox` 扩展）对这套改动**零感知**：它只看到「i
 ### 8.1 直接唤醒（`mailbox-send --wake`）
 
 `--wake` 是 opt-in 的**强制直接唤醒**：跳过 inbox，调用与 §8 同一个底层入口（`pi-peer-agent`；主路径 hub
-通用 sessions API，旧 hub 才回退 legacy `/v1/handoff`）在目标项目拉起平级会话，正文作为 kickoff。适用「目标会话的 mailbox 无人处理」
+0.87.0+ 的通用 sessions API）在目标项目拉起平级会话，正文作为 kickoff。适用「目标会话的 mailbox 无人处理」
 （离线 / 进程不在 / mailbox 注入关闭）——写 inbox 只会压在盘上。
 
 | 项 | 口径 |

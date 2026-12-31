@@ -8,7 +8,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { audit, notifyWaitingChange, procStartTime } from "pi-auto-core";
+import { audit, procStartTime } from "pi-auto-core";
 import { cancel, guard, once } from "pi-auto-core";
 import type { Waker } from "pi-auto-core";
 import { initialKeepAlive, readState, rehydrateState, writeState } from "pi-auto-core";
@@ -30,6 +30,7 @@ export interface SessionPorts {
 	dropWaitingJobs(): { stopped: boolean; jobs: number };
 	/** 重新武装：以盘为准对齐到点句柄（`on` 之后被 off 撤掉的共享计时器要重新挂上）。 */
 	reconcileWaiting(): void;
+	syncWaiting?(): void;
 	/** 底栏附加段（`tm1@15:06 bg1`）。 */
 	statusSegments(): string[];
 }
@@ -213,8 +214,7 @@ export function createSessionRuntime(pi: ExtensionAPI, ports: SessionPorts): Ses
 			if (cleared.timers || cleared.files || cleared.keptShared) audit({ kind: "off-cleared", by, cwd: next.cwd, ...cleared });
 		}
 		audit({ kind: enabled ? "on" : "off", by, cwd: next.cwd, note: note ?? null, rounds: next.rounds });
-		// 开关变化也是等待件状态变化点：通知共享槽（pi-auto-lease 据此起/撤心跳句柄）。
-		notifyWaitingChange();
+		ports.syncWaiting?.();
 		return next;
 	};
 

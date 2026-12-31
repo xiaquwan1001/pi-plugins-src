@@ -4,9 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import registerAuto from "../extensions/pi-auto.ts";
-import registerTimer from "../../pi-auto-timer/extensions/pi-auto-timer.ts";
-import registerBg from "../../pi-auto-bg/extensions/pi-auto-bg.ts";
+import { installAuto } from "../extensions/pi-auto.ts";
 import { statePath } from "../src/contract.ts";
 
 /** 子代理宿主注入的 env 一律清掉（本仓扩展在子进程里故意不参与）。 */
@@ -32,6 +30,7 @@ const OWN_ENVS = [
 	"PI_ERROR_NUDGE",
 	"PI_ERROR_NUDGE_GATEWAY_DELAY_MS",
 	"PI_AUTO_BG_POLL_MS",
+	"PI_AUTO_STARTUP_WAKE_MS",
 	"PI_AUTO_ACTIVITY_TOUCH_MS",
 	"PI_AUTO_LOOP",
 	"PI_AUTO_MODEL_POLICY",
@@ -57,8 +56,6 @@ const OWN_ENVS = [
 ];
 
 export function createHost({
-	/** 按宿主加载次序注册指定扩展；默认仍是三包同装、Auto 在先。 */
-	loadOrder = ["auto", "timer", "bg"],
 	cwd = "/tmp/proj-a",
 	sessionId = "sess-1",
 	/** 新会话头里的血缘字段（`/fork`、交棒 `newSession({parentSession})`）；人类 `/new` 是空。 */
@@ -100,6 +97,7 @@ export function createHost({
 	process.env.PI_AUTO_NUDGE_DELAY_MS = nudgeDelayMs;
 	// 默认不攒批：每条唤醒下一个 tick 就投，用例用 waitFor 等（攒批用例传 wakeMs）
 	process.env.PI_AUTO_WAKE_MS = wakeMs;
+	process.env.PI_AUTO_STARTUP_WAKE_MS = "0";
 	if (loop !== null) process.env.PI_AUTO_LOOP = loop;
 	process.env.PI_AUTO_DEFAULT_ON = on ? "1" : "0";
 	if (errorNudge !== null) process.env.PI_ERROR_NUDGE = errorNudge;
@@ -178,8 +176,7 @@ export function createHost({
 	const makeStale = () => {
 		stale = true;
 	};
-	const registrars = { auto: registerAuto, timer: registerTimer, bg: registerBg };
-	for (const name of loadOrder) registrars[name](api);
+	const units = installAuto(api);
 
 	const emit = async (event, payload = {}) => {
 		const results = [];
@@ -191,6 +188,8 @@ export function createHost({
 		dir,
 		ctx,
 		makeStale,
+		units,
+		setSessionId: (id) => { sessionId = id; },
 		/** 假 provider 收到的调用（断言「触发器确实委派了」）。 */
 		providerCalls,
 		tools,

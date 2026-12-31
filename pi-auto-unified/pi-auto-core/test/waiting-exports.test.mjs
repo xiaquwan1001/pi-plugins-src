@@ -14,14 +14,16 @@ const names = [
   "removeWaitingForSession", "writeWaitingEntry", "writeWaitingForSession",
 ];
 
-test("waiting: explicit entry reuses the legacy root and require(contract) implementations", () => {
-  assert.equal(contract.AUTO_API_VERSION, 4);
+test("waiting: only /waiting exposes writes; readers match require(contract)", () => {
+  assert.equal(contract.AUTO_API_VERSION, 5);
   assert.equal(contract.WAITING_CONTRACT_VERSION, 3);
   assert.deepEqual(Object.keys(waiting).sort(), names);
   for (const name of names) {
     assert.equal(typeof waiting[name], "function", name);
-    assert.equal(waiting[name], root[name], name);
-    assert.equal(waiting[name], contract[name], name);
+    for (const api of [root, contract]) {
+      if (name.startsWith("read")) assert.equal(waiting[name], api[name], name);
+      else assert.ok(!(name in api), name);
+    }
   }
 });
 
@@ -36,12 +38,14 @@ test("waiting: fresh Node loads both subpaths without Pi or the root barrel", ()
     }});
     const api = await import("pi-auto-core/waiting");
     const legacy = createRequire(import.meta.url)("pi-auto-core/contract");
-    assert.equal(api.writeWaitingForSession, legacy.writeWaitingForSession);
+    assert.equal(typeof api.writeWaitingForSession, "function");
+    assert.ok(!("writeWaitingForSession" in legacy));
+    for (const name of ["parkedStateOf", "wakeTimesOf", "isStaleParked", "normalizeAutoDetail", "PARKED_GRACE_MS", "OFF_IDLE_MS"]) assert.ok(!(name in legacy));
   `], { cwd: new URL("../", import.meta.url) });
 });
 
 for (const online of [false, true]) {
-  test("waiting: legacy write → new read, new write → legacy revoke (online=" + online + ")", t => {
+  test("waiting: write → contract read → revoke (online=" + online + ")", t => {
     const dir = mkdtempSync(join(tmpdir(), "waiting-exports-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const opts = { env: { PI_AUTO_AGENT_STATE: dir } };
@@ -51,12 +55,12 @@ for (const online of [false, true]) {
     const task = { source: "taskboard", ref: "same" };
     const mail = { source: "mailbox", ref: "same" };
     const sources = api => api.readWaitingEntriesForSession(pid, sid, opts).map(e => e.source).sort();
-    assert.equal(root.writeWaitingForSession(sid, task, opts), true);
+    assert.equal(waiting.writeWaitingForSession(sid, task, opts), true);
     assert.deepEqual(sources(waiting), ["taskboard"]);
     assert.equal(waiting.writeWaitingForSession(sid, mail, opts), true);
     assert.deepEqual(sources(contract), ["mailbox", "taskboard"]);
     if (online) assert.equal(waiting.readWaitingEntries(pid, opts).length, 2);
-    assert.equal(contract.removeWaitingForSession(sid, mail, opts), true);
+    assert.equal(waiting.removeWaitingForSession(sid, mail, opts), true);
     assert.deepEqual(sources(waiting), ["taskboard"]);
     assert.equal(waiting.removeWaitingForSession(sid, task, opts), true);
     assert.deepEqual(sources(root), []);

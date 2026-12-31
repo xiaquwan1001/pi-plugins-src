@@ -69,7 +69,7 @@ test("Q2 正控：离线 session 目标 done ⇒ --queue-if-offline + pending �
 	assert.equal(entries[0].deadline, expectedWaitingDeadline);
 	assert.equal(entries[0].since, pendingDoc.ts);
 
-	// contract waiting:true（hub 只经 contract 读）
+	// contract waiting:true（只读投影）
 	const desc = describeSession({ pid: process.pid, sessionId: "sess-off", env: g.env, now: doneNow });
 	assert.equal(desc.waiting, true);
 	assert.equal(desc.parked, true);

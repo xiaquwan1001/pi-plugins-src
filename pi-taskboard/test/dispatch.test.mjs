@@ -904,19 +904,17 @@ test("dispatch error envelope: explicit retryable:false overrides retryable-look
 	assert.equal(showTask(task.id, { env: g.env, now }).task.state, "failed");
 });
 
-test("dispatch legacy hub error words remain compatible when no generic envelope fields are present", async (t) => {
+test("dispatch classifies generic errors without a service-specific lookup table", async (t) => {
 	const cases = [
-		["hub_unreachable", "runner-unavailable"],
-		["prompt_rejected", "runner-unavailable"],
-		["old_busy", "concurrency"],
-		["too_many_live", "concurrency"],
-		["hub_too_old", "spawn-retryable"],
+		["unavailable", "runner-unavailable"],
+		["capacity", "concurrency"],
+		["prompt_rejected", "spawn-retryable"],
 	];
 	for (const [word, expectedReason] of cases) {
 		const g = ctx(t);
 		const now = 220_000;
-		const task = createTask({ title: `legacy-${word}`, cwd: g.cwd }, { env: g.env, now }).task;
-		const spawn = fakeSpawn({ isError: true, reason: word, content: [{ type: "text", text: "busy" }] });
+		const task = createTask({ title: `envelope-${word}`, cwd: g.cwd }, { env: g.env, now }).task;
+		const spawn = fakeSpawn({ isError: true, code: word, retryable: true, content: [{ type: "text", text: "failure" }] });
 		const res = await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
 		assert.equal(res.ok, true, word);
 		assert.equal(res.failed.length, 1, word);
@@ -935,7 +933,7 @@ test("dispatch peer outcome consumes generic error envelope (nested error + retr
 		status: 3,
 		stdout: JSON.stringify({
 			ok: false,
-			error: { code: "prompt_rejected", message: "busy", retryable: true, retryAfterMs: 3000 },
+			error: { code: "unavailable", message: "unavailable", retryable: true, retryAfterMs: 3000 },
 		}),
 		stderr: "",
 	});

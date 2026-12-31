@@ -1,16 +1,13 @@
 # pi-auto-core
 
-**pi-auto 家族的共享运行时（L1 库，不是 pi 扩展）**：把 `pi-auto` / `pi-auto-boot` / `pi-auto-timer` / `pi-auto-bg` /
-`pi-auto-lease` / `pi-taskboard` / `pi-mailbox` / `pi-agent-handoff` 共用的状态根、会话状态契约、唤醒合并、定时句柄、
-等待箱（waiting / expectWake）、判活契约与跨扩展共享槽收口成一个纯函数库。
+**Auto 共享运行时（L1 库，不是 Pi 扩展）**：提供状态、唤醒合并、定时句柄、等待箱、只读判活契约和进程内控制接口。
 
 本包只有库面：无 `extensions/`、无 `pi.extensions`、不注册 tool / command / 事件、不进 `settings.packages`。
 仅依赖零 runtime 依赖的 `pi-plugin-kit`、无 `@earendil-works/*` 导入，纯 `.mjs` + 手写 `.d.mts`。
 
 ## 安装
 
-作为依赖随 `pi-auto` / `pi-auto-boot` / `pi-auto-timer` / `pi-auto-bg` / `pi-auto-lease` / `pi-taskboard` / `pi-mailbox` /
-`pi-agent-handoff` 安装，不作为插件单独加载。
+随 `pi-auto-unattended`、`pi-taskboard`、`pi-mailbox` 或 `pi-agent-handoff` 安装，不作为插件单独加载。
 
 ## 用法
 
@@ -29,7 +26,7 @@ const liveness = describeSession({ pid: process.pid });
 const waker = createWaker((text, { deliverAs }) => {/* 注入本会话 */});
 ```
 
-判活查询推荐 `pi-auto-core/contract`（纯 Node，加载时不写状态，支持 CJS `require()`）。为兼容旧调用者，该入口也保留等待箱写操作：
+判活查询使用 `pi-auto-core/contract`（纯 Node，只读，支持 CJS `require()`）：
 
 ```js
 import { describeSession, sessionParked } from "pi-auto-core/contract";
@@ -38,7 +35,7 @@ const parked = sessionParked({ pid, sessionId, cwd });
 
 ## 等待箱写入口
 
-新写方推荐从 `pi-auto-core/waiting` 导入。按会话写入或撤销会维护离线记录和在线投影；按 pid 操作只处理在线投影。读取条目、清理过期记录也可从同一入口导入。
+从 1.0 起，等待箱写操作只能从 `pi-auto-core/waiting` 导入。按会话写入或撤销会维护离线记录和在线投影；按 pid 操作只处理在线投影。读取条目、清理过期记录也可从同一入口导入。
 
 ```js
 import { writeWaitingForSession, removeWaitingForSession } from "pi-auto-core/waiting";
@@ -48,9 +45,8 @@ writeWaitingForSession(sessionId, entry);
 removeWaitingForSession(sessionId, entry);
 ```
 
-- 另提供 `readWaitingEntriesForSession`、`writeWaitingEntry`、`removeWaitingEntries`、`readWaitingEntries`、`pruneWaiting`。根入口与 `/contract` 保留原导出，三个入口共用实现、文件锁、过期合并规则和等待箱 v3 格式；判活 API 仍为 v4。
-- [Mailbox](../../pi-mailbox/src/delivery/pending.ts) 仍从 `/contract` 读写，[Taskboard](../../pi-taskboard/src/core/tx.mjs) 仍从根入口写入。先发布含 `/waiting` 的 Core，再将各消费者依赖下限提高到该版本、更新锁文件并验证离线队列与混装，之后才替换导入；不要求同步迁移。
-- 暂不新增 `/runtime` 或 `/wake`：Auto、Boot 与 Timer/BG 仍复用同一运行时和共享唤醒槽，尚无需要单独版本边界的消费者。
+- [Mailbox](../../pi-mailbox/src/delivery/pending.ts) 和 [Taskboard](../../pi-taskboard/src/core/tx.mjs) 已改用 `/waiting`。等待箱磁盘格式仍为 v3，判活 API 为 v5。
+- **升级前检查旧消费者**：旧版插件使用宽松的 `>=` 依赖，可能解析到 1.x 却仍从根或 `/contract` 导入写操作。不能只升级 Core；旧环境应锁住兼容的 0.x 版本或一并迁移消费者。
 
 ## 下一批 marker（独立子路径）
 
@@ -64,7 +60,7 @@ removeWaitingForSession(sessionId, entry);
 
 `pi-auto-core/model-policy` 的 `parseModelPolicy` 校验完整 v1 对象，`matchesModel` 匹配模型，`assessSession` 判断预警、硬线和参考计数。`inspectContent` 在不改原对象的前提下检查风险和媒体能力，`findDuplicateDispatch` 只比较任务文本。它们不读环境、凭据或会话文件，不注册事件；模型名单、默认值和用户覆盖由 [Auto](../pi-auto/docs/model-policy.md) 提供。
 
-## 导出面（`AUTO_API_VERSION = 4`）
+## 导出面（`AUTO_API_VERSION = 5`）
 
 - 状态根与审计：`autoRoot` / `statePath` / `timersPath` / `bgIndexPath` / `cwdTag` / `nextMarkerRoot` / `nextMarkerPath` /
   `bootConsumedRoot` / `audit` / `formatLocal` / `readJson`。
@@ -74,23 +70,10 @@ removeWaitingForSession(sessionId, entry);
 - 投递与句柄：`createWaker` / `mergeWakes` / `coalesceMs` / `once` / `every` / `cancel` / `unref` / `guard` / `parseAfter`。
 - 会话归属策略：`inheritPolicyFor` / `parentSessionOf`。
 - `session_start` 纯函数：`sessionStartPolicy` / `planAdoptWaiting` / `sessionStartAudit` / `waitAdoptedAudit` / `timerAdoptedAudit` / `bgAdoptedAudit` / `timerPruneAudit` / `bgPruneAudit` / `statePruneAudit`。
-- `session_start` 等待件对齐单一入口：`reconcileWaitingUnits({reason, policy, cwd, once})`（adopt → prune/audit → reconcile/refresh，审计 kind/字段/顺序与各扩展原内联版一致；独立运行 timer/bg 兜底经本入口也会写 `wait-adopted` 汇总审计；pi-auto 入口 `timer-prune` 的 `cwd` 取运行时状态 `now.cwd`，正常同 `ctx.cwd`、stale ctx 下更安全）。`once` 传同一个 session_start event 对象时经共享槽 WeakMap 只执行一次并返回缓存结果（新 event 照常执行；缺省不去重）。
-- session_start owner 标记：`claimSessionStartOwner` / `hasSessionStartOwner` / `releaseSessionStartOwner`（pi-auto 初始化 claim、shutdown 按 token release；timer/bg 见到 owner 直接让位）。
-- 跨扩展共享槽：`offerSharedWaker` / `getSharedWaker` / `clearSharedWaker` / `registerWaitingUnit` /
-  `getWaitingUnit` / `clearWaitingUnit` / `addWaitingChangeListener` / `removeWaitingChangeListener` /
-  `setWaitingChangeHandler` / `clearWaitingChangeHandler`（旧字段兼容别名）/ `notifyWaitingChange` /
-  `claimSessionStartOwner` / `hasSessionStartOwner` / `releaseSessionStartOwner`。
-- 只读判活契约：`AUTO_API_VERSION` / `CONTRACT_VERSION`（4，v4 additive 增判活/回收派生层） / `agentDirOf` / `autoRoot` / `statePath` / `timersPath` /
-  `bgIndexPath` / `waitingPath` / `readAutoState` / `readTimerEntries` / `readBgEntries` / `describeSession` / `sessionParked` /
-  `DEFAULT_BG_TIMEOUT_MS`；v4 additive：`PARKED_GRACE_MS` / `OFF_IDLE_MS` / `normalizeAutoDetail` /
-  `activeExpectWakeOf` / `isStaleWaiting` / `parkedStateOf` / `isStaleParked` / `parkedExemptOf` / `wakeTimesOf`。
-- 等待箱（waiting / expectWake，contract v3）：`WAITING_SOURCES`（`["mailbox","taskboard"]`）/ `WAITING_GRACE_MS`
-  （`30 * 60 * 1000`，30min）/ `WAITING_CONTRACT_VERSION`（3）/ `waitingRoot` / `waitingPath` / `waitingBySessionDir` /
-  `waitingBySessionPath` / `isOwnWaitingEntry` / `writeWaitingForSession` / `removeWaitingForSession` /
-  `writeWaitingEntry` / `removeWaitingEntries` / `readWaitingEntriesForSession` / `readWaitingEnvelope` /
-  `readWaitingBySessionEnvelope` / `readWaitingEntries` / `validExpectWake` / `sortEntries` / `resolveSessionPid` /
-  `pruneWaiting`。`pi-auto-core/contract` 与 `pi-auto-core` 根导出同一份（`pi-auto-unattended/contract` 已退役删除，判活契约只保留本包这一发布出口）。
-
+- `/state`、`/schedule`、`/policy` 分别提供会话状态操作、定时句柄和会话继承、等待件收养、截止时间判据。
+- `/ports` 提供 `offerAutoControl`、`getAutoControl`、`clearAutoControl`。交接失败时可清除 keepAlive，等待箱变化时可同步宿主保活。
+- `/contract` 导出 `describeSession`、`sessionParked`、状态与等待箱读取、路径和版本常量，不负责宿主回收策略。
+- `/waiting` 导出 `writeWaitingForSession`、`removeWaitingForSession`、`writeWaitingEntry`、`removeWaitingEntries`、`readWaitingEntriesForSession`、`readWaitingEntries` 和 `pruneWaiting`。
 
 ## 等待箱（waiting / expectWake，contract v3）
 
@@ -105,7 +88,7 @@ removeWaitingForSession(sessionId, entry);
 | `<autoRoot>/waiting/by-session/<sessionId>.json` | **离线/跨进程真源**（目标会话没有在线进程也写得出、读得到） | `{contractVersion:3, sessionId, entries:[…]}` |
 | `<autoRoot>/waiting/<pid>.json` | **在线投影**（保留的旧路径；身份 `pid` + `procStart` + `sessionId`，pid 复用/进程退出即失效） | `{contractVersion:3, pid, procStart, sessionId, entries:[…]}` |
 
-条目光盘形状：`{source, ref, since, deadline}`
+条目磁盘形状：`{source, ref, since, deadline}`
 
 - `source`：产品词表只有 **`mailbox` | `taskboard`**（`WAITING_SOURCES`）；`subagent` 已移除——不再接受（写返 `false`、
   读丢弃），hub 读侧仍容错旧三源输入。
@@ -141,7 +124,8 @@ removeWaitingForSession(sessionId, entry);
   保留旧导出名与选项名、默认 **10 次尝试**（1 + 9 重试）与失败时的 `waiting-lock-failed` 审计）。
 
 ```js
-import { writeWaitingForSession, removeWaitingForSession, readWaitingEntriesForSession, pruneWaiting } from "pi-auto-core/contract";
+import { autoRoot } from "pi-auto-core/contract";
+import { writeWaitingForSession, removeWaitingForSession, readWaitingEntriesForSession, pruneWaiting } from "pi-auto-core/waiting";
 
 // 目标离线也写得进 by-session；在线则同时投影 pid 文件
 writeWaitingForSession("sess-1", { source: "mailbox", ref: "msg-42", deadline: null });
@@ -166,9 +150,8 @@ pruneWaiting(autoRoot(), { now: Date.now() });
 
 ## 限制
 
-- 不做排程/清场（归 `pi-auto`、`pi-auto-timer`、`pi-auto-bg`、`pi-auto-lease` 各自的扩展面）；不注入消息（注入实现归 `pi-session-inject`）。
-- 跨扩展共享槽是**进程内**的（`globalThis[Symbol.for("pi.auto.runtime.v1")]`，形状 `{ waker, units, changeHandler?, changeListeners, sessionStartOwner?, reconcileOnceResults? }`），不跨进程；跨进程投递归 `pi-mailbox`。
-- `session_start` 的等待件对齐是**单一 owner**：pi-auto 初始化 claim，timer/bg 的 `session_start` 见到 owner 直接返回；未装 pi-auto 时 timer/bg 各自调用同一个 `reconcileWaitingUnits` 兜底（并写 `wait-adopted` 汇总审计）；timer+bg 同装无 owner 时两者都传 `once: event`，经共享槽按同一 event 对象去重只编排一次，新 event 照常执行。
+- 等待件的启动对齐、清场和唤醒由 [Auto 主入口](../pi-auto/extensions/pi-auto.ts) 编排；本库不注册宿主事件，不注入消息。
+- `Symbol.for("pi.auto.control.v1")` 只在进程内共享控制接口，不保存等待单元或唤醒队列；跨进程投递归 `pi-mailbox`。
 - 判活契约只读：`describeSession` / `sessionParked` 不写盘、零副作用，读不到/坏 JSON/身份对不上 fail-open。
 
 ## 排障

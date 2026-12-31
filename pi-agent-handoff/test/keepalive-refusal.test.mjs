@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { clearAutoControl, offerAutoControl } from "pi-auto-core";
+import { clearAutoControl, offerAutoControl } from "pi-auto-core/ports";
 import { clearKeepAliveOnRefusal } from "../src/provider-submit.ts";
 
 const ctx = { cwd: "/tmp/work", sessionManager: { getSessionId: () => "sid-1" } };

@@ -9,22 +9,24 @@ import test from "node:test";
 import {
   describeSession,
   procStartTime,
-  pruneWaiting,
   readWaitingBySessionEnvelope,
   readWaitingEnvelope,
   readWaitingEntries,
   readWaitingEntriesForSession,
-  removeWaitingEntries,
-  removeWaitingForSession,
   sortEntries,
   validExpectWake,
   WAITING_GRACE_MS,
   WAITING_SOURCES,
   waitingBySessionPath,
   waitingPath,
+} from "../index.mjs";
+import {
+  pruneWaiting,
+  removeWaitingEntries,
+  removeWaitingForSession,
   writeWaitingEntry,
   writeWaitingForSession,
-} from "../index.mjs";
+} from "pi-auto-core/waiting";
 
 const MIN = 60_000;
 

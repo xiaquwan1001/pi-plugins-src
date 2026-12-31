@@ -136,7 +136,7 @@ async function trial(t, snapshot, name, prior) {
 		const actual = digest(path.join(result.installDir, "agent/npm/node_modules", auto, file));
 		assert.equal(actual, sha256(source));
 		t.diagnostic(`${result.sourceCommit} installed ${file} sha256=${actual}`);
-		assert.deepEqual([...load.rpc.commands].sort(), ["astra-guard", "auto"]);
+		assert.deepEqual([...load.rpc.commands].sort(), ["astra-guard", "auto", "boot-inbox"]);
 		assert.equal(load.rpc.boot, "no-brief");
 		assert.ok(load.lease.leasePosts > 0);
 		assert.deepEqual(load.lease.filter.extensions, ["extensions/pi-auto-lease.ts"]);
@@ -195,7 +195,7 @@ function rejectBrokenCopies(t, dev, old) {
 	fs.copyFileSync(path.join(old.snapshotDir, old.manifest.packages[auto].artifact), target);
 	reject(bad, /FAIL local .*pi-auto-unattended 的产物字节与 manifest 摘要不符/);
 	const manifest = structuredClone(dev.manifest);
-	const missing = manifest.packages["pi-auto-lease"];
+	const missing = manifest.packages["pi-auto-core"];
 	delete manifest.packages[missing.name];
 	manifest.snapshotId = deriveSnapshotId(manifest);
 	const partial = path.join(tmp, manifest.snapshotId);
@@ -204,8 +204,8 @@ function rejectBrokenCopies(t, dev, old) {
 	const file = path.join(partial, "manifest.json");
 	fs.unlinkSync(file);
 	fs.writeFileSync(file, JSON.stringify(manifest), { flag: "wx" });
-	reject(partial, /FAIL local 快照缺少依赖 pi-auto-lease/);
-	t.diagnostic("--local-snapshot: 同号旧 Auto tgz → 1 摘要不符；缺 pi-auto-lease → 1 缺少依赖");
+	reject(partial, /FAIL local 快照缺少依赖 pi-auto-core/);
+	t.diagnostic("--local-snapshot: 同号旧 Auto tgz → 1 摘要不符；缺 pi-auto-core → 1 缺少依赖");
 }
 
 test("A+B 冷缓存断网：历史基线 → 仅 Auto 待发 → 两根真装 → 同号切换、拒绝坏包与回退", async t => {

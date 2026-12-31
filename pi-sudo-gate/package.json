@@ -1,6 +1,6 @@
 {
   "name": "pi-sudo-gate",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Plugin-side replacement for the hub sudo bridge: two-step sudo approval via generic pi extension UI (ctx.ui.confirm then ctx.ui.input password), no Unix socket, fail-closed on deny/cancel/timeout/insecure transport, password only in memory/stdin and never logged/audited.",
   "keywords": [
     "pi",

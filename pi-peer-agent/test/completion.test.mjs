@@ -178,7 +178,7 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 	const proc = orphanLiveProc();
 	let created = false;
 	const hub = await startFakeHub({
-		handoff: () => {
+		create: () => {
 			if (created) return { status: 200, body: { id: "sess-done", dedupe: true } };
 			created = true;
 			return { status: 201, body: { id: "sess-done" } };
@@ -245,7 +245,7 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 
 		// 重放（hub dedupe 命中同一个 sessionId）：既有通知记录不覆盖、不重拉 watcher。
 		const replay = await spawn(
-			{ cwd, kickoff: brief, source: "cli", goal: "finish lane", notifyOnDone: true, notifySession: "parent-1" },
+			{ cwd, kickoff: brief, source: "cli", goal: "finish lane", notifyOnDone: true, notifySession: "parent-1", parentSessionId: "parent-1" },
 			{ env },
 		);
 		assert.equal(replay.ok, true);
@@ -268,7 +268,7 @@ test("notify 正路 e2e：spawn → busy:true → idle:false ⇒ 恰一次 mailb
 test("notify fail-soft：mailbox-send 失败只落审计（failed），spawn 仍 ok、子会话不被影响", async () => {
 	const iso = makeIsolation();
 	const proc = orphanLiveProc();
-	const hub = await startFakeHub({ handoff: () => ({ status: 201, body: { id: "sess-fail" } }) });
+	const hub = await startFakeHub({ create: () => ({ status: 201, body: { id: "sess-fail" } }) });
 	const mb = stubMailboxSend(iso.root, { mode: "fail" });
 	try {
 		const env = {
@@ -400,7 +400,7 @@ test("pollCompletion 判定：名册消失 ⇒ exit；会话尾 stopReason=error
 test("notify CLI e2e：--notify-on-done + pid 退出兜底（无 presence 的 -p/json 路径）⇒ 目标收到 exit 通知", async () => {
 	const iso = makeIsolation();
 	const proc = orphanLiveProc();
-	const hub = await startFakeHub({ handoff: () => ({ status: 201, body: { id: "sess-cli", pid: proc.pid } }) });
+	const hub = await startFakeHub({ create: () => ({ status: 201, body: { id: "sess-cli", pid: proc.pid } }) });
 	const mb = stubMailboxSend(iso.root);
 	try {
 		const env = {

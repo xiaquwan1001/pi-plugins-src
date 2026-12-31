@@ -112,11 +112,9 @@
         "command",
         "skill"
       ],
-      "summary": "Session automation, boot brief, hub lease and declarative model policies (Astra/Sol by default): bounded continuation, request checks, /astra-guard and astra-quality.",
+      "summary": "Session automation, model policies, boot inbox, timers, background jobs and host liveness.",
       "requires": [
-        "pi-auto-boot",
         "pi-auto-core",
-        "pi-auto-lease",
         "pi-plugin-kit",
         "pi-session-inject",
         "pi-session-jsonl"
@@ -130,70 +128,9 @@
       "loadsAs": [
         "lib"
       ],
-      "summary": "Shared Auto runtime (L1): state, audit, wake coalescing, schedule handles, liveness contract, process-local ports and pure policy checks (pi-auto-core/model-policy).",
+      "summary": "Node-only Auto state, waiting operations, scheduling, read-only liveness contract and pure policy checks.",
       "requires": [
         "pi-plugin-kit"
-      ]
-    },
-    {
-      "dir": "pi-auto-unified/pi-auto-lease",
-      "npm": "pi-auto-lease",
-      "kind": "lib",
-      "tier": "lib",
-      "loadsAs": [
-        "lib"
-      ],
-      "summary": "Hub lease heartbeat implementation library (extension body exported as pi-auto-lease/extension; loaded via pi-auto-unattended). Not a standalone user package.",
-      "requires": [
-        "pi-auto-core"
-      ]
-    },
-    {
-      "dir": "pi-auto-unified/pi-auto-boot",
-      "npm": "pi-auto-boot",
-      "kind": "lib",
-      "tier": "lib",
-      "loadsAs": [
-        "lib"
-      ],
-      "summary": "Boot brief implementation library (extension body exported as pi-auto-boot/extension; loaded via pi-auto-unattended). Not a standalone user package.",
-      "requires": [
-        "pi-auto-core",
-        "pi-plugin-kit",
-        "pi-session-inject"
-      ]
-    },
-    {
-      "dir": "pi-auto-unified/pi-auto-timer",
-      "npm": "pi-auto-timer",
-      "kind": "plugin",
-      "tier": "core",
-      "loadsAs": [
-        "extension",
-        "tools",
-        "command"
-      ],
-      "summary": "Session timer plugin split out of pi-auto: auto_timer tool and /timer command (relative durations up to 7 days, per-session ownership, shared opt-in, timers/<pid>.json sole writer).",
-      "requires": [
-        "pi-auto-core",
-        "pi-plugin-kit",
-        "pi-session-inject"
-      ]
-    },
-    {
-      "dir": "pi-auto-unified/pi-auto-bg",
-      "npm": "pi-auto-bg",
-      "kind": "plugin",
-      "tier": "core",
-      "loadsAs": [
-        "extension",
-        "tools"
-      ],
-      "summary": "Background command plugin split out of pi-auto: auto_bg run/list/tail/cancel with timeout kill fallback; wakes the owning session when the detached command finishes (bg/<pid>.json sole writer).",
-      "requires": [
-        "pi-auto-core",
-        "pi-plugin-kit",
-        "pi-session-inject"
       ]
     },
     {
@@ -369,7 +306,7 @@
         "pi-session-registry",
         "pi-source-gate"
       ],
-      "needs": "a reachable pi-hub (generic sessions API: GET/POST /v1/sessions + prompt; legacy POST /v1/handoff only for old hubs); not needed for --peers or /peers"
+      "needs": "a reachable pi-hub 0.87.0+ (GET/POST /v1/sessions + prompt); not needed for --peers or /peers"
     },
     {
       "dir": "pi-plugin-kit",

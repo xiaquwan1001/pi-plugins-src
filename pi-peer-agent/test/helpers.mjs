@@ -4,8 +4,7 @@
  * 铁律（PLAN §7 验收）：不碰真实 `~/.pi/agent`、不碰真 hub 端口。所有 API 调用都显式传 `deps.env`，
  * CLI 用例把同一份 env 传给子进程；假 hub 一律 `127.0.0.1:0`。
  *
- * 假 hub 默认模拟**旧 hub**（只有 legacy `GET/POST /v1/handoff`）；当前 hub 主路径用例传
- * `{ generic: true }` 走 `GET/POST /v1/sessions` + `POST /v1/sessions/:id/prompt`。
+ * 假 hub 模拟 `GET/POST /v1/sessions` + `POST /v1/sessions/:id/prompt`。
  * 没有 `/v1/spawn`、没有 `DELETE`。
  */
 import fs from "node:fs";
@@ -68,19 +67,18 @@ export function makeIsolation() {
 }
 
 /**
- * 假 hub：默认旧 hub「hub handoff-r1」形状（`GET/POST /v1/handoff`）；`generic:true` 为当前 hub 通用面。
+ * 假 hub：通用会话面（hub 0.87+）。
  *
  * @param {{
- *   probe?: ()=>Promise<{status:number, body:any}>|{status:number, body:any},
- *   handoff?: (body:any, ctx:{count:number})=>{status:number, body:any},
+ *   list?: Function, create?: Function, prompt?: Function, abort?: Function,
  *   nonJson?: (req:{method:string, path:string})=>{status:number, text:string}|null,
- *   generic?: boolean, // true = 实现通用 /v1/sessions + /v1/sessions/:id/prompt；默认 false 模拟旧 hub（legacy 回退用例显式用）
  * }} [opts]
  * @returns {Promise<{url:string, requests:Array<{method:string, path:string, body:any, auth:string}>, close:()=>Promise<void>}>}
  */
 export async function startFakeHub(opts = {}) {
 	/** @type {Array<{method:string, path:string, body:any, auth:string}>} */
 	const requests = [];
+	const messages = new Set();
 	const server = http.createServer((req, res) => {
 		let raw = "";
 		req.on("data", (chunk) => (raw += chunk));
@@ -97,10 +95,6 @@ export async function startFakeHub(opts = {}) {
 				res.writeHead(status, { "content-type": "application/json" });
 				res.end(JSON.stringify(payload));
 			};
-			// 默认旧 hub：通用端点 404（不计入请求记录，保持 legacy 用例的旧请求序列断言不变）
-			if (!opts.generic && path.startsWith("/v1/sessions")) {
-				return send(404, { error: { code: "not_found", message: `no route ${path}` } });
-			}
 			requests.push({ method: req.method ?? "", path, body, auth: String(req.headers.authorization ?? "") });
 			const plain = opts.nonJson?.({ method: req.method ?? "", path });
 			if (plain) {
@@ -118,20 +112,13 @@ export async function startFakeHub(opts = {}) {
 			}
 			if (req.method === "POST" && /^\/v1\/sessions\/[^/]+\/prompt$/.test(path)) {
 				const id = decodeURIComponent(path.split("/")[3]);
-				const out = opts.prompt ? await opts.prompt(body, { id }) : { status: 200, body: { disposition: "steered", claimed: true } };
+				const dedupe = messages.has(body?.clientMessageId);
+				messages.add(body?.clientMessageId);
+				const out = opts.prompt ? await opts.prompt(body, { id }) : { status: 200, body: { disposition: "steered", claimed: true, dedupe } };
 				return send(out.status, out.body);
 			}
 			if (req.method === "POST" && /^\/v1\/sessions\/[^/]+\/abort$/.test(path)) {
 				const out = opts.abort ? await opts.abort(body) : { status: 200, body: { ok: true } };
-				return send(out.status, out.body);
-			}
-			if (req.method === "GET" && path === "/v1/handoff") {
-				const out = opts.probe ? await opts.probe() : { status: 200, body: { available: true, provider: "hub", mode: "rpc" } };
-				return send(out.status, out.body);
-			}
-			if (req.method === "POST" && path === "/v1/handoff") {
-				const count = requests.filter((request) => request.method === "POST" && request.path === "/v1/handoff").length;
-				const out = opts.handoff ? await opts.handoff(body, { count }) : { status: 201, body: { id: "sess-1", pid: 4242 } };
 				return send(out.status, out.body);
 			}
 			return send(404, { error: { code: "not_found", message: `no route ${path}` } });
@@ -195,7 +182,7 @@ export function ledgerFiles(env) {
 }
 
 /**
- * 一条够长的 brief（hub handoff 的下限是 40 字符，用例里别到处写重复的长句）。
+ * 一条够长的 brief（本包的下限是 40 字符，用例里别到处写重复的长句）。
  * @param {string} [subject]
  * @returns {string}
  */

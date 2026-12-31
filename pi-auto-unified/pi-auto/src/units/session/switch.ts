@@ -12,7 +12,7 @@ import { CHECKPOINT_OPTIONAL_FIELDS, CHECKPOINT_STATUSES, type NextMarker, type 
 import { notifyTag } from "pi-plugin-kit";
 import { handoffThreshold, handoffUnavailableText } from "../../policy/handoff-policy.ts";
 import type { AutoState } from "pi-auto-core";
-import type { BootDoneInput } from "pi-auto-boot/boot-done";
+import type { BootDoneInput } from "../../policy/boot-done.ts";
 import { handoffCapability, handoffSubmit } from "./handoff-bridge.ts";
 import { clearNextMarker, clearOwnNextMarker, writeNextMarker } from "./marker.ts";
 import type { ClearedPending, SessionRuntime } from "./runtime.ts";

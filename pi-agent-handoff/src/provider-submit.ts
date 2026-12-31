@@ -6,7 +6,8 @@
  * 编排（brief 合成 → 校验 → 归档 → hub 重试或本地 pending）与失败后的 keepAlive 清理，
  * 让闭包保持薄装配，也方便单测直接锁定重试/清理口径。
  */
-import { clearKeepAliveState, getAutoControl } from "pi-auto-core";
+import { clearKeepAliveState } from "pi-auto-core/state";
+import { getAutoControl } from "pi-auto-core/ports";
 
 import { appendHandoffAudit, clampGoal } from "./audit-log.ts";
 import { MAX_BRIEF_BYTES, kickoffFor, pointerBody, saveBrief } from "./brief.ts";

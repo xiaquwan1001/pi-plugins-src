@@ -1,5 +1,5 @@
 // core/tx.mjs —— 写事务收口：提交后通知旁路与指针刷新。
-import { removeWaitingForSession, writeWaitingForSession } from "pi-auto-core";
+import { removeWaitingForSession, writeWaitingForSession } from "pi-auto-core/waiting";
 
 import { withTx } from "../db.mjs";
 import { syncPointers } from "../pointer.mjs";

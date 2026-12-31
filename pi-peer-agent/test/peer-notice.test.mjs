@@ -345,7 +345,7 @@ test("spawn 成功：给同 cwd 的先起会话落点名件（后来者的 pid +
 
 test("阴性控制：hub dedupe（没有新进程）与开关关掉都不落点名件", async () => {
 	const iso = makeIsolation();
-	const dedupeHub = await startFakeHub({ handoff: () => ({ status: 200, body: { id: "sess-dup", pid: 4242, dedupe: true } }) });
+	const dedupeHub = await startFakeHub({ prompt: () => ({ status: 200, body: { dedupe: true } }), create: () => ({ status: 200, body: { id: "sess-dup", pid: 4242, dedupe: true } }) });
 	const plainHub = await startFakeHub();
 	const proc = orphanLiveProc();
 	try {

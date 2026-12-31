@@ -11,7 +11,7 @@
  * inbox 或命中 delivered-ids 被重复丢弃）时按 `(source:"mailbox", ref:id)` 撤；GC 7 天清 pending 时同步清
  * 已失效的 waiting 条目（仍有效的 waiting 不误清）。
  *
- * 依赖方向（P-3 定案）：`pi-mailbox`（L2 插件/CLI）→ `pi-auto-core/contract`（L1 共享库）的 waiting helper。
+ * 依赖方向（P-3 定案）：`pi-mailbox`（L2 插件/CLI）→ `pi-auto-core/waiting`（L1 共享库）的 waiting helper。
  * `state/auto` 根解析与 waiting 信封格式的唯一 owner 是 pi-auto-core（插件之间不 import
  * 对方实现，只 import toolkit；core 是已建成的 L1 工具包）—— 本包不自己拼 autoRoot、不抄 waiting 格式。
  * 注意 waiting 根（autoRoot）与信箱根（mailboxRoot）是两个根：`root` 参数只管信箱根。
@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { readWaitingEntriesForSession, removeWaitingForSession } from "pi-auto-core/contract";
+import { readWaitingEntriesForSession, removeWaitingForSession } from "pi-auto-core/waiting";
 
 import { logLine } from "../log.mjs";
 import { mailboxRoot, pendingDir } from "../paths.mjs";

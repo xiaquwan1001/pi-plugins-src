@@ -28,7 +28,7 @@ export function inChildProcess(env = process.env) {
 	return markers.some(([name, isChild]) => isChild(env?.[name]));
 }
 
-/** 「被自动化拉起」的读侧白名单：`PI_BOOT` 是通用开关位（`PI_HUB_BOOT` 是兼容别名），只认 `"1"`；
+/** 「被自动化拉起」的读侧白名单：`PI_BOOT` 是通用开关位（`PI_HUB_BOOT` 是已弃用的兼容别名），只认 `"1"`；
  *  其余名字（显式会话 id / 历史路径标记）trim 后**非空即真**。与 `pi-agent-handoff/src/config.ts` 的
  *  `BOOT_ENV` 同名同序（唯一实现；`pi-mailbox/index.ts` 直接调本函数，2026-12-11 起不再手抄）。 */
 const BOOT_SWITCH_ENV = ["PI_BOOT", "PI_HUB_BOOT"];

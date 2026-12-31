@@ -248,7 +248,7 @@ test("传输门：非 TLS 非本机 ⇒ 403 insecure_transport，且 UI 都不�
 	}
 });
 
-test("传输门：显式 host/origin/url 优先，环境变量仅兼容回退", async () => {
+test("传输门：显式 host/origin/url 生效，环境变量不是传输证明", async () => {
 	const cases = [
 		// 显式 host（scheme-less 按主机名判本机）
 		[{ host: "localhost" }, true, "local"],
@@ -270,11 +270,11 @@ test("传输门：显式 host/origin/url 优先，环境变量仅兼容回退", 
 		[{ host: "localhost", env: { PI_HUB_URL: "http://remote.example.test" } }, true, "local"],
 		[{ origin: "http://remote.example.test", env: { PI_HUB_URL: "https://remote.example.test" } }, false, "insecure_remote"],
 		[{ host: "localhost", env: { PI_HUB_URL: "https://remote.example.test" } }, true, "local"],
-		// 环境变量兼容回退
-		[{ env: { PI_HUB_URL: "https://remote.example.test" } }, true, "tls"],
-		[{ env: { PI_HUB_URL: "http://localhost:6768" } }, true, "local"],
-		[{ env: { PI_HUB_URL: "  http://127.0.0.1:6768  " } }, true, "local"],
-		[{ env: { PI_HUB_URL: "http://remote.example.test" } }, false, "insecure_remote"],
+		// 只有旧环境变量，必须拒绝
+		[{ env: { PI_HUB_URL: "https://remote.example.test" } }, false, "unknown_transport"],
+		[{ env: { PI_HUB_URL: "http://localhost:6768" } }, false, "unknown_transport"],
+		[{ env: { PI_HUB_URL: "  http://127.0.0.1:6768  " } }, false, "unknown_transport"],
+		[{ env: { PI_HUB_URL: "http://remote.example.test" } }, false, "unknown_transport"],
 		// 什么都没有 / 坏 URL / 非 http(s) ⇒ fail-closed
 		[{}, false, "unknown_transport"],
 		[{ env: {} }, false, "unknown_transport"],

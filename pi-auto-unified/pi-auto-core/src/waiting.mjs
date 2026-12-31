@@ -18,7 +18,7 @@ import path from "node:path";
 import { procStart, readJson, writeJsonAtomic } from "pi-plugin-kit";
 
 import { autoRoot } from "./paths.mjs";
-import { notifyWaitingChange } from "./ports.mjs";
+import { getAutoControl } from "./ports.mjs";
 import { reclaimStaleLockFile, withWaitingLock } from "./waiting-lock.mjs";
 
 /** 产品词表：`subagent` 已移除（不再产出，也不再被接受；hub 读侧仍容错旧源输入）。 */
@@ -64,18 +64,6 @@ export const holderMatches = (pid, recordedProcStart) => {
 	if (typeof recordedProcStart !== "string" || recordedProcStart === "") return true;
 	return recordedProcStart === actual;
 };
-
-/**
- * 等待件条目会不会叫醒/归属这个会话：自己的会话条目 + 显式 `origin:"shared"`；
- * 缺/空 `sessionId` 的 v1 老条目一律不算（避免 `undefined === undefined` / `"" === ""` 误认）。
- * @param {{origin?: string, sessionId?: string} | null | undefined} entry
- * @param {string} sessionId
- * @returns {boolean}
- */
-export function isOwnWaitingEntry(entry, sessionId) {
-	if (entry?.origin === "shared") return true;
-	return Boolean(entry?.sessionId) && entry.sessionId === sessionId;
-}
 
 /** 条目归一化：未知 source / 缺 ref / since 非法 / deadline 非法 ⇒ undefined（丢弃）。 */
 function normalizeEntry(entry) {
@@ -226,7 +214,7 @@ function keyOf(entry) {
 
 function notifyChange() {
 	try {
-		notifyWaitingChange();
+		getAutoControl()?.syncWaiting?.();
 	} catch {
 		/* 变化通知失败不影响落盘 */
 	}

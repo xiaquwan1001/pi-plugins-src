@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { bgIndexPath, getAutoControl, getSharedWaker, getWaitingUnit, nextMarkerPath, timersPath, writeJsonAtomic } from "pi-auto-core";
+import { bgIndexPath, getAutoControl, nextMarkerPath, timersPath, writeJsonAtomic } from "pi-auto-core";
 import { writeNextMarker } from "../src/units/session/marker.ts";
 import { createHost } from "./helpers.mjs";
 
@@ -38,7 +38,7 @@ for (const by of ["agent", "command"]) {
 			assert.equal(h.state().keepAlive, true);
 			assert.equal(h.state().phase, idle ? "idle-wait" : phase);
 			assert.equal(fs.existsSync(nextMarkerPath(cwd)), false);
-			assert.equal(getSharedWaker().flush(), idle ? 1 : 0);
+			assert.equal(h.units.waker.flush(), idle ? 1 : 0);
 			assert.equal(h.woken().length, idle ? 1 : 0);
 			if (idle) assert.equal(h.woken()[0].opts.deliverAs, "steer");
 			assert.match(text, idle ? /叫醒/ : /只置/);
@@ -66,11 +66,11 @@ for (const by of ["agent", "command"]) {
 		fs.writeFileSync(log, "running");
 		const job = { id: "fixture", command: "fixture", pid, cwd, sessionId, origin: "session", startedAt, log, rcFile: join(h.dir, "rc") };
 		assert.ok(writeJsonAtomic(bgIndexPath(pid), { v: 2, pid, procStart, entries: [job] }));
-		getWaitingUnit("bg").refresh();
-		getSharedWaker().wake({ cwd, text: "旧唤醒" });
+		h.units.bg.refresh();
+		h.units.waker.wake({ cwd, text: "旧唤醒" });
 		const { text, details } = await invoke(h, by, "off");
 		assert.equal(h.state().keepAlive, false);
-		assert.equal(getSharedWaker().flush(), 0);
+		assert.equal(h.units.waker.flush(), 0);
 		assert.deepEqual(h.woken(), []);
 		assert.deepEqual(JSON.parse(fs.readFileSync(timersPath(pid), "utf8")).entries.map((t) => t.origin), ["shared"]);
 		assert.deepEqual(JSON.parse(fs.readFileSync(bgIndexPath(pid), "utf8")).entries, [job]);

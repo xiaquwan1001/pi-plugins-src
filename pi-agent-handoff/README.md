@@ -19,6 +19,7 @@ pi install npm:pi-agent-handoff
 ```
 
 Then the agent can call `session_handoff` (or you can type `/handoff-new <brief>`).
+Hub-managed RPC sessions require **pi-hub 0.87.0 or newer**. Local TUI handoffs do not require a hub.
 
 ---
 
@@ -288,7 +289,6 @@ lineage, so `parentId` is null there (never backfilled from the client `from`); 
 When `model` is specified explicitly, the hub must confirm it on the new session before any kickoff or abort.
 An omitted `model` inherits the current session model; if the Hub does not apply that inherited model, delivery
 continues and the receipt/audit explicitly report the fallback. A prompt failure never aborts the old session.
-The legacy `/v1/handoff` route is only used when no model is specified (or an inherited model is being allowed to fall back).
 
 Kickoff mode on this path: `brief` stays the full brief in `kickoffMode:"full"`. In `pointer` mode the body
 sent to the prompt is the same short pointer text the TUI path uses (the package still archives the full brief
@@ -296,15 +296,13 @@ here), prefixed with `【pi:handoff:kickoff】 # <goal>` by this package. If the
 (`PI_HUB_URL` pointing at another machine), the package sends the full brief instead: a path in this machine's
 `~/.pi/agent` state directory is not readable by a pi process running over there.
 
-Endpoint: `PI_HUB_URL` (injected by hub ≥ v0.23.1 for every spawned session) >
-`~/.config/pi-hub/listen.json` > the loopback default port. The file fallback only matters for older hubs,
-because a one-shot `serve --port N` does not write `listen.json`.
-Token: narrow `PI_HUB_TOKEN` (injected by hub; current hub allows the generic sessions surface) >
-`~/.config/pi-hub/token`.
-**Old-hub compatibility (legacy only)**: hub 0.87.0 removed `/v1/handoff`. Only old hubs that lack the generic
-`/v1/sessions` surface (404/405), or old narrow tokens that only whitelisted the historical handoff route (403),
-fall back to legacy `GET/POST /v1/handoff`; current hubs never use it on the main path. If neither surface is
-usable the capability stays `not-tui`: an explicit failure with an archived brief, never a fake success.
+Endpoint: `PI_HUB_URL` (injected by the hub) > `~/.config/pi-hub/listen.json` > the loopback default port.
+Token: narrow `PI_HUB_TOKEN` (injected by the hub) > `~/.config/pi-hub/token`.
+
+The provider uses only the sessions API. A failed probe leaves the capability unavailable (`not-tui` in RPC);
+the tool still archives the brief. A 403 on create or prompt means `session_token_forbidden` and is not
+retryable. Check the session token’s permissions. A 404 or 405 on create warrants checking the hub URL,
+version and route configuration. None of these statuses causes a second request to another endpoint.
 
 ## Security and limits
 
@@ -359,10 +357,9 @@ Layout: `extensions/pi-agent-handoff.ts` (tool + command), `extensions/pi-subage
 MIT
 
 
-## hub 传输（0.15.0+）
+## hub 传输（需 pi-hub 0.87.0+）
 
-当前 hub（0.87.0+，窄令牌可调通用会话面）主路径：`hubCapability` 探活 `GET /v1/sessions?limit=1`，
-`hubSubmit` 走 `POST /v1/sessions` → `POST /v1/sessions/:id/prompt`（`stopOld` 时
-`POST /v1/sessions/:from/abort`），不依赖已删除的 `/v1/handoff`。**仅旧 hub**（通用端点 404/405，或旧版
-窄令牌 403）才回退 legacy `GET/POST /v1/handoff`。`hubReadLineage` 只读 `GET /v1/sessions/:id` 的交接血缘；
-`handoffs.json` 仍是 hub 自有状态（本包不写）。
+`hubCapability` 只探活 `GET /v1/sessions?limit=1`。`hubSubmit` 走 `POST /v1/sessions` →
+`POST /v1/sessions/:id/prompt`（`stopOld` 时再调 `POST /v1/sessions/:from/abort`）。探活失败即不可用；
+创建或投递返回 403（`session_token_forbidden`）时检查令牌权限，404/405 时检查 Hub 地址、版本和路由，不改投其他端点。
+`hubReadLineage` 只读 `GET /v1/sessions/:id` 的交接血缘；`handoffs.json` 仍是 hub 自有状态（本包不写）。

@@ -12,7 +12,7 @@
  *   M 资源：pi.extensions 声明的每个入口文件都真的在安装目录里。
  *   R 加载：pi --mode rpc 实开会话，无 extension_error；期望命令/行为出现：
  *           pi-mailbox → /mailbox + presence/<pid>.json 单文件；pi-auto-unattended → /auto + /astra-guard + boot 空简报
- *           de-dup 审计；另以对象过滤只加载 lease 薄入口，验证有等待件时 POST /v1/sessions/:id/lease。
+ *           审计，并检查 /timer 与 /boot-inbox。
  *
  * 退出码：0 全过 / 1 有 FAIL / 77 前置不成立（无 pi/npm、无网，诚实 SKIP）
  * 用法：node scripts/check-clean-agent.mjs [--local-snapshot <目录> [根包]|--selftest|--probe-network <pkg>|--help]
@@ -47,18 +47,29 @@ const CASES = [
 	},
 	{
 		npm: "pi-auto-unattended",
-		expectedExtensions: ["./extensions/pi-auto.ts", "./extensions/pi-auto-boot.ts", "./extensions/pi-auto-lease.ts"],
-		expectCommands: ["auto", "astra-guard"],
-		internalLibs: ["pi-auto-boot", "pi-auto-lease", "pi-auto-core", "pi-plugin-kit", "pi-session-inject", "pi-session-jsonl"],
+		expectedExtensions: ["./extensions/pi-auto.ts"],
+		expectCommands: ["auto", "astra-guard", "timer", "boot-inbox"],
+		internalLibs: ["pi-auto-core", "pi-plugin-kit", "pi-session-inject", "pi-session-jsonl"],
 	},
 ];
+// 历史快照按包自身的主版本回放；不能让 v9 的多入口错误降级成旧布局通过。
+const AUTO_V8 = {
+	npm: "pi-auto-unattended",
+	expectedExtensions: ["./extensions/pi-auto.ts", "./extensions/pi-auto-boot.ts", "./extensions/pi-auto-lease.ts"],
+	expectCommands: ["auto", "astra-guard", "boot-inbox"],
+	internalLibs: ["pi-auto-boot", "pi-auto-lease", "pi-auto-core", "pi-plugin-kit", "pi-session-inject", "pi-session-jsonl"],
+};
+function caseForVersion(spec, version) {
+	return spec.npm === AUTO_V8.npm && /^8\./.test(version) ? AUTO_V8 : spec;
+}
+
 /** 所有不许单独出现在 pi list 的内部实现库名。 */
 const ALL_INTERNAL = [
+	"pi-auto-boot",
+	"pi-auto-lease",
 	"pi-presence-contract",
 	"pi-session-jsonl",
 	"pi-session-registry",
-	"pi-auto-boot",
-	"pi-auto-lease",
 	"pi-auto-core",
 	"pi-plugin-kit",
 	"pi-session-inject",
@@ -396,11 +407,11 @@ async function runMailboxLoad(c, caseSpec, problems) {
 }
 
 async function runAutoLoad(c, caseSpec, problems) {
-	// 空 INBOX ⇒ boot 薄入口跑一次并落 skip 审计（不触发无模型时的 sendUserMessage）
+	// 空 INBOX ⇒ boot 单元跑一次并落 skip 审计（不触发无模型时的 sendUserMessage）
 	const bootDir = path.join(c.cwd, ".pi", "boot");
 	fs.mkdirSync(bootDir, { recursive: true });
 	fs.writeFileSync(path.join(bootDir, "INBOX.md"), "   \n\n");
-	const env = caseEnv(c, { PI_HUB_BOOT: "1" });
+	const env = caseEnv(c, { PI_BOOT: "1" });
 	const rpc = startRpc({ agentDir: c.agentDir, cwd: c.cwd, env });
 	try {
 		const names = await rpcCommands(rpc, problems);
@@ -418,13 +429,14 @@ async function runAutoLoad(c, caseSpec, problems) {
 			if (/boot-brief/.test(audit)) break;
 			await new Promise((r) => setTimeout(r, 50));
 		}
-		if (!/boot-brief/.test(audit) || !/no-brief/.test(audit)) problems.push("boot 薄入口未产生空简报 skip 审计");
+		if (!/boot-brief/.test(audit) || !/no-brief/.test(audit)) problems.push("boot 单元未产生空简报 skip 审计");
 		return { commands: names.filter((n) => caseSpec.expectCommands.includes(n)), boot: "no-brief" };
 	} finally {
 		await finishRpc(rpc, problems);
 	}
 }
 
+// 只对 v8 的旧入口做回环验证；v9 不应有 lease 扩展或 HTTP 依赖。
 async function runLeaseLoad(c, caseSpec, tmpRoot, problems) {
 	// 对象过滤只加载 lease 薄入口：证明该入口仍在功能包里且等待件下真的续 lease
 	const agentDir = c.agentDir;
@@ -475,7 +487,7 @@ async function runLeaseLoad(c, caseSpec, tmpRoot, problems) {
 		const rpc = startRpc({ agentDir, cwd, env, commandLine });
 		try {
 			const names = await rpcCommands(rpc, problems);
-			if ([...caseSpec.expectCommands, "boot-inbox"].some((n) => names.includes(n))) problems.push("lease 资源过滤未生效");
+			if (caseSpec.expectCommands.some((n) => names.includes(n))) problems.push("lease 资源过滤未生效");
 			const deadline = Date.now() + 7_000;
 			while (!rpc.exit && Date.now() < deadline && !requests.length) await new Promise((r) => setTimeout(r, 100));
 			if (!requests.length || requests.includes(false)) problems.push("lease 薄入口未按约定 POST /lease");
@@ -515,10 +527,11 @@ function hubClient() {
 // 仅消费这两个单根的运行时闭包。以真实包内清单区分 optional host peer 与必需依赖；
 // 不把开发快照的扁平依赖表当作所有 peer 都要安装的清单。
 function localPlan(snapshotDir, name) {
-	const spec = CASES.find((c) => c.npm === name);
-	requireCheck(spec, "本地检查需指定一个受支持的功能包");
+	const current = CASES.find((c) => c.npm === name);
+	requireCheck(current, "本地检查需指定一个受支持的功能包");
 	const snapshot = verifySnapshot(snapshotDir);
 	const { packages } = snapshot.manifest;
+	const spec = caseForVersion(current, packages[name]?.version);
 	const { dir } = assertRegistryToolsReady(ROOT);
 	// 两个库均在 B2 锁内，不能退回工作区 node_modules。
 	const load = createRequire(path.join(dir, "package.json"));
@@ -753,7 +766,7 @@ async function loadLocal(c, plan) {
 		load.rpc = await runMailboxLoad(c, spec, problems);
 	} else {
 		load.rpc = await runAutoLoad(c, spec, problems);
-		load.lease = await runLeaseLoad(c, spec, c.base, problems);
+		if (spec === AUTO_V8) load.lease = await runLeaseLoad(c, spec, c.base, problems);
 	}
 	requireCheck(!problems.length, problems.join(" | "));
 	return load;
@@ -869,13 +882,15 @@ async function runMain() {
 				}
 				problems.push(`pi install npm:${caseSpec.npm} 失败（rc=${install.status}）：${short(installText)}`);
 			} else {
-				const inspected = inspectInstalledTree(c.agentDir, caseSpec);
+				const manifest = readJson(path.join(c.agentDir, "npm/node_modules", caseSpec.npm, "package.json"));
+				const spec = caseForVersion(caseSpec, manifest?.version);
+				const inspected = inspectInstalledTree(c.agentDir, spec);
 				problems.push(...inspected.problems);
-				problems.push(...checkPkgInstalled(c.agentDir, caseSpec));
-				if (caseSpec.npm === "pi-mailbox") await runMailboxLoad(c, caseSpec, problems);
+				problems.push(...checkPkgInstalled(c.agentDir, spec));
+				if (spec.npm === "pi-mailbox") await runMailboxLoad(c, spec, problems);
 				else {
-					await runAutoLoad(c, caseSpec, problems);
-					await runLeaseLoad(c, caseSpec, tmpRoot, problems);
+					await runAutoLoad(c, spec, problems);
+					if (spec === AUTO_V8) await runLeaseLoad(c, spec, tmpRoot, problems);
 				}
 			}
 			if (problems.length === 0) {

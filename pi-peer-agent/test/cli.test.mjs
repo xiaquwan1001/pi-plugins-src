@@ -50,16 +50,16 @@ test("CLI 正路：--json 只有一行 JSON，退出 0，body 收到文件指针
 		assert.equal(result.transport, "hub");
 		assert.equal(result.sessionId, "sess-1");
 
-		const posted = hub.requests.find((request) => request.method === "POST");
-		assert.match(posted.body.brief, /^【交接进度文件】/, "首轮 prompt 是文件指针，不是预注入全文");
-		assert.equal(posted.body.brief.includes(brief), false, "brief 正文不进首轮 token");
-		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		const posted = hub.requests.find((request) => request.path.endsWith("/prompt"));
+		assert.match(posted.body.text, /^【交接进度文件】/m, "首轮 prompt 是文件指针，不是预注入全文");
+		assert.equal(posted.body.text.includes(brief), false, "brief 正文不进首轮 token");
+		const pointer = posted.body.text.match(/^  (.+)$/m)?.[1];
 		assert.ok(pointer && fs.existsSync(pointer), "指针必须指向真的文件");
 		assert.ok(fs.readFileSync(pointer, "utf8").includes(brief), "全文在盘上");
 		assert.equal(result.briefFile, pointer);
 		assert.equal(result.kickoffMode, "pointer");
-		assert.equal(posted.body.from, "parent-7");
-		assert.equal(posted.body.kind, "tool");
+		assert.match(posted.body.text, /来自会话 parent-7/);
+		assert.equal(posted.body.kind, undefined);
 	} finally {
 		await hub.close();
 		iso.cleanup();
@@ -134,9 +134,9 @@ test("CLI 幂等归 hub：第二次命中 hub 的 200 ⇒ exit 0 + dedupe:true",
 	const iso = makeIsolation();
 	const seen = new Set();
 	const hub = await startFakeHub({
-		handoff: (body) => {
-			if (seen.has(body.brief)) return { status: 200, body: { id: "sess-1", dedupe: true } };
-			seen.add(body.brief);
+		create: (body) => {
+			if (seen.has(body.clientRequestId)) return { status: 200, body: { id: "sess-1", dedupe: true } };
+			seen.add(body.clientRequestId);
 			return { status: 201, body: { id: "sess-1" } };
 		},
 	});
@@ -240,9 +240,9 @@ test("CLI --kickoff-file：内容归档成文件，body.brief 发指针", async 
 		fs.writeFileSync(file, content);
 		const run = await runCli(["--cwd", cwd, "--kickoff-file", file, "--json"], env);
 		assert.equal(run.code, 0, run.stderr);
-		const posted = hub.requests.find((request) => request.method === "POST");
-		assert.match(posted.body.brief, /^【交接进度文件】/);
-		const pointer = posted.body.brief.match(/^  (.+)$/m)?.[1];
+		const posted = hub.requests.find((request) => request.path.endsWith("/prompt"));
+		assert.match(posted.body.text, /^【交接进度文件】/m);
+		const pointer = posted.body.text.match(/^  (.+)$/m)?.[1];
 		assert.ok(pointer && fs.existsSync(pointer));
 		assert.ok(fs.readFileSync(pointer, "utf8").includes(content));
 		assert.equal(posted.body.goal, undefined);

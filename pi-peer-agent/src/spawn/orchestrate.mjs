@@ -1,8 +1,7 @@
 /**
  * spawn/orchestrate.mjs —— spawn 调用编排与落账（判定顺序严格按 PLAN §3；副作用只在最后一步）。
  *
- * v1 主传输走当前 hub 通用会话面（`POST /v1/sessions` → `POST /v1/sessions/:id/prompt`，幂等归 hub）；
- * 仅旧 hub 才回退 legacy `POST /v1/handoff`。
+ * v1 只用 hub 0.87.0+ 的通用会话面（`POST /v1/sessions` → `POST /v1/sessions/:id/prompt`，幂等归 hub）。
  * 首轮 kickoff 与 `pi-agent-handoff` 统一为**文件指针**：brief 全文归档到 `state/session-spawn/briefs/`，
  * 投给 hub/复用会话的只是路径指针（远端 hub 或写盘失败才退回全文）。
  * 本包不拼 kickoff 标签、不注入子进程 env、不建第二张幂等表 —— 这三件事都是 P2（PLAN §10）。
@@ -29,7 +28,7 @@ import { prepareSpawnKickoff, removeKickoffBrief } from "../kickoff.mjs";
  * 拉起一个平级会话（PLAN §2.1 的 `spawn(input)`）。
  *
  * 入参只有这些字段；`name`/`model`/`boot`/`role`/`labels`/`workScope` 在 v1 一律 `invalid_input`
- * （hub handoff 没有这些通道，见 PLAN §10 P2）——不做静默忽略，免得调用方以为生效了。
+ * （见 PLAN §10 P2）——不做静默忽略，免得调用方以为生效了。
  *
  * @param {{
  *   cwd: string, kickoff: string, source?: string, goal?: string, reuseLive?: boolean, allow?: boolean,
@@ -173,7 +172,7 @@ export async function spawn(input, deps = {}) {
 		};
 	}
 
-	// 传输闸（PLAN §3-6）：先探活（主路径 `GET /v1/sessions?live=1`，旧 hub 回退 `GET /v1/handoff`）再建会话 + 投 kickoff；
+	// 传输闸（PLAN §3-6）：先探活（`GET /v1/sessions?live=1`）再建会话 + 投 kickoff；
 	// hub 不可达就是明确失败，不写盘。
 	const probe = await resolved.transport.probe({ env: resolved.env, fetchImpl: resolved.fetchImpl });
 	if (!probe || probe.available !== true) {
@@ -186,13 +185,13 @@ export async function spawn(input, deps = {}) {
 		};
 	}
 
-	// 原始 brief 的 hub 契约下限（40 字符）：指针正文本身够长，不能拿它替原始 brief 过闸。
+	// 原始 brief 的长度下限（40 字符）：指针正文本身够长，不能拿它替原始 brief 过闸。
 	if (facts.kickoff.trim().length < HUB_MIN_BRIEF_CHARS) {
 		return {
 			ok: false,
 			reason: "invalid_input",
 			message:
-				`brief is shorter than the hub handoff contract minimum (${facts.kickoff.trim().length} < ${HUB_MIN_BRIEF_CHARS} chars); ` +
+				`brief is shorter than the minimum length for a peer kickoff (${facts.kickoff.trim().length} < ${HUB_MIN_BRIEF_CHARS} chars); ` +
 				"write the brief long enough — see PLAN §2.4",
 			retryable: false,
 		};

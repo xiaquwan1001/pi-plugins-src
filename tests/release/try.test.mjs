@@ -12,8 +12,8 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const { cacheDir, snapshotsDir } = snapshotPaths(root);
 const auto = "pi-auto-unattended";
 const mailbox = "pi-mailbox";
-// 冻结一次 Auto 8.2.0 的真实修复和它的前一版，后续 HEAD 升版不影响同号回退用例。
-const fix = "4abf8a59a89612c22385464da68b66593f8c9d44";
+// 8.3.0 的同号修复与前一提交均已移除旧上传根，能通过当前快照隐私扫描。
+const fix = "073f845d75d1d90e8c368a49bc73c30a83e2fcd8";
 const cli = ["bin/pi-plugins", "try"];
 
 function run(args, status = 0, options = {}) {
@@ -83,9 +83,9 @@ test("真实 CLI：同版本不同内容 A → B → A；重开、切根及失�
 	const a = trial([auto, "--ref", fix], { env });
 	assert.equal(a.sourceCommit, fix);
 	assert.equal(a.reused, false);
-	assert.deepEqual([...a.load.rpc.commands].sort(), ["astra-guard", "auto"]);
+	assert.deepEqual([...a.load.rpc.commands].sort(), ["astra-guard", "auto", "boot-inbox"]);
 	assert.equal(a.load.rpc.boot, "no-brief");
-	assert.ok(a.load.lease.leasePosts >= 1);
+	assert.ok(a.load.lease.leasePosts > 0);
 	assert.deepEqual(a.load.lease.filter.extensions, ["extensions/pi-auto-lease.ts"]);
 	await assertClosed(a);
 	const b = trial([auto, "--ref", `${fix}^`]);

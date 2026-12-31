@@ -10,16 +10,12 @@ import * as coreContract from "pi-auto-core/contract";
 const PKG_DIR = path.resolve(import.meta.dirname, "..");
 const SRC_DIR = path.join(PKG_DIR, "src");
 
-// v3 waiting 出口名单（含 v3 新增的 WAITING_GRACE_MS / pruneWaiting /
-// readWaitingBySessionEnvelope / waitingBySessionDir / waitingBySessionPath）。
+// Only waiting readers are exposed by contract v5.
 const WAITING_EXPORTS = [
-	"isStaleWaiting",
-	"pruneWaiting",
 	"readWaitingBySessionEnvelope",
 	"readWaitingEntries",
 	"readWaitingEntriesForSession",
 	"readWaitingEnvelope",
-	"removeWaitingEntries",
 	"resolveSessionPid",
 	"sortEntries",
 	"validExpectWake",
@@ -30,8 +26,6 @@ const WAITING_EXPORTS = [
 	"WAITING_CONTRACT_VERSION",
 	"WAITING_GRACE_MS",
 	"WAITING_SOURCES",
-	"writeWaitingEntry",
-	"writeWaitingForSession",
 ];
 
 /** 从源码解析 `export { ... }` 的对外名字（忽略注释；支持 `as` 别名取对外名）。 */
@@ -71,7 +65,7 @@ function retiredContractProblems(manifest, srcDir) {
 	return problems;
 }
 
-test("契约出口：pi-auto-core/contract 的 v3 waiting 导出全在内部门面，且 pi-auto-unattended/contract 已退役", () => {
+test("契约出口：pi-auto-core/contract 的 v5 waiting 导出全在内部门面，且 pi-auto-unattended/contract 已退役", () => {
 	const tsSource = readSource("contract.ts");
 	const coreNames = new Set(Object.keys(coreContract));
 	const tsExports = parseExportNames(tsSource);
@@ -99,9 +93,9 @@ test("契约出口：pi-auto-core/contract 的 v3 waiting 导出全在内部门�
 test("阴性控制：门面漏掉 waiting 导出、core 缺导出或重新暴露 ./contract 时，机检必须报出", () => {
 	const tsSource = readSource("contract.ts");
 	const coreNames = new Set(Object.keys(coreContract));
-	const driftedTs = tsSource.replace(/\n\s*pruneWaiting,\n/, "\n");
-	assert.notEqual(driftedTs, tsSource, "阴性控制夹具必须真的删掉 pruneWaiting");
-	assert.deepEqual(waitingExportDrift(coreNames, driftedTs).missingInTs, ["pruneWaiting"]);
+	const driftedTs = tsSource.replace(/\n\s*readWaitingEnvelope,\n/, "\n");
+	assert.notEqual(driftedTs, tsSource, "阴性控制夹具必须真的删掉 readWaitingEnvelope");
+	assert.deepEqual(waitingExportDrift(coreNames, driftedTs).missingInTs, ["readWaitingEnvelope"]);
 
 	// 反向同理：门面有而 core 运行期没有的 waiting 导出也必须被抓到。
 	const coreWithoutWaiting = new Set([...coreNames].filter((name) => name !== "waitingBySessionDir"));

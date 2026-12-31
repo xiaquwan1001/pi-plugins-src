@@ -10,7 +10,7 @@ import { runSudo, SudoGateError, scrubSecret } from "../index.mjs";
 
 /**
  * 从宿主上下文 / options 提取显式传输信息：`ctx.transport` 优先，其次 `ctx.origin` / `ctx.url` / `ctx.host`。
- * 环境变量（`PI_HUB_URL`）只交给核心做兼容回退；拿不到任何显式信息仍按 fail-closed。
+ * 拿不到显式传输信息时 fail-closed。
  */
 function transportFromContext(ctx: any): Record<string, unknown> {
 	const source = ctx && typeof ctx.transport === "object" && ctx.transport ? ctx.transport : {};
@@ -67,7 +67,7 @@ export default function (pi: ExtensionAPI) {
 			const command = typeof p.command === "string" ? p.command : "";
 			const args = Array.isArray(p.args) ? p.args.map((a) => String(a)) : [];
 			const reason = typeof p.reason === "string" ? p.reason : "";
-			// 传输门优先用 ctx/options 显式给的 origin/url/host；env.PI_HUB_URL 仅兼容回退。
+			// 传输门只认 ctx/options 显式给的 origin/url/host。
 			try {
 				const out = await runSudo({
 					ui: ctx?.ui,
