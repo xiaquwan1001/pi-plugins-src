@@ -1,5 +1,9 @@
 # Changelog
 
+## 未发布
+
+- 严格模式不再通过降级返回长度截断的汇报；有正式汇报时，`pick` 越界不再向降级候选借位。
+
 ## 0.3.4 — 2026-12-29（共用 service 读取面 + 派单汇报联动）
 
 - 新增 `pi-last-report/service` 导出（`src/service.mjs` + `src/service.d.mts`）：`readLastReport` 只读读取面供 extension 与 taskboard 共用，返回 `text`/`reportText`/`textBytes`/`truncated` 等结构化字段并带判别联合声明；扩展改为委托 service，工具对外行为不变。

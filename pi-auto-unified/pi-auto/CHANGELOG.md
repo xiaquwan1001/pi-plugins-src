@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 未发布
+
+- 后台取消与超时发信号前核对进程身份，失败不谎报成功。结单后一天内可按归属查日志尾部。
+- `auto_timer` 和 `/timer` 在 off 时都只保存；fork 和交棒只收养直接来源的私有等待件。发布时须同步提高 `pi-auto-core` 下限至支持 `planAdoptWaiting` 第三参的版本。
+
 ## 9.0.0 — 2026-12-31
 
 - **升级**：只加载 Auto 一个扩展，删除单列的 Timer、BG、Boot、Lease 入口。配套 Core 1.x 与已迁移的 Mailbox、Taskboard、Handoff。
