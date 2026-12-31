@@ -7,7 +7,7 @@
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
 // ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
 //    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C22 pi-mcp 未装 / C25 registry.tsv 缺失（既有）。
-// 检查项（C1–C41，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
+// 检查项（C1–C42，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
 //   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
@@ -19,6 +19,7 @@
 //   C35 presence ↔ kit 行为对拍
 //   C38 hub 插件依赖闭包（mailbox/integrity 两契约及其传递库）host peer 全 optional，且纯 Node 契约入口无 host import
 //   C41 会话认领任务只读契约（taskboard 当前认领、handoff 历史上下文与 --avoid-claimed 路由）
+//   C42 handoff / peer / taskboard 本地首条消息只含单跳文件指针，不预载 brief
 // C2 读 `docs/contract-mailbox.md`，C4 读 `pi-session-integrity/core.mjs`。
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -2692,6 +2693,22 @@ async function checkClaimedTaskContracts() {
 	}
 }
 
+// Handoff 测试宿主会改进程环境和全局 provider，单独跑以隔离其他契约。
+function checkKickoffPointers() {
+	const id = "C42 handoff / peer / taskboard 单跳文件指针";
+	const file = "tests/contracts/kickoff-pointer.test.mjs";
+	const result = spawnSync(process.execPath, ["--test", "--test-reporter=spec", path.join(ROOT, file)], {
+		env: { PATH: process.env.PATH, PI_OFFLINE: "1" },
+		encoding: "utf8",
+		timeout: 20_000,
+	});
+	if (result.status === 0) ok(id, "首条消息无正文，指针直接指向完整任务与验收");
+	else {
+		const failure = result.error?.message || result.stderr || result.stdout || "exit=" + result.status;
+		bad(id, `node --test ${file} · ${failure.replace(/\s+/g, " ").trim().slice(0, 360)}`);
+	}
+}
+
 // ───────────────────────────── 跑 ─────────────────────────────
 const checks = [
 	["C1", checkMailboxRoots],
@@ -2731,6 +2748,7 @@ const checks = [
 	["C39", checkNotifyCoreSingleExit],
 	["C40", checkSessionJsonlSingle],
 	["C41", checkClaimedTaskContracts],
+	["C42", checkKickoffPointers],
 ];
 for (const [id, check] of checks) {
 	try {

@@ -24,6 +24,44 @@ export function tempBoard(prefix = "tb-") {
 	return { dir, cwd, env, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
+export function writeFakePi(g, sleepMs = 0) {
+	const script = path.join(g.dir, "fake-pi.mjs");
+	const out = path.join(g.dir, "fake-pi-out.json");
+	const body = `#!/usr/bin/env node
+import fs from "node:fs";
+const rec = {
+	argv: process.argv.slice(2),
+	cwd: process.cwd(),
+	pid: process.pid,
+	env: {
+		PI_TASKBOARD_TASK_ID: process.env.PI_TASKBOARD_TASK_ID ?? null,
+		PI_TASKBOARD_BOARD: process.env.PI_TASKBOARD_BOARD ?? null,
+		PI_TASKBOARD_ATTEMPT: process.env.PI_TASKBOARD_ATTEMPT ?? null,
+		PI_TASKBOARD_TOKEN: process.env.PI_TASKBOARD_TOKEN ?? null,
+		PI_TASKBOARD_RUN_ID: process.env.PI_TASKBOARD_RUN_ID ?? null,
+		PI_TASKBOARD_WORKER: process.env.PI_TASKBOARD_WORKER ?? null,
+		PI_SESSION_ID: process.env.PI_SESSION_ID ?? null,
+	},
+};
+fs.writeFileSync(${JSON.stringify(out + ".tmp")}, JSON.stringify(rec));
+fs.renameSync(${JSON.stringify(out + ".tmp")}, ${JSON.stringify(out)});
+if (${sleepMs} > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${sleepMs});
+`;
+	fs.writeFileSync(script, body, { mode: 0o755 });
+	g.env.PI_TASKBOARD_PI_BIN = script;
+	g.env.FAKE_PI_OUT = out;
+	return { script, out };
+}
+
+export async function waitForFile(file, timeoutMs = 3000) {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (fs.existsSync(file)) return;
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	throw new Error(`timed out waiting for ${file}`);
+}
+
 /**
  * 假 mailbox-send（供通知/pump 复用测试）：把所有调用记录成 JSONL，按 cfg 返回 --list 名册与退出码。
  * 通过 env.PI_TASKBOARD_MAILBOX_BIN 注入；`sendExit` 控制非 --list 调用的退出码，`sleepMs` 模拟超时；

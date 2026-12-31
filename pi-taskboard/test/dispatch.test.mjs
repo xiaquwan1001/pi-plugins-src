@@ -5,7 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import taskboardExtension from "../extensions/pi-taskboard.ts";
-import { cli, tempBoard } from "./helpers.mjs";
+import { cli, tempBoard, waitForFile, writeFakePi } from "./helpers.mjs";
 import { main } from "../src/cli.mjs";
 import { inspectContent } from "pi-auto-core/model-policy";
 import { kickoffPointerBody } from "pi-plugin-kit";
@@ -75,44 +75,6 @@ function fakeSpawn(handler) {
 		return { content: [{ type: "text", text: "Run run-default" }], details: { runIds: ["run-default"] } };
 	};
 	return { fn, calls };
-}
-
-
-function writeFakePi(g, sleepMs = 0) {
-	const script = path.join(g.dir, "fake-pi.mjs");
-	const out = path.join(g.dir, "fake-pi-out.json");
-	const body = `#!/usr/bin/env node
-import fs from "node:fs";
-const rec = {
-	argv: process.argv.slice(2),
-	cwd: process.cwd(),
-	pid: process.pid,
-	env: {
-		PI_TASKBOARD_TASK_ID: process.env.PI_TASKBOARD_TASK_ID ?? null,
-		PI_TASKBOARD_BOARD: process.env.PI_TASKBOARD_BOARD ?? null,
-		PI_TASKBOARD_ATTEMPT: process.env.PI_TASKBOARD_ATTEMPT ?? null,
-		PI_TASKBOARD_TOKEN: process.env.PI_TASKBOARD_TOKEN ?? null,
-		PI_TASKBOARD_RUN_ID: process.env.PI_TASKBOARD_RUN_ID ?? null,
-		PI_TASKBOARD_WORKER: process.env.PI_TASKBOARD_WORKER ?? null,
-		PI_SESSION_ID: process.env.PI_SESSION_ID ?? null,
-	},
-};
-fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify(rec));
-if (${sleepMs} > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${sleepMs});
-`;
-	fs.writeFileSync(script, body, { mode: 0o755 });
-	g.env.PI_TASKBOARD_PI_BIN = script;
-	g.env.FAKE_PI_OUT = out;
-	return { script, out };
-}
-
-async function waitForFile(file, timeoutMs = 3000) {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		if (fs.existsSync(file)) return;
-		await new Promise((r) => setTimeout(r, 20));
-	}
-	throw new Error(`timed out waiting for ${file}`);
 }
 
 function writeBin(g, name, body) {
