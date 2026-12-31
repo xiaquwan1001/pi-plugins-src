@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 未发布 — 查询与草稿隔离
+
+- CLI、工具和 `/board` 查询只读打开 v9/v10，缺库不创建，其他版本返回 `unsupported-schema`。查询不续租；派发预览、`list --dispatchable` 和 `check` 仍可能运行探针。
+- `create --draft` / `draft:true` 和草稿重放不触发补槽、续租或回调进程；创建事件仍在事务内登记。
+
 ## 未发布 — 交接后的回调归属
 
 - 创建者自订阅的回调与等待标记跟随确认的交接链，回执仍留在原工作区的 `inbox`。需可选的 `pi-agent-handoff/contract` 提供 `readHandoffRoute`；仅离线默认排队不自动恢复。显式覆盖、第三方、标签和 webhook 不变。

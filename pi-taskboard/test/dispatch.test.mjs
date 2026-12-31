@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import taskboardExtension from "../extensions/pi-taskboard.ts";
 import { cli, tempBoard, waitForFile, writeFakePi } from "./helpers.mjs";
 import { main } from "../src/cli.mjs";
+import { openDb } from "../src/db.mjs";
 import { inspectContent } from "pi-auto-core/model-policy";
 import { kickoffPointerBody } from "pi-plugin-kit";
 import {
@@ -800,6 +801,13 @@ test("schema v7 -> v10 migration is idempotent and old tasks/leases stay readabl
 	db.exec("PRAGMA user_version = 7");
 	db.close();
 
+	const rejected = listTasks({ board: "b" }, { env: g.env, now: 1 });
+	assert.equal(rejected.reason, "unsupported-schema");
+	assert.equal(rejected.schemaVersion, 7);
+	const legacy = new DatabaseSync(dbFile, { readOnly: true });
+	assert.equal(legacy.prepare("PRAGMA user_version").get().user_version, 7);
+	legacy.close();
+	openDb({ env: g.env }).close(); // Only the write opener performs migration.
 	const listed = listTasks({ board: "b" }, { env: g.env, now: 1 });
 	assert.equal(listed.ok, true);
 	assert.equal(listed.tasks.length, 2);
@@ -818,6 +826,7 @@ test("schema v7 -> v10 migration is idempotent and old tasks/leases stay readabl
 	assert.equal(check.prepare("PRAGMA user_version").get().user_version, 10);
 	check.close();
 	// idempotent reopen
+	openDb({ env: g.env }).close();
 	assert.equal(listTasks({ board: "b" }, { env: g.env, now: 2 }).ok, true);
 	const check2 = new DatabaseSync(dbFile);
 	assert.equal(check2.prepare("PRAGMA user_version").get().user_version, 10);

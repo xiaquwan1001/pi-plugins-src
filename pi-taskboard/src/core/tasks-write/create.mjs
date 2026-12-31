@@ -230,7 +230,7 @@ export function createTask(input, opts = {}) {
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return runWrite(db, env, now, () => createTaskInner(db, input, defaults({ env, now })));
+		return runWrite(db, env, now, () => createTaskInner(db, input, defaults({ env, now })), { draft: input.draft === true });
 	} finally {
 		if (own) db.close();
 	}

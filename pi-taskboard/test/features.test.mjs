@@ -369,7 +369,7 @@ test("brief: reports overdue/stale/blocked/archived counts; CLI text includes co
 	assert.match(text, /archived=1/);
 });
 
-test("schema migration v1 -> v4 adds checkpoints_json and defaults level=p2 (idempotent)", (t) => {
+test("schema migration v1 -> v10 adds checkpoints_json and defaults level=p2 (idempotent)", (t) => {
 	const { env, dir } = ctx(t);
 	const stateDir = env.PI_TASKBOARD_STATE;
 	fs.mkdirSync(stateDir, { recursive: true });
@@ -392,6 +392,13 @@ test("schema migration v1 -> v4 adds checkpoints_json and defaults level=p2 (ide
 	db.exec("PRAGMA user_version = 1");
 	db.close();
 
+	const rejected = listTasks({ board: "b" }, { env, now: 1 });
+	assert.equal(rejected.reason, "unsupported-schema");
+	assert.equal(rejected.schemaVersion, 1);
+	const legacy = new DatabaseSync(dbFile, { readOnly: true });
+	assert.equal(legacy.prepare("PRAGMA user_version").get().user_version, 1);
+	legacy.close();
+	openDb({ env }).close();
 	const listed = listTasks({ board: "b" }, { env, now: 1 });
 	assert.equal(listed.ok, true);
 	assert.equal(listed.tasks.length, 1);
@@ -412,6 +419,7 @@ test("schema migration v1 -> v4 adds checkpoints_json and defaults level=p2 (ide
 	assert.equal(check.prepare("SELECT checkpoints_json FROM tasks WHERE id = 't-old'").get().checkpoints_json, "[]");
 	check.close();
 	// 再次打开旧库：迁移必须幂等（不重复 ADD COLUMN、不破坏旧数据）
+	openDb({ env }).close();
 	const reopened = listTasks({ board: "b" }, { env, now: 2 });
 	assert.equal(reopened.ok, true);
 	assert.equal(reopened.tasks[0].checkpoints.length, 0);

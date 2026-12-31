@@ -8,6 +8,7 @@ import { Type } from "typebox";
 
 import * as coreRaw from "../src/core.mjs";
 import * as cliRaw from "../src/cli.mjs";
+import { isBoardQuery } from "../src/core/actions.mjs";
 import { workspaceInbox, formatInbox } from "../src/core/inbox.mjs";
 import { workerHandoff } from "../src/core/worker-handoff.mjs";
 
@@ -109,7 +110,7 @@ export default function (pi: ExtensionAPI) {
 			deps: Type.Optional(Type.Array(Type.String(), { description: "create: task ids this task waits for" })),
 			locks: Type.Optional(Type.Array(Type.String(), { description: "create: resource locks key[:amount]" })),
 			constraints: Type.Optional(Type.Array(Type.String(), { description: "create/update: pre-dispatch resource constraints (cpu:8, mem:12G, device[:serial], lockfile:PATH, or registered probe[:arg]); unmet => skipped/not claimed" })),
-			dispatchable: Type.Optional(Type.Boolean({ description: "list: only ready tasks whose resource constraints pass now" })),
+			dispatchable: Type.Optional(Type.Boolean({ description: "list: run probes and filter dispatchable tasks" })),
 			probeAction: Type.Optional(Type.String({ description: "probe: set | list | rm" })),
 			probeName: Type.Optional(Type.String({ description: "probe: name" })),
 			probeCmd: Type.Optional(Type.String({ description: "probe set: shell command (exit 0=ok, 3/75=busy, else fail-closed; JSON {ok,reason} supported)" })),
@@ -129,7 +130,7 @@ export default function (pi: ExtensionAPI) {
 			keep: Type.Optional(Type.Number({ description: "rotate: keep newest N terminal tasks per board" })),
 			olderThan: Type.Optional(Type.Number({ description: "rotate: only rotate terminal tasks finished more than DAYS ago" })),
 			pointerFile: Type.Optional(Type.String({ description: "config: markdown pointer file to auto-refresh (or 'none'; not in project .pi/)" })),
-			draft: Type.Optional(Type.Boolean({ description: "create: start in state new (unrefined) instead of todo" })),
+			draft: Type.Optional(Type.Boolean({ description: "create: save as new without auto-dispatch" })),
 			key: Type.Optional(Type.String({ description: "create: idempotency key" })),
 			maxAttempts: Type.Optional(Type.Number()),
 			notifySession: Type.Optional(
@@ -163,7 +164,7 @@ export default function (pi: ExtensionAPI) {
 			autoDispatch: Type.Optional(Type.Boolean({ description: "config: enable auto dispatch after task writes (default off)" })),
 			dispatchLimit: Type.Optional(Type.Number({ description: "dispatch: max tasks to dispatch this pass (default: remaining slots)" })),
 			dispatchProvider: Type.Optional(Type.String({ description: "dispatch: headless | peer | subagent | auto (default auto: local pi process first)" })),
-			dryRun: Type.Optional(Type.Boolean({ description: "dispatch: plan only; no reservation or spawn" })),
+			dryRun: Type.Optional(Type.Boolean({ description: "dispatch: preview; may run probes, no spawn" })),
 			wait: Type.Optional(Type.Number({ description: "claim: poll seconds when no ready task" })),
 			pick: Type.Optional(Type.Number({ description: "report: Nth formal report from the end" })),
 			maxBytes: Type.Optional(Type.Number({ description: "report: maximum report UTF-8 bytes (0 = unlimited)" })),
@@ -175,7 +176,8 @@ export default function (pi: ExtensionAPI) {
 			const env = process.env;
 			const now = Date.now();
 			const identity = identityOf(ctx);
-			if (identity.sessionId && !["inbox", "ack"].includes(params.action)) {
+			const draft = params.action === "create" && params.draft === true;
+			if (identity.sessionId && !draft && params.action !== "ack" && !isBoardQuery(params.action, params)) {
 				try {
 					core.touchSessionLeases(identity.sessionId, { env, now });
 				} catch {
@@ -211,7 +213,7 @@ export default function (pi: ExtensionAPI) {
 								level: params.level,
 								dueAt: params.dueAt,
 								expiresAt: params.expiresAt,
-								draft: params.draft === true,
+								draft,
 								key: params.key,
 								maxAttempts: params.maxAttempts,
 								notifySession: params.notifySession,
@@ -404,7 +406,7 @@ export default function (pi: ExtensionAPI) {
 						result = core.depTask(params.id, params.depId, params.depAction ?? "add", { env, now, actor: identity.owner });
 						break;
 					case "resource":
-						if (params.resourceAction === "set" || params.resource) {
+						if (!isBoardQuery("resource", params)) {
 							result = core.setResourceCapacity(params.resource, params.capacity, { env, now });
 						} else {
 							result = core.listResources({ env, now });
@@ -445,7 +447,7 @@ export default function (pi: ExtensionAPI) {
 						result = { ok: false, reason: "invalid-action", message: `unknown action: ${params.action}`, exitCode: 2 };
 				}
 				const executeTool = typeof ctx?.executeTool === "function" ? ctx.executeTool.bind(ctx) : undefined;
-				const autoResult = await core.autoDispatchAfterWrite({
+				const autoResult = draft ? null : await core.autoDispatchAfterWrite({
 					action: params.action,
 					result,
 					identity,

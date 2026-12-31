@@ -7,7 +7,8 @@ import { spawn, spawnSync } from "node:child_process";
 
 import { agentDir, kickoffPointerBody, notifyTag, procStart, shellQuote } from "pi-plugin-kit";
 
-import { openDb } from "../db.mjs";
+import { openDb, openQueryDb } from "../db.mjs";
+import { isBoardQuery } from "./actions.mjs";
 import { inputError } from "../errors.mjs";
 import { logsDir } from "../paths.mjs";
 import { newWorkerRef, workerBriefPath } from "./worker-binding.mjs";
@@ -291,6 +292,8 @@ export async function autoDispatchAfterWrite(input = {}, opts = {}) {
 	const { action, result, identity = {}, executeTool, limit, transport, dryRun } = input;
 	if (!result?.ok || result.idempotent_replay) return null;
 	if (!AUTO_DISPATCH_ACTIONS.includes(action)) return null;
+	// A draft cannot trigger a pass over *other* ready tasks, even a dry-run (probes).
+	if (action === "create" && result.task?.state !== "todo") return null;
 	const board = result.task?.board ?? result.board;
 	if (!board || !boardAutoDispatch(board, { env, ...(opts.db ? { db: opts.db } : {}) })) return null;
 	try {
@@ -1154,13 +1157,14 @@ export async function dispatchTasks(input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const clock = resolveClock(opts);
 	const host = opts.host ?? hostName();
-	const db = opts.db ?? openDb({ env });
+	const dryRun = isBoardQuery("dispatch", input) || isBoardQuery("dispatch", opts);
+	const { db, error } = dryRun ? openQueryDb(opts) : { db: opts.db ?? openDb({ env }) };
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		const scope = resolveScope(input, opts);
 		if (scope.error) return scope.error;
 		const board = scope.board;
-		const dryRun = input.dryRun === true || opts.dryRun === true;
 		const transportAns = resolveTransport(input, { ...opts, env });
 		if (transportAns.error) return transportAns.error;
 		const transport = transportAns.transport;
@@ -1195,14 +1199,14 @@ export async function dispatchTasks(input = {}, opts = {}) {
 		const queueReasons = new Map();
 		const constraintCache = new Map();
 
-		const boardOk = boardEnabled(db, board);
+		const boardOk = db && boardEnabled(db, board);
 		const rows = db
-			.prepare(
+			?.prepare(
 				`SELECT * FROM tasks WHERE board = ? AND state = 'todo' AND archived_at IS NULL
 				 AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = tasks.id)
 				 ORDER BY ${ORDER_SQL}`,
 			)
-			.all(board);
+			.all(board) ?? [];
 		let reservationsMade = 0;
 		let boardBackoffUntil = null;
 
@@ -1438,6 +1442,6 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			skipped,
 		};
 	} finally {
-		if (own) db.close();
+		if (own) db?.close();
 	}
 }
