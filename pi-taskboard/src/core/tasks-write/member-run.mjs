@@ -1,6 +1,4 @@
-// core/tasks-write/member-run.mjs —— 成员槽级生命周期（heartbeat/progress/note/done/fail/block/release）+ 槽级回收。
-import { pidAlive } from "pi-plugin-kit";
-
+// core/tasks-write/member-run.mjs —— 成员槽级生命周期（heartbeat/progress/note/done/fail/block/release）；槽级回收在 reap.mjs。
 import { inputError, stateError } from "../../errors.mjs";
 import {
 	iso,
@@ -21,8 +19,6 @@ import {
 	blockTaskForMember,
 	releaseTaskLocksAndLeases,
 } from "../members.mjs";
-
-const DEAD_PID_GRACE_MS = 5000;
 
 function rawMember(db, taskId, memberId) {
 	return db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(taskId, String(memberId));
@@ -264,96 +260,4 @@ export function releaseMemberInTx(db, { id, memberId, token, ctx }) {
 	}
 	const pair = freshPair(db, id, memberId, now);
 	return { ok: true, task: pair.task, member: pair.member };
-}
-
-/** 槽级回收：TTL / 本机 pid 已死超宽限；槽 attempt >= max_attempts ⇒ 槽 blocked + 任务 blocked；槽预留超时 ⇒ 回 todo。 */
-export function reapMembersInTx(db, { now, host, actor = "reap", notifications }) {
-	const out = [];
-	const rows = db.prepare("SELECT task_id, member_id FROM task_members WHERE state IN ('doing','reserved') ORDER BY task_id, member_id").all();
-	for (const snap of rows) {
-		// 重新读取当前行：同一拍里前面的槽被 block/fail 后可能已把兄弟槽改回 todo/取消。
-		const row = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(snap.task_id, snap.member_id);
-		if (!row || (row.state !== "doing" && row.state !== "reserved")) continue;
-		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(row.task_id);
-		if (!task) continue;
-		if (row.state === "reserved") {
-			const reserveExpired = row.reserve_expires_at ? Date.parse(row.reserve_expires_at) <= now : false;
-			if (!reserveExpired) continue;
-			db.prepare(
-				"UPDATE task_members SET state = 'todo', reserve_token = NULL, reserve_expires_at = NULL, updated_at = ?, version = version + 1 WHERE task_id = ? AND member_id = ?",
-			).run(iso(now), row.task_id, row.member_id);
-			appendEvent(db, {
-				now,
-				board: task.board,
-				taskId: row.task_id,
-				attempt: row.attempt,
-				event: "member.reservation.expired",
-				actor,
-				memberId: row.member_id,
-				detail: { reason: "expired" },
-			});
-			const activeOthers = db
-				.prepare("SELECT COUNT(*) AS n FROM task_members WHERE task_id = ? AND member_id != ? AND state IN ('reserved','doing','blocked')")
-				.get(row.task_id, row.member_id);
-			if (Number(activeOthers.n) === 0 && task.state === "doing") {
-				db.prepare("UPDATE tasks SET state = 'todo', updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), task.id);
-				releaseTaskLocksAndLeases(db, task.id);
-			}
-			out.push({ task_id: row.task_id, member_id: row.member_id, reason: "reservation-expired", state: "todo" });
-			continue;
-		}
-		const expiresMs = row.expires_at ? Date.parse(row.expires_at) : Number.NaN;
-		const expired = Number.isFinite(expiresMs) && expiresMs <= now;
-		const age = now - Date.parse(row.claimed_at ?? row.updated_at ?? now);
-		let gone = false;
-		if (!expired && row.host === host && row.pid && age > DEAD_PID_GRACE_MS) {
-			try {
-				gone = !pidAlive(Number(row.pid), row.proc_start || undefined);
-			} catch {
-				gone = false;
-			}
-		}
-		if (!expired && !gone) continue;
-		const reason = expired ? "expired" : "pid-gone";
-		if (Number(row.attempt) >= Number(row.max_attempts)) {
-			blockTaskForMember(db, task, {
-				now,
-				actor,
-				memberId: row.member_id,
-				memberNeeds: `max-attempts:${row.attempt}`,
-				taskNeeds: `member:${row.member_id} max-attempts:${row.attempt}`,
-				memberEvent: "member.reaped.blocked",
-				memberEventDetail: { reason, attempt: row.attempt },
-				input: null,
-				pending: notifications,
-			});
-			out.push({ task_id: row.task_id, member_id: row.member_id, reason, state: "blocked" });
-			continue;
-		}
-		db.prepare(
-			`UPDATE task_members SET state = 'todo', last_token = COALESCE(token, last_token), token = NULL,
-			 reserve_token = NULL, reserve_expires_at = NULL, owner = NULL, session_id = NULL, pid = NULL, proc_start = NULL,
-			 host = NULL, claimed_at = NULL, heartbeat_at = NULL, expires_at = NULL, ttl_sec = NULL,
-			 updated_at = ?, version = version + 1 WHERE task_id = ? AND member_id = ?`,
-		).run(iso(now), row.task_id, row.member_id);
-		appendEvent(db, {
-			now,
-			board: task.board,
-			taskId: row.task_id,
-			attempt: row.attempt,
-			event: "member.reaped",
-			actor,
-			memberId: row.member_id,
-			detail: { reason, attempt: row.attempt },
-		});
-		const activeOthers = db
-			.prepare("SELECT COUNT(*) AS n FROM task_members WHERE task_id = ? AND member_id != ? AND state IN ('reserved','doing','blocked')")
-			.get(row.task_id, row.member_id);
-		if (Number(activeOthers.n) === 0 && task.state === "doing") {
-			db.prepare("UPDATE tasks SET state = 'todo', updated_at = ?, version = version + 1 WHERE id = ?").run(iso(now), task.id);
-			releaseTaskLocksAndLeases(db, task.id);
-		}
-		out.push({ task_id: row.task_id, member_id: row.member_id, reason, state: "todo" });
-	}
-	return out;
 }

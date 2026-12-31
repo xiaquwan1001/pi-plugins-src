@@ -19,6 +19,7 @@ import {
 	decorateMember,
 	hasMembers,
 	boardEnabled,
+	resolveClock,
 	parseSpawnCooldown,
 } from "./state.mjs";
 import { isPiNativePointerTarget } from "../pointer.mjs";
@@ -152,6 +153,12 @@ export function brief(opts = {}) {
 					})()
 				: null;
 			const all = db?.prepare("SELECT * FROM tasks").all() ?? [];
+			// Project overdue rights separately without mutating a read-only board.
+			const expired = new Set(db?.prepare(`SELECT task_id FROM leases WHERE expires_at <= ?
+				UNION SELECT task_id FROM task_members WHERE state='doing' AND expires_at <= ?`).all(iso(now), iso(now)).map(r => r.task_id) ?? []);
+			for (const row of all) {
+				if (expired.has(row.id) && ["doing", "reserved"].includes(row.state)) row.state = "expired";
+			}
 			const slotTaskIdsAtFocus = new Set();
 			if (db && focus && !opts.board) {
 				for (const s of db.prepare("SELECT DISTINCT task_id FROM task_members WHERE cwd = ?").all(focus)) {
@@ -221,7 +228,7 @@ export function brief(opts = {}) {
 			}
 			queued.sort((a, b) => String(a.id).localeCompare(String(b.id)));
 			const archived = rows.length - active.length;
-			const parts = STATES.filter((s) => counts[s]).map((s) => `${s}=${counts[s]}`);
+			const parts = [...STATES, "expired"].filter((s) => counts[s]).map((s) => `${s}=${counts[s]}`);
 			const total = active.length;
 			const nextTask = readyRows[0] ?? nextSlot;
 			const line =
@@ -288,20 +295,25 @@ export function brief(opts = {}) {
 export function touchSessionLeases(sessionId, opts = {}) {
 	if (!sessionId) return { ok: true, renewed: 0 };
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
+	const clock = resolveClock(opts);
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
 		return withTx(db, () => {
-			const leases = db.prepare("SELECT * FROM leases WHERE session_id = ?").all(sessionId);
+			const now = clock();
+			const leases = db.prepare(`SELECT l.* FROM leases l JOIN tasks t ON t.id=l.task_id
+				WHERE l.session_id=? AND t.state='doing' AND t.archived_at IS NULL AND l.attempt=t.attempt AND l.token=t.last_token
+				AND (l.dispatch_state IS NULL OR (l.dispatch_state='spawned' AND l.run_id=l.session_id))`).all(sessionId);
 			let renewed = 0;
 			for (const lease of leases) {
+				if (!(Date.parse(lease.expires_at) > now)) continue;
 				const expires = iso(now + Number(lease.ttl_sec) * 1000);
 				db.prepare("UPDATE leases SET heartbeat_at = ?, expires_at = ? WHERE task_id = ?").run(iso(now), expires, lease.task_id);
 				renewed += 1;
 			}
-			const members = db.prepare("SELECT * FROM task_members WHERE session_id = ? AND state = 'doing'").all(sessionId);
+			const members = db.prepare("SELECT m.* FROM task_members m JOIN tasks t ON t.id=m.task_id WHERE m.session_id=? AND m.state='doing' AND m.token IS NOT NULL AND t.state='doing' AND t.archived_at IS NULL").all(sessionId);
 			for (const member of members) {
+				if (!(Date.parse(member.expires_at) > now)) continue;
 				const expires = iso(now + Number(member.ttl_sec || 1800) * 1000);
 				db.prepare("UPDATE task_members SET heartbeat_at = ?, expires_at = ? WHERE task_id = ? AND member_id = ?").run(
 					iso(now),

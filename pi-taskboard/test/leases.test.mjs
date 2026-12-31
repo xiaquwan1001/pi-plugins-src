@@ -15,7 +15,7 @@ test("lease expiry requeues and invalidates old token; max_attempts blocks", (t)
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	const task = createTask({ title: "lease", cwd: g.cwd, maxAttempts: 1 }, { env: g.env, now: 1000 }).task;
-	const claimed = claimTask({ id: task.id, ttl: "1s" }, { env: g.env, now: 2000 });
+	const claimed = claimTask({ id: task.id, pid: deadPid(), ttl: "1s" }, { env: g.env, now: 2000 });
 	assert.equal(claimed.ok, true);
 	const reaped = reapExpired({ env: g.env, now: 4000 });
 	assert.equal(reaped.reaped.length, 1);
@@ -31,7 +31,7 @@ test("lease expiry without exhausting attempts returns to todo and next claim in
 	const g = tempBoard();
 	t.after(() => g.cleanup());
 	const task = createTask({ title: "lease2", cwd: g.cwd }, { env: g.env, now: 1000 }).task;
-	const c1 = claimTask({ id: task.id, ttl: "1s" }, { env: g.env, now: 2000 });
+	const c1 = claimTask({ id: task.id, pid: deadPid(), ttl: "1s" }, { env: g.env, now: 2000 });
 	assert.equal(c1.attempt, 1);
 	const reaped = reapExpired({ env: g.env, now: 3005 });
 	assert.equal(reaped.reaped.length, 1);

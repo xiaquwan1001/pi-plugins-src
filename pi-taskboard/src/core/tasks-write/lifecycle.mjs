@@ -1,11 +1,10 @@
 // core/tasks-write/lifecycle.mjs —— 释放/提升/重开/取消的状态流转。
 import { openDb, withTx } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
-import { reapInTx } from "../reap.mjs";
+import { runLeaseWrite } from "../reap.mjs";
 import {
 	TERMINAL,
 	iso,
-	hostName,
 	appendEvent,
 	decorate,
 	requireTask,
@@ -18,7 +17,7 @@ import {
 } from "../state.mjs";
 import { releaseTaskLocksAndLeases } from "../members.mjs";
 import { releaseMemberInTx } from "./member-run.mjs";
-import { runWrite, refreshPointers } from "../tx.mjs";
+import { refreshPointers } from "../tx.mjs";
 
 function reopenMultiInTx(db, task, mode, { now, actor, force = false }) {
 	const rows = memberRows(db, task.id);
@@ -93,14 +92,13 @@ function reopenMultiInTx(db, task, mode, { now, actor, force = false }) {
 
 export function releaseTask(id, token, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
 		const memberId = opts.member;
 		const force = opts.force === true;
-		return runWrite(db, env, now, (pending) => {
-			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
+		return runLeaseWrite(db, env, opts, (pending, now) => {
+
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
 				return releaseMemberInTx(db, { id, memberId: String(memberId).trim(), token, ctx: { now } });
 			}
@@ -169,12 +167,11 @@ export function promoteTask(id, opts = {}) {
 
 export function reopenTask(id, mode, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return runWrite(db, env, now, (pending) => {
-			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
+		return runLeaseWrite(db, env, opts, (pending, now) => {
+
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot reopen`);
@@ -211,14 +208,13 @@ export function reopenTask(id, mode, opts = {}) {
 
 export function cancelTask(id, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
 	const invalidNotify = validateNotifyOverride(input);
 	if (invalidNotify) return invalidNotify;
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return runWrite(db, env, now, (pending) => {
-			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
+		return runLeaseWrite(db, env, opts, (pending, now) => {
+
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const task = found.task;

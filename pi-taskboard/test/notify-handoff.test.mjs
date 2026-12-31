@@ -5,7 +5,7 @@ import test from "node:test";
 import { readWaitingEntriesForSession } from "pi-auto-core/waiting";
 import { claimTask, completeTask, createTask, heartbeatTask, reapExpired, showTask } from "../src/core.mjs";
 import { workspaceInbox } from "../src/core/inbox.mjs";
-import { argValue, tempBoard, writeFakeMailbox } from "./helpers.mjs";
+import { argValue, deadPid, tempBoard, writeFakeMailbox } from "./helpers.mjs";
 
 function fixture(t, offline = true) {
 	const g = tempBoard();
@@ -33,7 +33,7 @@ test("a reaped attempt and a queued task completed by later claimants never reac
 	env.PI_MAILBOX_RESUME_IF_OFFLINE = "1"; // an opt-in can only resume the replacement
 	const a = create({ cwd: dir }); // worker cwd is not the caller's workspace
 	const b = create({ owner: "project-lead" });
-	assert.ok(claimTask({ id: a, sessionId: "first", ttl: "1s" }, at(100)).ok);
+	assert.ok(claimTask({ id: a, sessionId: "first", pid: deadPid(), ttl: "1s" }, at(100)).ok);
 	assert.equal(waiting(150).length, 1);
 	handoff();
 	assert.equal(reapExpired(at(1200)).reaped.length, 1);
@@ -72,7 +72,7 @@ test("a reaped attempt and a queued task completed by later claimants never reac
 test("TUI and Hub handoffs move the wait and reap-to-blocked callback, even online", t => {
 	const { at, create, claim, handoff, mailbox, waiting } = fixture(t, false);
 	const id = create({ maxAttempts: 1 });
-	const token = claim(id, 100);
+	const token = claimTask({ id, sessionId: "worker", pid: deadPid() }, at(100)).token;
 	assert.equal(waiting(150).length, 1);
 	handoff({ event: "swapped", provider: undefined, toSessionId: undefined, replacementSessionId: "new" });
 	assert.ok(heartbeatTask(id, token, { ...at(300), ttl: "1s" }).ok);

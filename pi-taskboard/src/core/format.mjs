@@ -36,6 +36,7 @@ export function formatListText(result) {
 			t.stale ? "STALE" : null,
 			t.archived ? "ARCHIVED" : null,
 			t.state === "done" && t.gate === "unverified" ? "UNVERIFIED" : null,
+			t.leaseExpired ? "EXPIRED: review pending" : null,
 			t.queue_reason ? `queued:${t.queue_reason}` : null,
 			!TERMINAL.has(t.state) && !String(t.acceptance ?? "").trim() ? "NO_ACCEPTANCE" : null,
 			t.is_multi ? `members ${t.members_done}/${t.members_total}` : null,
@@ -73,6 +74,8 @@ export function formatShowText(result) {
 			);
 		}
 	}
+	if (t.leaseExpired) lines.push("lease expired: review pending; run taskboard reap");
+	if (t.review) lines.push(`review-required: event=${t.review.eventId} reason=${t.review.reason}; inspect writers with show --json`);
 	if (t.lease) lines.push(`lease: ${t.lease.owner ?? "?"} session=${t.lease.session_id ?? "-"} pid=${t.lease.pid ?? "-"} expires=${t.lease.expires_at}`);
 	if (t.dispatch) {
 		lines.push(

@@ -1,19 +1,25 @@
 # CHANGELOG
 
-## 未发布 — 查询与草稿隔离
+## 0.13.0 — 2026-12-31
+
+- 过期不再自动续租。未核实退出的写者进入 `review-required`，保留资源锁与并发槽，CLI 按事件和证据核销。升级前统一所有写端。
+- 支持 headless worker 原地交接。回报使用派发方 CLI，先核验绑定，不再依赖 PATH。
+- 写入采用 v10 回调发件箱；准入探针在事务外，事务内重查任务和时钟。
+
+### 查询与草稿隔离
 
 - CLI、工具和 `/board` 查询只读打开 v9/v10，缺库不创建，其他版本返回 `unsupported-schema`。查询不续租；派发预览、`list --dispatchable` 和 `check` 仍可能运行探针。
 - `create --draft` / `draft:true` 和草稿重放不触发补槽、续租或回调进程；创建事件仍在事务内登记。
 
-## 未发布 — 交接后的回调归属
+### 交接后的回调归属
 
 - 创建者自订阅的回调与等待标记跟随确认的交接链，回执仍留在原工作区的 `inbox`。需可选的 `pi-agent-handoff/contract` 提供 `readHandoffRoute`；仅离线默认排队不自动恢复。显式覆盖、第三方、标签和 webhook 不变。
 
-## 未发布 — 精简派发
+### 精简派发
 
 - 本地派发首条消息改用 handoff 的文件指针，不再预载任务全文。派发文件保留任务和验收原文，回报命令共用一份任务 ID 与 `--worker` 编号。需 `pi-plugin-kit` ≥0.6.18。
 
-## 0.13.0 — 2026-12-30（`pi-taskboard/contract` 认领有效性）
+### `pi-taskboard/contract` 认领有效性
 
 - 只读契约按 `opts.now` 判断认领有效性，与源侧 claim/reap 同口径：终态/归档/已释放/删除任务、非 doing 成员槽、
   缺失/到期租约（`expires_at <= now`）默认不再返回；读取仍不写库、不建表、不触发回收或续租。

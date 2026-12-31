@@ -21,7 +21,7 @@ export function updateTask(id, input = {}, opts = {}) {
 	const own = !opts.db;
 	try {
 		const result = withTx(db, () => {
-			const found = requireTask(db, id);
+			const found = requireTask(db, id, { allowReserved: true });
 			if (found.error) return found.error;
 			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot update`);
 			const sets = [];

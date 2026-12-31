@@ -1,17 +1,16 @@
 // core/tasks-write/progress.mjs —— 进度/检查点/备注更新。
 import { openDb } from "../../db.mjs";
 import { inputError } from "../../errors.mjs";
-import { reapInTx } from "../reap.mjs";
+import { runLeaseWrite } from "../reap.mjs";
 import {
 	iso,
-	hostName,
 	parseCheckpointsInput,
 	appendEvent,
 	decorate,
 	requireTask,
 	requireLease,
 } from "../state.mjs";
-import { defaults, runWrite } from "../tx.mjs";
+import { defaults } from "../tx.mjs";
 import { progressMemberInTx } from "./member-run.mjs";
 
 function progressInner(db, id, token, input, ctx) {
@@ -56,13 +55,12 @@ function progressInner(db, id, token, input, ctx) {
 
 export function progressTask(id, token, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
 		const memberId = opts.member ?? input.member;
-		return runWrite(db, env, now, (pending) => {
-			reapInTx(db, { now, host: opts.host ?? hostName(), notifications: pending });
+		return runLeaseWrite(db, env, opts, (pending, now) => {
+
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
 				return progressMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, now });
 			}

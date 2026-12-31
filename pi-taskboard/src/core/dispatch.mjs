@@ -15,6 +15,7 @@ import { newWorkerRef, workerBriefPath } from "./worker-binding.mjs";
 import { boardAutoDispatch } from "./board.mjs";
 import { checkTaskConstraints, probeConfigFingerprint } from "./constraints.mjs";
 import { reapExpired } from "./reap.mjs";
+import { freezeWriters } from "./review.mjs";
 import { runWrite } from "./tx.mjs";
 import { reportRefForDispatch } from "./report.mjs";
 import {
@@ -288,7 +289,7 @@ export const AUTO_DISPATCH_ACTIONS = Object.freeze([
  */
 export async function autoDispatchAfterWrite(input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
+	const clock = resolveClock(opts);
 	const { action, result, identity = {}, executeTool, limit, transport, dryRun } = input;
 	if (!result?.ok || result.idempotent_replay) return null;
 	if (!AUTO_DISPATCH_ACTIONS.includes(action)) return null;
@@ -307,7 +308,7 @@ export async function autoDispatchAfterWrite(input = {}, opts = {}) {
 				...(identity?.sessionId !== undefined ? { sessionId: identity.sessionId } : {}),
 				...(identity?.owner !== undefined ? { owner: identity.owner } : {}),
 			},
-			{ env, now, ...(typeof executeTool === "function" ? { executeTool } : {}) },
+			{ env, clock, ...(typeof executeTool === "function" ? { executeTool } : {}) },
 		);
 	} catch (error) {
 		return { ok: false, reason: "internal-error", message: String(error?.message ?? error) };
@@ -333,11 +334,11 @@ export function buildWorkerBrief(task, { attempt, workerRef, transport, continua
 	}
 	lines.push(
 		"",
-		`本会话 bash：taskboard <动作> ${task.id} --worker ${workerRef} [参数]`,
+		`先用 heartbeat 核验绑定，再开工。只用本次派发的 CLI：node ${shellQuote(cliPath)} <动作> ${task.id} --worker ${workerRef} [参数]`,
 		'进度：progress --percent N --note "..."（续租）或 heartbeat',
 		'验收通过：done --gate pass --summary "..." --evidence "..." [--artifact ...]',
 		'失败：fail --error "..."；缺条件：block --needs "..."',
-		`找不到 taskboard 时改用 node ${shellQuote(cliPath)}`,
+		"入口不可用或回报失败即停，保留证据，不改用 PATH 中其他版本。",
 	);
 	return lines.join("\n");
 }
@@ -746,19 +747,29 @@ function finalizeReservationExpired(db, env, now, reservation, { transport, reas
 	});
 }
 
-function finalizeSuccess(db, env, clock, reservation, classification, { ttlSec, transport, host, cooldownMs }) {
-	const now = clock();
-	return runWrite(db, env, now, (pending) => {
+// Once spawn may have succeeded, a late response is NOT a pre-spawn rollback.
+function holdLateSpawn(db, task, lease, classification, now, host) {
+	const reason = Date.parse(lease.expires_at) <= now ? "reservation-expired" : "task-stale";
+	const writer = {
+		...lease, dispatch_state: classification.kind === "success" ? "spawned" : "unknown",
+		run_id: classification.runId ?? null, session_id: classification.workerSessionId ?? null,
+		pid: classification.workerPid ?? null, proc_start: classification.workerProcStart ?? null,
+		host, log_path: classification.logPath ?? null,
+	};
+	const hold = freezeWriters(db, task, [writer], { now, actor: lease.owner, reason });
+	return { ok: true, board: task.board, requeued: true,
+		entry: { taskId: task.id, attempt: task.attempt, state: hold.state, reason, eventId: hold.eventId, transport: lease.transport } };
+}
+
+function finalizeSuccess(db, env, clock, reservation, classification, { ttlSec, transport, host }) {
+	return runWrite(db, env, clock, (_, now) => {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
 		const lease = leaseOf(db, reservation.taskId);
 		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
 			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
 		}
-		if (reservation.expiresAtMs !== undefined && now >= reservation.expiresAtMs) {
-			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "reservation-expired", transport, cooldownMs, pending });
-		}
-		if (task.expires_at && Date.parse(task.expires_at) <= now) {
-			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "task-stale", transport, cooldownMs, pending });
+		if (!(Date.parse(lease.expires_at) > now) || (task.expires_at && Date.parse(task.expires_at) <= now)) {
+			return holdLateSpawn(db, task, lease, classification, now, host);
 		}
 		const expiresAt = iso(now + ttlSec * 1000);
 		// Hub peers may outlive their dispatcher; its reservation PID must not fence their lease.
@@ -918,19 +929,15 @@ function finalizeFailure(db, env, clock, reservation, classification, { transpor
 	});
 }
 
-function finalizeUnknown(db, env, clock, reservation, classification, { transport, cooldownMs }) {
-	const now = clock();
-	return runWrite(db, env, now, (pending) => {
+function finalizeUnknown(db, env, clock, reservation, classification, { transport, host }) {
+	return runWrite(db, env, clock, (_, now) => {
 		const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(reservation.taskId);
 		const lease = leaseOf(db, reservation.taskId);
 		if (!task || task.state !== "reserved" || Number(task.attempt) !== reservation.attempt || lease?.token !== reservation.token) {
 			return { ok: false, reason: "dispatch-race", message: `task ${reservation.taskId} changed while spawning` };
 		}
-		if (reservation.expiresAtMs !== undefined && now >= reservation.expiresAtMs) {
-			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "reservation-expired", transport, cooldownMs, pending });
-		}
-		if (task.expires_at && Date.parse(task.expires_at) <= now) {
-			return rollbackReservationInTx(db, task, reservation, { now, env, reason: "task-stale", transport, cooldownMs, pending });
+		if (!(Date.parse(lease.expires_at) > now) || (task.expires_at && Date.parse(task.expires_at) <= now)) {
+			return holdLateSpawn(db, task, lease, classification, now, host);
 		}
 		const message = String(classification.message ?? "spawn result unknown").slice(0, 1000);
 		db.prepare("UPDATE leases SET dispatch_state = 'unknown', spawn_error = ? WHERE task_id = ?").run(message, task.id);
@@ -1400,12 +1407,12 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			}
 
 			if (classification.kind === "success") {
-				const fin = finalizeSuccess(db, env, clock, reservation, classification, { ttlSec: workerTtlSec, transport, host, cooldownMs });
+				const fin = finalizeSuccess(db, env, clock, reservation, classification, { ttlSec: workerTtlSec, transport, host });
 				if (fin.ok && fin.requeued) queued.push(fin.entry);
 				else if (fin.ok) dispatched.push(fin.entry);
 				else failed.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: fin.reason, message: fin.message, state: "unknown" });
 			} else if (classification.kind === "unknown") {
-				const fin = finalizeUnknown(db, env, clock, reservation, classification, { transport, cooldownMs });
+				const fin = finalizeUnknown(db, env, clock, reservation, classification, { transport, host });
 				if (fin.ok) queued.push(fin.entry);
 				else queued.push({ taskId: reservation.taskId, attempt: reservation.attempt, reason: "spawn-unknown", message: fin.message, state: "unknown" });
 			} else if (classification.kind === "unavailable") {

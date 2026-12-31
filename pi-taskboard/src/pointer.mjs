@@ -94,7 +94,7 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 		levelRank(a.level) - levelRank(b.level) ||
 		Number(a.seq) - Number(b.seq);
 
-	const doing = active.filter((r) => ["reserved", "doing", "blocked"].includes(r.state)).sort(sortKey);
+	const doing = active.filter((r) => ["reserved", "doing", "review-required", "blocked"].includes(r.state)).sort(sortKey);
 	const ready = active.filter(readyOf).sort(sortKey);
 	const blocked = active.filter((r) => r.state === "blocked");
 	const overdue = active.filter(overdueOf).sort(sortKey);

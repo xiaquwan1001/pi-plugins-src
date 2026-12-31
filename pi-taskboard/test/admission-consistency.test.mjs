@@ -113,7 +113,7 @@ test("admission: advancing clock rechecks task expiry and finalizes leases at ad
 	assert.ok(Date.parse(shownA.lease.expires_at) > base + 6000, "lease must be valid at its admission clock");
 });
 
-test("admission: reservation expiring during spawn goes back to queue/cooldown without an expired lease", async (t) => {
+test("admission: reservation expiring during spawn holds resources without admitting a late worker", async (t) => {
 	const g = ctx(t);
 	g.env.PI_TASKBOARD_RESERVATION_TTL_MS = "10000";
 	g.env.PI_TASKBOARD_SPAWN_COOLDOWN_MS = "5000";
@@ -135,12 +135,12 @@ test("admission: reservation expiring during spawn goes back to queue/cooldown w
 	assert.equal(res.dispatched.length, 0);
 	assert.ok(res.queued.some((entry) => entry.taskId === task.id));
 	const shown = showTask(task.id, { env: g.env, now: clockNow }).task;
-	assert.equal(shown.state, "todo");
+	assert.equal(shown.state, "review-required");
 	assert.equal(shown.lease, undefined);
-	assert.match(shown.queue_reason, /^spawn:reservation-expired@\d+$/);
+	assert.equal(shown.review.writers[0].runId, "peer-slow");
 	const state = leaseAndLocks(g, task.id);
 	assert.equal(state.lease, null);
-	assert.equal(state.locks.length, 0);
+	assert.equal(state.locks.length, 1);
 });
 
 test("admission: slow claim probe releases no write lock and preserves concurrent task update", async (t) => {

@@ -29,6 +29,7 @@ import {
 	progressTask,
 	promoteTask,
 	reapExpired,
+	reviewTask,
 	releaseTask,
 	reopenTask,
 	rotateTasks,
@@ -198,6 +199,7 @@ function usage() {
 		"  check <id>",
 		"  config <board> --max-parallel N | --enabled|--disabled | --auto-dispatch on|off | --pointer-file F|none",
 		"  reap | brief [--board B]",
+		"  review <id> --event N --owner REVIEWER --evidence TEXT  # confirm all writers exited; retain blocked state",
 		"  run [--board B|--cwd DIR] [--role R] [--ttl 30m] [--summary TEXT] -- <cmd...>",
 	].join("\n");
 }
@@ -573,6 +575,10 @@ const COMMANDS = {
 			{ env, now },
 		);
 	},
+	review({ id, flags, env, now }) {
+		if (!id || !flags.owner || !flags.evidence) return cliFail("review requires <id> --event N --owner REVIEWER --evidence TEXT\n");
+		return reviewTask(id, { eventId: Number(flags.event), actor: flags.owner, evidence: flags.evidence.join("; ") }, { env, now });
+	},
 	reap({ flags, env, now }) {
 		return reapExpired({ env, now, force: flags.force === true });
 	},
@@ -618,6 +624,7 @@ function formatCommandResult(cmd, result) {
 			return formatResultText(result);
 		case "block":
 			return `blocked ${result.task.id} needs=${result.task.needs}`;
+		case "review":
 		case "release":
 		case "promote":
 		case "unblock":
@@ -659,7 +666,7 @@ function formatCommandResult(cmd, result) {
 
 export async function main(argv, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
+	const now = opts.now; // Keep production clocks live through probes, spawn and SQLite lock waits.
 	// 默认把缺省作用域钉在当前工作目录，避免 `taskboard list/brief/claim` 在 CLI 直跑时落到全库各板。
 	opts = { ...opts, cwdDefault: opts.cwdDefault ?? process.cwd() };
 	const parsed = parseArgv(argv);

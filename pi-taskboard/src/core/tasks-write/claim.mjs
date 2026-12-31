@@ -7,7 +7,7 @@ import { procStart } from "pi-plugin-kit";
 import { openDb } from "../../db.mjs";
 import { inputError, stateError } from "../../errors.mjs";
 import { realCwd } from "../../paths.mjs";
-import { reapInTx } from "../reap.mjs";
+import { reapExpired, runLeaseWrite } from "../reap.mjs";
 import { checkTaskConstraints, probeConfigFingerprint } from "../constraints.mjs";
 import {
 	DEFAULT_TTL_SEC,
@@ -31,7 +31,6 @@ import {
 	capacityCheck,
 	resolveClock,
 } from "../state.mjs";
-import { runWrite } from "../tx.mjs";
 import { heartbeatMemberInTx } from "./member-run.mjs";
 
 const MAX_CLAIM_ATTEMPTS = 3;
@@ -391,11 +390,7 @@ export function claimTask(input = {}, opts = {}) {
 		const force = input.force === true;
 
 		// 回收在独立短写事务内完成；探针与候选求值都在任何写事务之外。
-		const reapNow = clock();
-		const reaped = runWrite(db, env, reapNow, (pending) => {
-			reapInTx(db, { now: reapNow, host, notifications: pending });
-			return { ok: true };
-		});
+		const reaped = reapExpired({ env, clock, host, db });
 		if (reaped?.ok === false) return reaped;
 
 		// 显式成员槽领取：claim <taskId> --member <id>。
@@ -417,8 +412,7 @@ export function claimTask(input = {}, opts = {}) {
 				if (!check.ok) return constraintBlockedError(check);
 			}
 			const snapshot = force === true ? null : makeSnapshot(row, found.member, check);
-			const now = clock();
-			return runWrite(db, env, now, () => {
+			return runLeaseWrite(db, env, { clock, host }, (_, now) => {
 				const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(input.id);
 				if (!fresh) return stateError("task-not-found", `task not found: ${input.id}`);
 				const scopeErr = explicitScopeError(fresh, input);
@@ -479,8 +473,7 @@ export function claimTask(input = {}, opts = {}) {
 				if (!check.ok) return constraintBlockedError(check);
 			}
 			const snapshot = force === true ? null : makeSnapshot(row, null, check);
-			const now = clock();
-			return runWrite(db, env, now, () => {
+			return runLeaseWrite(db, env, { clock, host }, (_, now) => {
 				const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(input.id);
 				if (!fresh) return stateError("task-not-found", `task not found: ${input.id}`);
 				const scopeErr = explicitScopeError(fresh, input);
@@ -590,8 +583,7 @@ export function claimTask(input = {}, opts = {}) {
 				return stateError("no-ready", "no claimable task ready");
 			}
 			if (selected) {
-				const now = clock();
-				const result = runWrite(db, env, now, () => {
+				const result = runLeaseWrite(db, env, { clock, host }, (_, now) => {
 					const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(selected.task.id);
 					if (!fresh) return stateError("claim-race", `task ${selected.task.id} disappeared while checking constraints`);
 					return claimSingleInTx(db, {
@@ -621,8 +613,7 @@ export function claimTask(input = {}, opts = {}) {
 				}
 				return result;
 			}
-			const now = clock();
-			const result = runWrite(db, env, now, () => {
+			const result = runLeaseWrite(db, env, { clock, host }, (_, now) => {
 				const fresh = db.prepare("SELECT * FROM tasks WHERE id = ?").get(selectedMember.task.id);
 				if (!fresh) return stateError("claim-race", `task ${selectedMember.task.id} disappeared while checking constraints`);
 				const freshMember = requireMember(db, fresh.id, selectedMember.member.member_id);
@@ -666,13 +657,10 @@ export function claimTask(input = {}, opts = {}) {
 
 export function heartbeatTask(id, token, opts = {}) {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now();
-	const host = opts.host ?? hostName();
 	const db = opts.db ?? openDb({ env });
 	const own = !opts.db;
 	try {
-		return runWrite(db, env, now, (pending) => {
-			reapInTx(db, { now, host, notifications: pending });
+		return runLeaseWrite(db, env, opts, (_, now) => {
 			if (opts.member !== undefined && opts.member !== null && String(opts.member).trim() !== "") {
 				return heartbeatMemberInTx(db, { id, memberId: String(opts.member).trim(), token, ttl: opts.ttl, now });
 			}

@@ -47,7 +47,8 @@ function checkWorkerBrief(g, entry, ...outputs) {
 	const refs = [...body.matchAll(/--worker (\S+)/g)].map(m => m[1]);
 	assert.equal(refs.length, 1);
 	assert.equal(body.indexOf(entry.taskId), body.lastIndexOf(entry.taskId));
-	assert.ok(body.includes(`taskboard <动作> ${entry.taskId} --worker ${refs[0]} [参数]`));
+	assert.ok(body.includes(`<动作> ${entry.taskId} --worker ${refs[0]} [参数]`));
+	assert.ok(body.includes(path.resolve(import.meta.dirname, "../bin/taskboard.mjs")));
 	assert.match(body, /progress --percent .* --note .*heartbeat/);
 	assert.match(body, /done --gate pass --summary .* --evidence /);
 	assert.match(body, /fail --error .*block --needs /);
@@ -305,8 +306,14 @@ test("worker binding: a live run still requires matching DB fences and an unexpi
 		db.close();
 	}
 	assert.equal((await fail(now + 1000)).ok, false);
-	assert.equal(reapExpired({ ...opts, now: now + 1000 }).reaped.length, 1);
+	// The failed write must not roll back the prior expiry transaction.
+	assert.equal(reapExpired({ ...opts, now: now + 1000 }).reaped.length, 0);
 	assert.equal((await fail(now + 1001)).ok, false);
+	const expired = showTask(id, opts).task;
+	assert.equal(expired.state, "review-required");
+	const reviewed = await main(["review", id, "--event", String(expired.review.eventId), "--owner", "tester", "--evidence", "fake runner stopped"], opts);
+	assert.equal(reviewed.code, 0, reviewed.stderr);
+	assert.equal(reopenTask(id, "unblock", opts).ok, true);
 	const [retry] = (await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { ...opts, now: now + 2000, executeTool: fakeSpawn().fn })).dispatched;
 	const next = checkWorkerBrief(g, retry);
 	const failed = await worker(childEnv(g, retry.runId), now + 2001, "fail", id, next.ref, "--error", "fixture");
@@ -368,7 +375,7 @@ test("dispatch spawn failure branches: non-retryable failed, retryable cooldown,
 	assert.equal(maxedAfter.state, "failed");
 	assert.match(maxedAfter.last_error, /runner unavailable/);
 
-	// unknown/timeout -> stays reserved, no re-spawn before TTL, then reaped to todo + cooldown with locks released
+	// unknown/timeout: never infer writer exit from reservation expiry.
 	const g2 = ctx(t);
 	const unknown = createTask({ title: "unknown", cwd: g2.cwd, locks: ["r:unk"] }, { env: g2.env, now }).task;
 	g2.env.PI_TASKBOARD_RESERVATION_TTL_MS = "1000";
@@ -390,13 +397,13 @@ test("dispatch spawn failure branches: non-retryable failed, retryable cooldown,
 	const reaped = reapExpired({ env: g2.env, now: now + 2000, host: "h" });
 	assert.equal(reaped.ok, true);
 	const afterReap = showTask(unknown.id, { env: g2.env, now: now + 2000 }).task;
-	assert.equal(afterReap.state, "todo");
-	assert.match(afterReap.queue_reason, /^spawn:reservation-expired@\d+$/);
+	assert.equal(afterReap.state, "review-required");
+	assert.equal(afterReap.review.writers[0].dispatchState, "unknown");
 	assert.equal(afterReap.lease, undefined);
-	assert.equal(listResources({ env: g2.env }).resources.find((r) => r.resource === "r:unk")?.holders.length ?? 0, 0);
+	assert.equal(listResources({ env: g2.env }).resources.find((r) => r.resource === "r:unk").holders.length, 1);
 });
 
-test("dispatch reap: reserved expiry releases locks; dispatched doing lease expiry retries then fails at max_attempts", async (t) => {
+test("dispatch reap: hold reservations and dispatched writers regardless of attempt budget", async (t) => {
 	const g = ctx(t);
 	const now = 30_000;
 	g.env.PI_TASKBOARD_RESERVATION_TTL_MS = "1000";
@@ -408,10 +415,9 @@ test("dispatch reap: reserved expiry releases locks; dispatched doing lease expi
 	await dispatchTasks({ cwd: g.cwd, transport: "subagent" }, { env: g.env, now, executeTool: spawn.fn, host: "h" });
 	assert.equal(listResources({ env: g.env, resources: [] }).resources.find((r) => r.resource === "res:lock").holders.length, 1);
 	reapExpired({ env: g.env, now: now + 2000, host: "h" });
-	assert.equal(showTask(locked.id, { env: g.env, now: now + 2000 }).task.state, "todo");
-	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "res:lock")?.holders.length ?? 0, 0);
+	assert.equal(showTask(locked.id, { env: g.env, now: now + 2000 }).task.state, "review-required");
+	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "res:lock")?.holders.length ?? 0, 1);
 
-	// dispatched doing lease expires (ttl 1s) -> retry todo lease-expired; maxAttempts -> failed last_error lease-expired
 	const g2 = ctx(t);
 	const doing = createTask({ title: "doing", cwd: g2.cwd }, { env: g2.env, now }).task;
 	const spawnOk = fakeSpawn({ details: { runIds: ["run-d"] } });
@@ -419,16 +425,16 @@ test("dispatch reap: reserved expiry releases locks; dispatched doing lease expi
 	assert.equal(showTask(doing.id, { env: g2.env, now }).task.state, "doing");
 	reapExpired({ env: g2.env, now: now + 2000, host: "h" });
 	const retried = showTask(doing.id, { env: g2.env, now: now + 2000 }).task;
-	assert.equal(retried.state, "todo");
-	assert.equal(retried.queue_reason, "lease-expired");
+	assert.equal(retried.state, "review-required");
+	assert.equal(retried.review.writers[0].runId, "run-d");
 	assert.equal(retried.lease, undefined);
 
 	const maxed = createTask({ title: "doing-max", cwd: g2.cwd, maxAttempts: 1 }, { env: g2.env, now }).task;
 	await dispatchTasks({ cwd: g2.cwd, ttl: "1s", transport: "subagent" }, { env: g2.env, now, executeTool: spawnOk.fn, host: "h" });
 	reapExpired({ env: g2.env, now: now + 2000, host: "h" });
 	const failed = showTask(maxed.id, { env: g2.env, now: now + 2000 }).task;
-	assert.equal(failed.state, "failed");
-	assert.equal(failed.last_error, "lease-expired");
+	assert.equal(failed.state, "review-required");
+	assert.equal(failed.review.reason, "expired");
 });
 
 test("dispatch concurrency: two concurrent dispatches reserve/spawn the same task only once", async (t) => {
@@ -656,7 +662,7 @@ test("headless transport: local Pi worker gets no raw fence, uses bound bash, re
 	assert.equal(beat.ok, true);
 	assert.ok(!JSON.stringify(beat).includes(fence));
 
-	// worker process exits without done -> pid-gone reap retries (lock released, old token fenced)
+	// PID exit fences the worker, but does not prove that all its children exited.
 	await new Promise((r) => setTimeout(r, 150));
 	const reaped = reapExpired({ env: g.env, now: now + 10_000, host: "h" });
 	assert.equal(reaped.ok, true);
@@ -664,11 +670,11 @@ test("headless transport: local Pi worker gets no raw fence, uses bound bash, re
 	assert.ok(hit, "dead headless worker lease reaped by pid-gone");
 	assert.equal(hit.reason, "pid-gone");
 	const after = showTask(task.id, { env: g.env, now: now + 10_000 }).task;
-	assert.equal(after.state, "todo");
+	assert.equal(after.state, "review-required");
 	assert.equal(after.lease, undefined);
-	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "hl:lock")?.holders.length ?? 0, 0);
-	assert.equal((await worker(env, now + 10_000, "heartbeat", task.id, ref)).reason, "invalid-token");
-	assert.equal(progressTask(task.id, fence, { percent: 10 }, { env: g.env, now: now + 10_000 }).reason, "invalid-token");
+	assert.equal(listResources({ env: g.env }).resources.find((r) => r.resource === "hl:lock")?.holders.length ?? 0, 1);
+	assert.equal((await worker(env, now + 10_000, "heartbeat", task.id, ref)).reason, "review-required");
+	assert.equal(progressTask(task.id, fence, { percent: 10 }, { env: g.env, now: now + 10_000 }).reason, "review-required");
 });
 
 test("auto transport prefers headless without executeTool; explicit headless rejects missing pi before reservation", async (t) => {

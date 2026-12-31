@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
-import { argValue, cli, followUpText, tempBoard, writeFakeMailbox } from "./helpers.mjs";
+import { argValue, cli, followUpText, deadPid, tempBoard, writeFakeMailbox } from "./helpers.mjs";
 import { claimTask, completeTask, createTask, reapExpired, showTask } from "../src/core.mjs";
 import { parseNotifyInput, sendTaskNotification } from "../src/mailbox.mjs";
 
@@ -182,7 +182,7 @@ test("notify: idempotent done replay does not resend; reap-to-blocked notifies b
 	assert.equal(mb.sends().length, 1, "replay must not re-send notification");
 
 	const b = createTask({ title: "exhaust", cwd: g.cwd, maxAttempts: 1, notifyLabel: "lane:L1" }, { env: g.env, now: 1000 }).task;
-	const c2 = claimTask({ id: b.id, ttl: "1s" }, { env: g.env, now: 2000 });
+	const c2 = claimTask({ id: b.id, pid: deadPid(), ttl: "1s" }, { env: g.env, now: 2000 });
 	assert.equal(c2.ok, true);
 	const reaped = reapExpired({ env: g.env, now: 4000 });
 	assert.equal(reaped.reaped.length, 1);

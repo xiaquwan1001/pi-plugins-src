@@ -13,7 +13,7 @@ import { nextMarkerDir, realCwd } from "../paths.mjs";
 import { currentReportRef } from "./report.mjs";
 import { WorkerBinding } from "./worker-binding.mjs";
 
-export const STATES = ["new", "todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
+export const STATES = ["new", "todo", "reserved", "doing", "review-required", "blocked", "done", "failed", "cancelled"];
 export const TERMINAL = new Set(["done", "failed", "cancelled"]);
 export const MEMBER_STATES = ["todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
 export const MEMBER_TERMINAL = new Set(["done", "failed", "cancelled"]);
@@ -252,7 +252,7 @@ export function parseLockSpecs(list) {
 }
 
 export function appendEvent(db, { now, board, taskId, attempt, event, actor, detail, memberId }) {
-	db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail, member_id) VALUES (?,?,?,?,?,?,?,?)").run(
+	return db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail, member_id) VALUES (?,?,?,?,?,?,?,?)").run(
 		iso(now),
 		board ?? null,
 		taskId ?? null,
@@ -261,7 +261,7 @@ export function appendEvent(db, { now, board, taskId, attempt, event, actor, det
 		actor ?? null,
 		detail === undefined ? null : JSON.stringify(detail),
 		memberId ?? null,
-	);
+	).lastInsertRowid;
 }
 
 
@@ -357,6 +357,11 @@ export function membersSummary(db, taskId) {
 	};
 }
 
+export function latestReview(db, taskId) {
+	const row = db.prepare("SELECT id, attempt, detail FROM events WHERE task_id=? AND event='lease.review_required' ORDER BY id DESC LIMIT 1").get(taskId);
+	return row && { ...JSON.parse(row.detail), eventId: row.id, attempt: row.attempt };
+}
+
 export function decorate(db, row, { withToken = false, now = Date.now() } = {}) {
 	if (!row) return undefined;
 	const t = { ...row };
@@ -409,6 +414,7 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 		if (lease) {
 			const { token, ...withoutToken } = lease;
 			t.lease = withToken ? lease : withoutToken;
+			if (!(Date.parse(lease.expires_at) > now)) t.leaseExpired = true;
 			if (lease.transport || lease.run_id || lease.agent || lease.brief_path || lease.dispatch_state || lease.spawn_error || lease.log_path) {
 				t.dispatch = {
 					transport: lease.transport ?? null,
@@ -422,15 +428,18 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 			}
 		}
 	}
+	if (t.state === "review-required") t.review = latestReview(db, t.id);
 	const report = currentReportRef(db, t.id);
 	if (report) t.report = report;
 	return t;
 }
 
 
-export function requireTask(db, id) {
+export function requireTask(db, id, { allowReserved = false } = {}) {
 	const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	if (!task) return { error: stateError("task-not-found", `task not found: ${id}`) };
+	if (task.state === "review-required") return { error: stateError("review-required", "task is frozen; inspect taskboard show before review") };
+	if (!allowReserved && task.state === "reserved") return { error: stateError("task-reserved", "dispatch outstanding; resolve with reap before changing ownership") };
 	return { task };
 }
 
@@ -484,9 +493,10 @@ function lockCapacity(db, resource) {
 
 export function locksAvailable(db, locks) {
 	for (const lock of locks ?? []) {
+		const held = db.prepare("SELECT 1 FROM resource_locks l JOIN tasks t ON t.id=l.task_id WHERE l.resource=? AND t.state='review-required' LIMIT 1").get(lock.resource);
 		const used = resourceUsage(db, lock.resource);
 		const cap = lockCapacity(db, lock.resource);
-		if (used + lock.amount > cap) {
+		if (held || used + lock.amount > cap) {
 			return { ok: false, resource: lock.resource, used, cap, need: lock.amount };
 		}
 	}
@@ -536,7 +546,7 @@ export function parseSpawnCooldown(queueReason, now = Date.now()) {
 	return { reason: m[1], until };
 }
 
-/** 派发槽位读数：板级/全局 max_parallel 与当前 active=doing+reserved（含成员槽），remaining 为两者较小值。 */
+/** 派发槽位读数：板级/全局 max_parallel 与当前 占用=doing+reserved+review-required（含成员槽），remaining 为两者较小值。 */
 export function dispatchSlots(db, env, board) {
 	const counts = activeCounts(db, board, null);
 	const boardMax = boardMaxParallel(db, board);
@@ -560,29 +570,29 @@ function globalMaxParallel(env) {
 }
 
 function activeCounts(db, board, excludeTaskId = null) {
-	// 活跃工作单元 = 旧单方任务租约/预占 + 成员槽（doing/reserved）。单方任务恒为 1，旧口径不变。
+	// 待核对不是有效执行，但仍占用原先的单方或成员槽预算。
 	const exclude = excludeTaskId ?? "";
 	const boardLegacy = db
 		.prepare(
-			"SELECT COUNT(*) AS n FROM tasks t WHERE t.board = ? AND t.state IN ('doing','reserved') AND t.id != ? AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
+			"SELECT COUNT(*) AS n FROM tasks t WHERE t.board = ? AND t.state IN ('doing','reserved','review-required') AND t.id != ? AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
 		)
 		.get(board, exclude);
 	const boardSlots = db
 		.prepare(
-			"SELECT COUNT(*) AS n FROM task_members m JOIN tasks t ON t.id = m.task_id WHERE t.board = ? AND m.state IN ('doing','reserved')",
+			"SELECT COUNT(*) AS n FROM task_members m JOIN tasks t ON t.id = m.task_id WHERE t.board = ? AND m.state IN ('doing','reserved','review-required')",
 		)
 		.get(board);
 	const globalLegacy = db
 		.prepare(
-			"SELECT COUNT(*) AS n FROM tasks t WHERE t.state IN ('doing','reserved') AND t.id != ? AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
+			"SELECT COUNT(*) AS n FROM tasks t WHERE t.state IN ('doing','reserved','review-required') AND t.id != ? AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id = t.id)",
 		)
 		.get(exclude);
-	const globalSlots = db.prepare("SELECT COUNT(*) AS n FROM task_members m WHERE m.state IN ('doing','reserved')").get();
+	const globalSlots = db.prepare("SELECT COUNT(*) AS n FROM task_members m WHERE m.state IN ('doing','reserved','review-required')").get();
 	return { board: Number(boardLegacy.n) + Number(boardSlots.n), global: Number(globalLegacy.n) + Number(globalSlots.n) };
 }
 
 export function capacityCheck(db, env, board, excludeTaskId, force) {
-	if (force) return null;
+	if (force && !db.prepare("SELECT 1 FROM tasks WHERE state='review-required' LIMIT 1").get()) return null;
 	const counts = activeCounts(db, board, excludeTaskId);
 	const boardMax = boardMaxParallel(db, board);
 	const globalMax = globalMaxParallel(env);

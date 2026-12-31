@@ -174,12 +174,12 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_id, params: any, _signal, _onUpdate, ctx) {
 			const env = process.env;
-			const now = Date.now();
+			// Let core sample the production clock after acquiring the write lock.
 			const identity = identityOf(ctx);
 			const draft = params.action === "create" && params.draft === true;
 			if (identity.sessionId && !draft && params.action !== "ack" && !isBoardQuery(params.action, params)) {
 				try {
-					core.touchSessionLeases(identity.sessionId, { env, now });
+					core.touchSessionLeases(identity.sessionId, { env });
 				} catch {
 					/* best effort */
 				}
@@ -192,7 +192,7 @@ export default function (pi: ExtensionAPI) {
 						result = await workspaceInbox({
 							cwd: params.cwd ?? identity.cwd, board: params.board, recent: params.recent, offset: params.offset, all: params.all,
 							ack: params.action === "ack" ? (params.id ?? "") : undefined,
-						}, { env, now });
+						}, { env });
 						break;
 					case "create":
 						result = core.createTask(
@@ -222,7 +222,7 @@ export default function (pi: ExtensionAPI) {
 								sessionId: identity.sessionId,
 								owner: identity.owner,
 							},
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "list":
@@ -240,11 +240,11 @@ export default function (pi: ExtensionAPI) {
 								stale: params.stale === true,
 								archived: params.archived === true,
 							},
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "show":
-						result = core.showTask(params.id, { env, now });
+						result = core.showTask(params.id, { env });
 						break;
 					case "report":
 						result = core.readTaskReport(
@@ -256,7 +256,7 @@ export default function (pi: ExtensionAPI) {
 								strict: params.strict === true,
 								allowDegraded: params.allowDegraded === true,
 							},
-							{ env, now, ownSessionId: identity.sessionId, ownSessionFile: identity.sessionFile },
+							{ env, ownSessionId: identity.sessionId, ownSessionFile: identity.sessionFile },
 						);
 						break;
 					case "update":
@@ -272,19 +272,18 @@ export default function (pi: ExtensionAPI) {
 								...(params.constraints !== undefined ? { constraints: params.constraints } : {}),
 								actor: identity.owner,
 							},
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "rotate":
 						result = core.rotateTasks(
 							{ board: params.board, cwd: params.cwd ?? identity.cwd, keep: params.keep, olderThan: params.olderThan, actor: identity.owner },
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "index":
 						result = (await import("../src/pointer.mjs")).pointerCommand({
 							env,
-							now,
 							board: params.board ?? (params.cwd ? core.boardForCwd(params.cwd) : core.boardForCwd(identity.cwd)),
 							file: params.file,
 							recent: params.recent ?? 10,
@@ -305,7 +304,7 @@ export default function (pi: ExtensionAPI) {
 								sessionId: identity.sessionId,
 								owner: identity.owner,
 							},
-							{ env, now, executeTool },
+							{ env, executeTool },
 						);
 						break;
 					}
@@ -324,7 +323,7 @@ export default function (pi: ExtensionAPI) {
 									sessionId: identity.sessionId,
 									owner: identity.owner,
 								},
-								{ env, now: Date.now() },
+								{ env },
 							);
 							if (result.ok || !["no-ready", "resource-blocked"].includes(result.reason) || Date.now() >= deadline) break;
 							await new Promise((r) => setTimeout(r, 500));
@@ -332,11 +331,11 @@ export default function (pi: ExtensionAPI) {
 						break;
 					}
 					case "heartbeat":
-						result = core.heartbeatTask(params.id, params.token, { env, now, ttl: params.ttl });
+						result = core.heartbeatTask(params.id, params.token, { env, ttl: params.ttl });
 						break;
 					case "progress":
 					case "note":
-						result = core.progressTask(params.id, params.token, { percent: params.percent, note: params.note }, { env, now });
+						result = core.progressTask(params.id, params.token, { percent: params.percent, note: params.note }, { env });
 						break;
 					case "done":
 						result = core.completeTask(
@@ -352,7 +351,7 @@ export default function (pi: ExtensionAPI) {
 								force: params.force === true,
 								actor: identity.owner,
 							},
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "fail":
@@ -366,7 +365,7 @@ export default function (pi: ExtensionAPI) {
 								force: params.force === true,
 								actor: identity.owner,
 							},
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "block":
@@ -374,20 +373,20 @@ export default function (pi: ExtensionAPI) {
 							params.id,
 							params.token,
 							{ needs: params.needs, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "release":
-						result = core.releaseTask(params.id, params.token, { env, now, force: params.force === true, actor: identity.owner });
+						result = core.releaseTask(params.id, params.token, { env, force: params.force === true, actor: identity.owner });
 						break;
 					case "promote":
-						result = core.promoteTask(params.id, { env, now, actor: identity.owner });
+						result = core.promoteTask(params.id, { env, actor: identity.owner });
 						break;
 					case "unblock":
-						result = core.reopenTask(params.id, "unblock", { env, now, actor: identity.owner });
+						result = core.reopenTask(params.id, "unblock", { env, actor: identity.owner });
 						break;
 					case "retry":
-						result = core.reopenTask(params.id, "retry", { env, now, actor: identity.owner, force: params.force === true });
+						result = core.reopenTask(params.id, "retry", { env, actor: identity.owner, force: params.force === true });
 						break;
 					case "cancel":
 						result = core.cancelTask(
@@ -399,29 +398,29 @@ export default function (pi: ExtensionAPI) {
 								notifySession: params.notifySession,
 								notifyLabel: params.notifyLabel,
 							},
-							{ env, now },
+							{ env },
 						);
 						break;
 					case "dep":
-						result = core.depTask(params.id, params.depId, params.depAction ?? "add", { env, now, actor: identity.owner });
+						result = core.depTask(params.id, params.depId, params.depAction ?? "add", { env, actor: identity.owner });
 						break;
 					case "resource":
 						if (!isBoardQuery("resource", params)) {
-							result = core.setResourceCapacity(params.resource, params.capacity, { env, now });
+							result = core.setResourceCapacity(params.resource, params.capacity, { env });
 						} else {
-							result = core.listResources({ env, now });
+							result = core.listResources({ env });
 						}
 						break;
 					case "probe": {
 						const scope = { board: params.board, cwd: params.board ? undefined : (params.cwd ?? identity.cwd) };
 						const action = params.probeAction ?? "list";
-						if (action === "set") result = core.setResourceProbe(params.probeName, { ...scope, cmd: params.probeCmd, timeout: params.probeTimeout }, { env, now });
-						else if (action === "rm" || action === "remove") result = core.removeResourceProbe(params.probeName, scope, { env, now });
-						else result = core.listResourceProbes(scope, { env, now });
+						if (action === "set") result = core.setResourceProbe(params.probeName, { ...scope, cmd: params.probeCmd, timeout: params.probeTimeout }, { env });
+						else if (action === "rm" || action === "remove") result = core.removeResourceProbe(params.probeName, scope, { env });
+						else result = core.listResourceProbes(scope, { env });
 						break;
 					}
 					case "check":
-						result = core.checkTask(params.id, { env, now });
+						result = core.checkTask(params.id, { env });
 						break;
 					case "config": {
 						const board = params.board || core.boardForCwd(identity.cwd);
@@ -433,15 +432,15 @@ export default function (pi: ExtensionAPI) {
 								autoDispatch: params.autoDispatch,
 								pointerFile: params.pointerFile,
 							},
-							{ env, now },
+							{ env },
 						);
 						break;
 					}
 					case "brief":
-						result = core.brief({ env, now, board: params.board, cwd: params.board ? undefined : (params.cwd ?? identity.cwd) });
+						result = core.brief({ env, board: params.board, cwd: params.board ? undefined : (params.cwd ?? identity.cwd) });
 						break;
 					case "reap":
-						result = core.reapExpired({ env, now, force: params.force === true });
+						result = core.reapExpired({ env, force: params.force === true });
 						break;
 					default:
 						result = { ok: false, reason: "invalid-action", message: `unknown action: ${params.action}`, exitCode: 2 };
@@ -454,7 +453,7 @@ export default function (pi: ExtensionAPI) {
 					limit: params.dispatchLimit,
 					transport: params.dispatchProvider ?? "auto",
 					executeTool,
-				}, { env, now: Date.now() });
+				}, { env });
 				if (autoResult) {
 					result.autoDispatch = autoResult;
 					if (autoResult.ok && result.task?.id && autoResult.dispatched?.some((d: any) => d.taskId === result.task.id)) {

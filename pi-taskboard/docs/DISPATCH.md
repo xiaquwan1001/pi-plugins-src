@@ -133,7 +133,7 @@ worker brief 落盘：
 - detached 启动：`pi -p --session-id <runId> --name taskboard:<taskId>:a<attempt> "<指针消息>"`，cwd = `task.cwd`；`runId` 兼作 worker 可恢复 session id。
 - 环境注入：`PI_TASKBOARD_WORKER=1`、`PI_TASKBOARD_TASK_ID/BOARD/ATTEMPT/RUN_ID`；清掉旧版 `PI_TASKBOARD_TOKEN`、继承的 `PI_SESSION_ID/FILE` 与 `PI_SUBAGENT_*` 子代理壳变量。
 - 日志：`<stateRoot>/logs/<taskId>-a<attempt>.log`（追加，写 lease `log_path`）。
-- 生命周期：spawn 成功即记 lease `pid/proc_start/host/session_id` 为 worker 进程；worker 正常用 CLI `done/fail/block` 收口；异常退出在 5s 宽限后由 reap 的 `pid-gone` 分支重试/终态化（不必等 30m TTL）。
+- 生命周期：spawn 成功即记 lease `pid/proc_start/host/session_id` 为 worker 进程；worker 正常用 CLI `done/fail/block` 收口；异常退出在 5s 宽限后由 reap 的 `pid-gone` 分支撤销绑定、保留锁待核对（不必等 30m TTL）。
 - 失败三分支：启动失败（ENOENT/EACCES 等 non-retryable；其他 retryable）沿用统一分类；不会出现 subagent 工具面缺失。
 - 启动检查/临时探测：用 `taskboard-launch-check`（固定 `--no-session`，默认 `custom.ustc-pool/deepseek-flash`，拒绝 gpt-6.3-astra/gpt-6.2-sol 录制模型），不要用默认模型直接 `pi -p --session-id tb-...` 跑探测——会被上游录成 0 轮卡片。
 
@@ -155,13 +155,10 @@ worker brief 落盘：
 **验收**：保存实际回执。对 headless / peer，用 `taskboard show <id> --json` 对照本次 attempt、`task.report.session` 和工单结果（`events` 只列最近 20 条，租约释放后 `task.dispatch` 不再显示）。用 `taskboard report <id>` 查对应 worker 的正式汇报，按约定的 Git 版本、差异和验证结果验收；重试可能复用 attempt，不能沿用旧回执。
 
 ### 4.4 回收与重试（扩展 `reap`）
-- `reserved` 且 lease 到期：
-  - `dispatch_state='reserved'`：尚未成功 spawn → 回 `todo` + cooldown（计入 attempt；若 `attempt >= max_attempts` → `failed`），释放锁；event `dispatch.reservation_expired`。
-  - `dispatch_state='unknown'`：同按 TTL 处理并审计；`--force` 可人工干预。
-- `doing` 且 lease 到期：
-  - `attempt < max_attempts` → `todo`（`queue_reason='lease-expired'`）；
-  - 否则 → `failed`（`last_error='lease-expired'`）；
-  - 释放 lease/锁，event 记录前 owner/run_id。
+- 启动前确定没有发出请求，才允许回退预留。已经派发、启动结果未知、成功响应太迟、进程异常退出均不自动重发。`reap` 将过期或失联的派发记为 `review-required`，删除租约、保留资源锁和并发槽；即使没有用尽 attempt 也不重派。`reap --force` 对未知启动也只能冻结。
+- 多方任务任一在途成员到期，会冻结同一锁组的全部在途成员。仅本机已退出且无共享锁的手动单人领取沿用自动重试或用尽后阻塞。v10 的 `lease.review_required` 事件记录代次，普通写入、轮换和强制操作均不能核销。请先统一所有写端版本，禁止混跑旧 CLI。
+- 核销：用 `taskboard show <id> --json` 查 `task.review.eventId`、写者、进度、产物和原报告。核实原会话、本机进程及独立子作业均已退出；远端或未知结果不能仅凭 TTL、PID 消失或名册缺席放行。不能确定则保持冻结。
+- 经授权的核对人在 CLI 执行 `taskboard review <id> --event <eventId> --owner <核对人> --evidence "退出证据"`。本机写者仍存活、旧事件、缺证据均拒绝。成功只解锁至 `blocked`，不补槽。再根据已有交付明确选择复验、`unblock` 或 `retry`。
 - worker 正常 `done/fail/block` 校验绑定后：释放锁/lease，终态通知/回调沿现有逻辑。
 - `progress` / `note` 成功且 token 匹配时顺带续租（刷新 `heartbeat_at/expires_at`）；`heartbeat` 仍保留。
 
@@ -265,8 +262,8 @@ worker brief 落盘：
 3. 成功派发：本机 Pi 可用时 `auto` 选 headless 启动 `pi -p`（普通消息仅含阅读提示和指针，参数/env/brief 不含原租约值，brief 不含 `claim`/`--wait`），lease 记 runId/worker pid/log_path；可选的扩展通道另验角色映射、任务标签和 run ID 绑定。
 4. worker 不 claim，在原运行内用 `--worker` 执行 progress/done/fail/block 成功；串单、旧编号、错运行、过期和旧 token 被拒。
 5. spawn 非 retryable → failed + last_error + 锁释放；retryable → todo + cooldown 不立即重派；attempt>=max_attempts → failed。
-6. spawn 超时/未知 → 保持 reserved 到 TTL，期间不重派；TTL 后按策略回 todo/failed。
-7. `reap`：reserved 过期回退释放锁；doing 过期重试/失败；resource_locks 无泄漏。
+6. 未知或迟到的启动结果到期后不允许重复派发。
+7. `reap` 撤销过期绑定，保留锁与并发占用；按事件核销后才能放行。
 8. `progress/note` 续租生效；heartbeat 仍可用。
 9. CLI 实派扩展专属通道应报 `transport-unavailable`；`--transport peer` 用假 peer-agent 测成功/失败回滚；`--transport headless`/`auto` 用假 pi 测启动/env/日志/pid-gone。
 10. schema v7→v9 幂等迁移（含 `leases.log_path`），旧任务/旧 lease 可读；typecheck 与扩展 schema 预算测试通过。

@@ -46,16 +46,18 @@ function freshTaskFor(db, result, now) {
 	}
 }
 
-export function runWrite(db, env, now, fn, { draft = false } = {}) {
+export function runWrite(db, env, time, fn, { draft = false } = {}) {
+	let now;
 	const pending = [];
 	// 回调旁路：写事务内（BEGIN IMMEDIATE 之后）按不可变事件快照落 callback_outbox；
 	// 提交后只做短时限唤醒（spawn 脱离 worker），网络/重试/退避不占用写调用返回路径。
 	// 未配置回调时零额外查询、零 outbox 写入、零审计/零行为变化。
 	const trackingCallbacks = hasCallbacks(env);
 	const result = withTx(db, () => {
-		if (!trackingCallbacks) return fn(pending);
+		now = typeof time === "function" ? time() : time;
+		if (!trackingCallbacks) return fn(pending, now);
 		const beforeEventId = lastEventId(db);
-		const inner = fn(pending);
+		const inner = fn(pending, now);
 		if (inner && inner.ok !== false) {
 			try {
 				enqueueCallbackEventsInTx(db, { env, now, afterId: beforeEventId });
@@ -68,6 +70,9 @@ export function runWrite(db, env, now, fn, { draft = false } = {}) {
 	// Registration only: retain the durable task.created snapshot, but do not
 	// wake a sender, refresh pointers or sync a replayed task's waiting marker.
 	if (draft) return result;
+	for (const item of result?.reaped ?? []) {
+		if (item.state === "review-required") syncTaskWaiting(env, now, { id: item.task_id, state: item.state }, db);
+	}
 	if (result && result.ok !== false && pending.length > 0) {
 		const outcomes = flushNotifications(db, { env, now }, pending);
 		if (outcomes.length > 0) result.notifications = outcomes;
