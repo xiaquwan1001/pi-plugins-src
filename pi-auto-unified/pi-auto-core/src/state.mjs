@@ -10,6 +10,8 @@ import path from "node:path";
 
 import { autoRoot, pidAlive, procStartTime, readJson, statePath, writeJsonAtomic } from "./paths.mjs";
 
+export { inspectAutoWakeAdmission, recordAutoWakeAdmission } from "./wake-admission.mjs";
+
 /** 回灌的兜底新鲜度闸：只在状态文件没写 `procStart`（旧版扩展写下的）时生效。 */
 export const REHYDRATE_MAX_AGE_MS = 10 * 60_000;
 

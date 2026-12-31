@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { inspectAutoWakeAdmission } from "pi-auto-core/state";
 import { tagMessage } from "pi-plugin-kit";
 import { isStaleContextError } from "pi-session-inject";
 
@@ -72,6 +73,8 @@ export type DrainDeps = {
 	 * 扩展每轮现取，`PI_MAILBOX_INSTANCE_GUARD=0` 时传 undefined 就是运行期 kill switch）。
 	 */
 	self?: InstanceIdentity;
+	/** Actual receiving session; independent of optional instance pinning. */
+	sessionId?: string | null;
 	/** 成功投递一条后的回调（扩展统计 delivered）。 */
 	onDelivered?: () => void;
 	/** ctx 已失效（换会话/重载）后的回调：扩展据此摘掉 timer 与名册。 */
@@ -248,6 +251,24 @@ function claimOne(name: string, ctx: ClaimContext): ClaimOutcome {
 			reason: duplicate,
 		});
 		return { kind: "drop" };
+	}
+	// Check each copy before batch deduplication and merging. A held item is not a
+	// delivery, a retry, or an excuse to block ordinary mail in this same poll.
+	if (isCompletion(message)) {
+		const sessionId = deps.sessionId ?? deps.self?.sessionId;
+		const admission = inspectAutoWakeAdmission({ sessionId });
+		if (admission.reason) {
+			try {
+				fs.renameSync(claimed, path.join(inboxDir, name + ".held"));
+				logLine("held", { sessionId, id: messageIdOf(message), from: message.from, file: name,
+					state: admission.state, reason: admission.reason });
+			} catch {
+				// Keep the claim for GC recovery instead of deleting or injecting it.
+				claimedByFile.delete(name);
+				logLine("error", { where: "hold-completion", file: name });
+			}
+			return { kind: "drop" };
+		}
 	}
 	const id = messageIdOf(message);
 	if (id && batchIds.has(id)) return { kind: "held", message };

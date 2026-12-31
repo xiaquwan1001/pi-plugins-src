@@ -3,7 +3,7 @@
  *
  * 三类垃圾都是**无界增长**的实测问题：
  *   1. 认领后进程被杀 ⇒ `<name>.json.delivering` 永远不会被重新看到；
- *   2. `.bad/.expired/.dropped/.stale/.rejected` 证据文件与死 pid 的收件箱目录（只增不减）；
+ *   2. `.bad/.expired/.dropped/.stale/.held/.rejected` 证据文件与死 pid 的收件箱目录（只增不减）；
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -31,7 +31,7 @@ export const DELIVERING_ALIVE_MAX_MS = 3 * DELIVERING_STALE_MS;
  */
 export const DELIVERING_NAME = /\.json(?:\.(\d+))?\.delivering$/;
 /**
- * 证据文件（.bad/.expired/.dropped/.stale/.rejected/.wrong-recipient）的保留期；
+ * 证据文件（.bad/.expired/.dropped/.stale/.held/.rejected/.wrong-recipient）的保留期；
  * `.rejected` 是异步投递失败的死信、`.wrong-recipient` 是收件实例不符的扣件（同档清理）。
  */
 export const GARBAGE_AGE_MS = 7 * 86_400_000;
@@ -121,7 +121,7 @@ export function collectInboxGarbage(
 				}
 				continue;
 			}
-			if (!/\.(bad|expired|dropped|stale|rejected|wrong-recipient)$/.test(entry)) continue;
+			if (!/\.(bad|expired|dropped|stale|held|rejected|wrong-recipient)$/.test(entry)) continue;
 			if (now - (fileMtimeMs(full) ?? Date.now()) < GARBAGE_AGE_MS) continue;
 			try {
 				fs.rmSync(full, { force: true });

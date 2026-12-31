@@ -96,6 +96,7 @@ import { writeWaitingForSession } from "pi-auto-core/waiting";
 
 import { annotateClaimedTasks } from "../src/claimed-task.mjs";
 import { atomicWriteJson, expandHomeTilde, mailboxRoot, MESSAGE_ID_MAX, pendingDir, presenceDir, writeMessage } from "../src/contract.mjs";
+import { isCompletion } from "../src/delivery/completion.mjs";
 import { warnDeprecated } from "../src/deprecations.mjs";
 import { logLine } from "../src/log.mjs";
 
@@ -772,8 +773,14 @@ async function queueOffline(o, text, { resume = false } = {}) {
 		(!o.expiresAt || Date.parse(o.expiresAt) > now) && fs.existsSync(file)) {
 		let result = "unavailable";
 		try {
-			const { resumeRecipient } = await import("../src/resume.mjs");
-			result = await resumeRecipient(sessionId);
+			// The pending receipt is durable. A completion must not restart an interrupted session.
+			const admission = isCompletion(payload)
+				? (await import("pi-auto-core/state")).inspectAutoWakeAdmission({ sessionId }) : undefined;
+			if (admission?.reason) result = admission.reason;
+			else {
+				const { resumeRecipient } = await import("../src/resume.mjs");
+				result = await resumeRecipient(sessionId);
+			}
 		} catch { /* optional wake must not invalidate a durable receipt */ }
 		logLine("resume", { sessionId, id, result });
 	}

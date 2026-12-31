@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { recordAutoWakeAdmission } from "pi-auto-core/state";
 import { readWaitingEntriesForSession } from "pi-auto-core/contract";
 import { drainInbox } from "../src/delivery/drain.ts";
 import { resolveDeliverAs } from "../src/delivery/plan.ts";
@@ -78,6 +79,35 @@ test("both producers queue once before resume; same poll makes a single turn, pr
 	assert.deepEqual(sent, ["【pi:peer-agent】 goal“first” done · pi --session w\n【pi:taskboard】 goal“second” blocking · pi --session w-2"]);
 	for (const [name, data] of copies) fs.writeFileSync(path.join(pending, name), data);
 	assert.equal(drain(), 0, "both message ids are already accounted for");
+});
+
+test("negative admission keeps offline callbacks from resuming the owner; receive also checks pending and duplicates", async t => {
+	const { env, root, inboxDir, requests, send } = await fixture(t);
+	const target = { sessionId: recipient };
+	const self = { ...target, pid: process.pid };
+	const sent = [];
+	const poll = () => drainInbox({ root, inboxDir, self, send: text => sent.push(text) });
+	const id = "taskboard:t:1:done:v1";
+	await send(["--from", "taskboard", "--id", id], { PI_MAILBOX_RESUME_IF_OFFLINE: "0" }); // queued before failure
+	assert.ok(recordAutoWakeAdmission({ ...target, reason: "terminal-error" }, { env }));
+	await send(["--from", "pi-peer-agent", "--id", "peer-agent:done:worker:parent"]);
+	assert.ok(recordAutoWakeAdmission({ ...target, reason: "session-stopped" }, { env }));
+	await send(["--from", "taskboard", "--id", "taskboard:t:2:failed:v2"]);
+	assert.deepEqual(requests, []);
+	assert.equal(drainPendingForSession({ root, inboxDir, ...target }), 3);
+	assert.deepEqual(readWaitingEntriesForSession(null, recipient, { env }), []);
+	fs.writeFileSync(path.join(inboxDir, "duplicate.json"), JSON.stringify({ id, from: "taskboard", text: "duplicate" }));
+	fs.writeFileSync(path.join(inboxDir, "ordinary.json"), JSON.stringify({ from: "manual", text: "ordinary" }));
+	assert.equal(poll(), 1);
+	assert.equal(poll(), 0);
+	assert.deepEqual(sent, ["【pi:mailbox】 ordinary"]);
+	assert.equal(fs.readdirSync(inboxDir).filter(n => n.endsWith(".held")).length, 4);
+	const held = fs.readFileSync(path.join(root, "logs/held.log"), "utf8").trim().split("\n").map(JSON.parse);
+	assert.equal(held.length, 4);
+	assert.ok(held.every(row => row.reason === "session-stopped" && !("text" in row)));
+	assert.doesNotMatch(fs.readFileSync(path.join(root, "logs/delivered.log"), "utf8"), /taskboard|peer-agent/);
+	await send(["--from", "pi-peer-agent", "--id", "peer-agent:reuse:w:digest"]);
+	assert.equal(requests.length, 1, "explicit reuse is not a completion");
 });
 
 test("only recognized text callbacks override the receiver default and legacy followUp", () => {

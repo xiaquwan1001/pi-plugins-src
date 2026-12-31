@@ -199,6 +199,7 @@ export function createBranchState(config: ModelPolicy, guards: boolean, isInject
 			return s;
 		},
 		get submitted() { return submitted; },
+		get sessionStopped() { return !!sessionStop; },
 		setTask(task: Task) { current.task = task; },
 		isBlocking: (cause: Cause) => stops.has(cause),
 		terminalAt: (entry: unknown) => memory.get(location(entry))?.terminal,

@@ -4,7 +4,8 @@
  */
 import { deliverAsOf, mergeBatch, sha256Hex } from "pi-plugin-kit";
 
-import { MESSAGE_ID_MAX } from "../contract.mjs";
+import { isCompletion, messageIdOf } from "./completion.mjs";
+export { isCompletion, messageIdOf };
 
 /** 一条附件路径引用（契约 §2）：读方校验后把图片变成 `ImageContent`，其余降级为正文里的路径。 */
 export type InboxAttachment = {
@@ -59,14 +60,6 @@ export type DeliveryPlan = {
 	 */
 	dropped: { file: string; reason: string; attachments: number }[];
 };
-
-/** 仅按来源和稳定投递 ID 识别纯文本完成回调，不从正文猜测，也不匹配复用 kickoff。 */
-export function isCompletion(message: InboxMessage): boolean {
-	const id = messageIdOf(message);
-	if (!id || message.attachments?.length) return false;
-	return (message.from === "pi-peer-agent" && id.startsWith("peer-agent:done:")) ||
-		(message.from === "taskboard" && /^taskboard:.+:\d+:(done|failed|blocked|cancelled):v\d+$/.test(id));
-}
 
 /**
  * 这条消息什么时候进上下文（2026-12-05 用户反馈修正）。
@@ -158,13 +151,6 @@ export function planDelivery(
 		merged,
 		dropped,
 	};
-}
-
-/** 一条消息的幂等键；缺失/写错（非字符串、空、超过 `MESSAGE_ID_MAX`）一律当没写 —— 不去重，但也不丢件。 */
-export function messageIdOf(message: InboxMessage | undefined): string | undefined {
-	if (typeof message?.id !== "string") return undefined;
-	const id = message.id.trim();
-	return id && id.length <= MESSAGE_ID_MAX ? id : undefined;
 }
 
 /**

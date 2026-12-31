@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- `pi-auto-core/state` 新增按会话记录和查询自动唤醒准入的接口，不改变判活契约。
 - `planAdoptWaiting` 新增第三参 `sourceSessionId`：只收养直接来源的私有件。传 `null` 不收养，省略时保留旧版行为。
 
 ## 1.0.0 — 2026-12-31

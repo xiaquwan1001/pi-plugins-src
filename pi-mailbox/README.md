@@ -85,6 +85,8 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 
 ## 同批合并
 
+**失败后暂停自动回调**：[Auto 准入](../pi-auto-unified/pi-auto-core/README.md#完成回调准入) 为 `paused` 或 `stopped` 时，按来源和稳定 ID 识别的任务板与 peer 纯文本完成回调不尝试离线恢复。离线仍留 pending；认领后与在线件一样，投递前逐件检查。扣下的原件改名为 `.json.held`，按收件箱证据规则清理；`logs/held.log` 记录会话、消息 ID 和原因，不记正文。不计已投递，不自动重放；任务结果仍从 `/board inbox` 核验。发送端成功仅代表写入。普通信件、复用 kickoff 和附件不变；无准入记录或不可判定时保持原行为。发件 CLI 和接收端需共用 Auto 状态根。
+
 **完成回调**：peer 和任务板的纯文本完成通知统一用 `pi.sendUserMessage(text, { deliverAs: "steer" })` 插队，包括旧版写成 `followUp` 的通知和离线补投。同轮相邻回调按行合成一次注入，每件仍单独校验实例、有效期和投递 ID，成功后逐件记账。普通消息、复用 kickoff 和附件分开投递，保留原时机。
 
 **旧版 pi-auto 兼容**：2.0 起自唤醒走 `pi.sendUserMessage`，不再写信箱。旧版合并/去重/整批时机由 `pi-plugin-kit` 的 `mergeBatch()` 处理。

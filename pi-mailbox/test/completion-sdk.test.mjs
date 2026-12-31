@@ -1,12 +1,14 @@
 // Real Pi session and mailbox extension, isolated mailbox and in-memory model. No Hub or network.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager } from "@earendil-works/pi-coding-agent";
+import auto from "../../pi-auto-unified/pi-auto/extensions/pi-auto.ts";
+import { inspectAutoWakeAdmission } from "pi-auto-core/state";
 import mailbox from "../index.ts";
 import { writeMessage } from "../src/contract.mjs";
 
@@ -17,6 +19,78 @@ async function until(predicate) {
 	}
 	assert.fail("mailbox did not wake the model");
 }
+
+test("live dispatcher: one failure, two later receipts, no model retry until explicit recovery", async t => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-callback-error-sdk-"));
+	const root = join(dir, "mailbox");
+	const previous = process.env;
+	process.env = {
+		HOME: dir, PATH: previous.PATH, PI_CODING_AGENT_DIR: dir, PI_MAILBOX_DIR: root,
+		PI_AUTO_MODEL_POLICY: join(dir, "policy.json"), PI_AUTO_DEFAULT_ON: "0", PI_MAILBOX_POLL_MS: "10",
+	};
+	let session, services;
+	t.after(async () => {
+		try {
+			await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			session?.dispose();
+			await services?.modelRuntime.dispose?.();
+		} finally {
+			process.env = previous;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+	writeFileSync(process.env.PI_AUTO_MODEL_POLICY, JSON.stringify({ schemaVersion: 1, models: ["fixture/local"],
+		guidelines: ["local"], steerOnUserInput: "", maxAutoContinue: 0 }));
+	writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { fixture: {
+		api: "openai-completions", baseUrl: "http://127.0.0.1:1", apiKey: "fixture", models: [{ id: "local" }],
+	} } }));
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "local", retry: { enabled: false } }));
+	const sm = SessionManager.inMemory(dir);
+	const sessionId = sm.getSessionId();
+	const opts = { root, pid: process.pid, toSessionId: sessionId };
+	const errors = [];
+	let requests = 0;
+	services = await createAgentSessionServices({ cwd: dir, agentDir: dir, resourceLoaderOptions: {
+		noExtensions: true, noContextFiles: true, extensionFactories: [mailbox, auto],
+	} });
+	services.modelRuntime.streamSimple = model => {
+		const stream = createAssistantMessageEventStream();
+		const response = { role: "assistant", api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
+			usage: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+		if (++requests === 1) stream.push({ type: "error", reason: "error", error: {
+			...response, content: [], stopReason: "error", errorMessage: "400 unknown fixture error",
+		} });
+		else stream.push({ type: "done", reason: "stop", message: {
+			...response, content: [{ type: "text", text: "ok" }], stopReason: "stop",
+		} });
+		return stream;
+	};
+	({ session } = await createAgentSessionFromServices({ services, sessionManager: sm }));
+	await session.bindExtensions({ mode: "rpc", uiContext: { notify() {}, setStatus() {} }, onError: e => errors.push(e.event) });
+	const state = () => inspectAutoWakeAdmission({ sessionId }).state;
+	const held = () => readdirSync(join(root, "inbox", String(process.pid))).filter(name => name.endsWith(".held"));
+	writeMessage({ ...opts, from: "taskboard", id: "taskboard:first:1:failed:v1", text: "first" });
+	await until(() => requests > 0);
+	await session.waitForIdle();
+	assert.deepEqual(errors, []);
+	assert.equal(state(), "paused");
+	writeMessage({ ...opts, from: "taskboard", id: "taskboard:second:1:done:v1", text: "second" });
+	await until(() => held().length === 1);
+	writeMessage({ ...opts, from: "pi-peer-agent", id: "peer-agent:done:third:parent", text: "third" });
+	await until(() => held().length === 2);
+	assert.equal(requests, 1);
+	assert.equal(sm.getBranch().filter(e => e.message?.role === "user").length, 1);
+	assert.equal(readFileSync(join(root, "logs/delivered.log"), "utf8").trim().split("\n").length, 1);
+	await session.prompt("reviewed", { source: "rpc" });
+	await session.waitForIdle();
+	assert.equal(state(), "allowed");
+	writeMessage({ ...opts, from: "taskboard", id: "taskboard:new:1:done:v1", text: "fresh" });
+	await until(() => requests === 3);
+	await session.waitForIdle();
+	assert.equal(held().length, 2);
+	assert.equal(sm.getBranch().filter(e => e.message?.role === "user").length, 3);
+	assert.deepEqual(errors, []);
+});
 
 test("legacy pending peer wakes idle Pi; live task and peer steer past a queued user follow-up", async t => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-callback-sdk-"));

@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 最终失败、取消和提供方拒绝后暂停完成回调；明确会话停用不可由成功输入解除。发布需将 `pi-auto-core` 下限提高到提供 `recordAutoWakeAdmission` 的版本。
 - 后台取消与超时发信号前核对进程身份，失败不谎报成功。结单后一天内可按归属查日志尾部。
 - `auto_timer` 和 `/timer` 在 off 时都只保存；fork 和交棒只收养直接来源的私有等待件。发布时须同步提高 `pi-auto-core` 下限至支持 `planAdoptWaiting` 第三参的版本。
 

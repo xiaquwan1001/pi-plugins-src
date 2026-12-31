@@ -11,6 +11,7 @@ import { broadcastBootDone } from "../src/units/boot/broadcast.ts";
 import { createWaitingUnits } from "../src/units/waiting.ts";
 import { createWaitingRegistration } from "../src/units/lease/liveness.ts";
 
+import { installCompletionAdmission } from "../src/units/session/completion-admission.ts";
 import { installModelPolicy } from "../src/units/session/model-policy.ts";
 import { handoffProvider } from "../src/units/session/handoff-bridge.ts";
 import { lastAssistantTurn } from "../src/policy/error-class.ts";
@@ -68,7 +69,12 @@ export function installAuto(pi: ExtensionAPI) {
 		if (waiting.jobs || waiting.timers) return "wait";
 		return rt.state?.keepAlive ? "active" : "passive";
 	});
-	pi.on("agent_before_settle", async (event, ctx) => beforeSettle(rt, event, ctx, policy));
+	// The policy's settlement hook finalizes provider evidence before admission reads it.
+	const observeOutcome = installCompletionAdmission(pi, policy);
+	pi.on("agent_before_settle", async (event, ctx) => {
+		observeOutcome(event.outcome);
+		return beforeSettle(rt, event, ctx, policy);
+	});
 	pi.on("agent_settled", async (event, ctx) => {
 		liveness.sync();
 		return afterSettled(rt, event, ctx, policy);

@@ -211,6 +211,12 @@ lookup 失败 = 没装交接包：退化成「写 brief + off」，绝不假装�
 | `PI_AUTO_BG_TIMEOUT_MS` | `21600000`（6 h） | 后台命令的超时保底；单条可用 `auto_bg({…, timeout:"2h"})` 覆盖。空/非法/≤0 回落默认（保底不能被关掉） |
 | `PI_AUTO_AGENT_STATE` | `<agentDir>/state/auto` | 状态根（`session-<pid>.json`、`timers/`、`bg/`、`next/`、`takeover/trigger`、`audit.log`）。`session_shutdown` 时若存在 `next` marker 会尽力 touch `<state>/takeover/trigger`（失败静默）；`audit.log` 超过 2 MiB 轮转成 `audit.log.<pid>` |
 
+## 完成回调的自动唤醒
+
+[完成回调准入](src/units/session/completion-admission.ts) 与保活开关独立。主扩展等宿主重试结束，在 `agent_settled` 确认最终失败、拒绝或取消后暂停本会话的任务板与 peer 完成回调；显式交互或 RPC 提交的新一轮成功后才解除普通暂停。扩展注入、切分支、重载不解除。模型策略识别到提供方明确停用的会话，即便再次成功也不恢复自动回调。未判明的错误不当作永久停用。
+
+只影响新版 [Mailbox](../../pi-mailbox/README.md#同批合并) 的自动完成回调，不阻止直接输入，也不撤回已交给宿主的消息。不改变计时器、后台命令、通用轻推或网关策略。
+
 ## 错误轻推（未命中模型策略时，按错误类型分档，默认 auto）
 
 错误轻推**默认 `auto`**（仅 `auto_switch on` 的 keepAlive 会话推，手开会话不插话）；显式 `PI_ERROR_NUDGE=always|off` 可改为人工会话也推或一律不推；

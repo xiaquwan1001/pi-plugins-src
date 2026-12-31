@@ -44,6 +44,8 @@ function hasLegacyLoop(pi: ExtensionAPI) {
 export type Options = GuardOptions & { config?: Partial<ModelPolicy> };
 
 export interface PolicyHooks {
+	readonly sessionStopped: boolean;
+	readonly requestRejected: boolean;
 	controlled(model: ExtensionContext["model"]): boolean;
 	ownsBoundary(model: ExtensionContext["model"]): boolean;
 	beforeSettle(event: AgentBeforeSettleEvent, ctx: ExtensionContext): AgentBeforeSettleEventResult | undefined;
@@ -80,6 +82,8 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		notify(ctx, unseen.join(" "));
 	}
 	let queuedReminder: string | undefined;
+	// A protocol refusal can arrive with stopReason=stop. Only the final attempt counts.
+	let requestRejected = false;
 	const inputs = createInputSources(pi, config);
 	const branch = createBranchState(config, guardsEnabled, inputs.isInjected, leaveBranch);
 	const { controlled, snapshot, stop, observe } = branch;
@@ -88,6 +92,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 
 	function leaveBranch() {
 		request.reset();
+		requestRejected = false;
 		inputs.discardPending();
 		queuedReminder = undefined;
 		notices.clear();
@@ -153,7 +158,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 	});
 	pi.on("after_provider_response", request.response);
 	pi.on("provider_stream_event", request.stream);
-	pi.on("turn_start", request.reset);
+	pi.on("turn_start", () => { requestRejected = false; request.reset(); });
 	pi.on("message_end", (event, ctx): MessageEndEventResult | undefined => {
 		const m = event.message;
 		if (m.role === "custom" && m.customType === queuedReminder) queuedReminder = undefined;
@@ -166,6 +171,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		}
 		if (m.role !== "assistant") return;
 		const pending = request.messageEnd(m, ctx);
+		requestRejected = !!pending;
 		return guards?.assistant(m, pending);
 	});
 
@@ -206,6 +212,7 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 		paint(ctx, s.a, config);
 		if (event.type === "turn_end") {
 			const reason = request.finishTurn(event, ctx);
+			requestRejected = !!reason;
 			if (reason) {
 				// An SDK cancellation produced by our own abort is not a new cause.
 				if (!s.blocked || reason.classification !== "request_cancelled") stop(ctx, reason, "提供方");
@@ -267,7 +274,11 @@ export function installModelPolicy(pi: ExtensionAPI, options: Options = {}, auto
 			}
 		}
 	};
-	const hooks: PolicyHooks = { controlled, ownsBoundary: model => branch.submitted || !!request.target || controlled(model), beforeSettle: atBoundary, autoBoundary };
+	const hooks: PolicyHooks = {
+		controlled, ownsBoundary: model => branch.submitted || !!request.target || controlled(model), beforeSettle: atBoundary, autoBoundary,
+		get sessionStopped() { return branch.sessionStopped; },
+		get requestRejected() { return requestRejected; },
+	};
 	pi.on("turn_end", atBoundary);
 	if (!autoBoundary) pi.on("agent_before_settle", (event, ctx) => {
 		if (!hooks.autoBoundary) return atBoundary(event, ctx);

@@ -33,6 +33,10 @@ import { describeSession, sessionParked } from "pi-auto-core/contract";
 const parked = sessionParked({ pid, sessionId, cwd });
 ```
 
+## 完成回调准入
+
+[状态接口](src/wake-admission.d.mts) 由 `pi-auto-core/state` 导出。`inspectAutoWakeAdmission({ sessionId })` 只读；无标记时为 `allowed`，身份缺失、损坏或未知格式为 `unknown`。仅 Auto 会话所有者用 `recordAutoWakeAdmission` 写入暂停或停用事实。按完整会话 ID 隔离，独立于 PID、心跳和等待箱；负面状态原子保存到 `<autoRoot>/wake-admission/<会话 ID 摘要>.json`，不存模型错误正文。显式成功只清除普通暂停，不撤销上游明确停用。不是访问控制或自动重试许可。
+
 ## 等待箱写入口
 
 从 1.0 起，等待箱写操作只能从 `pi-auto-core/waiting` 导入。按会话写入或撤销会维护离线记录和在线投影；按 pid 操作只处理在线投影。读取条目、清理过期记录也可从同一入口导入。
