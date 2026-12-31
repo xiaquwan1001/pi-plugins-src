@@ -29,7 +29,7 @@ function taskRows(db, { cwd, sessions }) {
 	if (!db) return [];
 	const rows = [];
 	const events = db.prepare(`SELECT id,event,attempt,detail FROM events WHERE task_id = ? AND event IN
-		('create','dispatch.reserved','dispatch.spawned','claim','blocked','lease.reaped.blocked','done','failed','cancelled',
+		('create','dispatch.reserved','dispatch.spawned','claim','blocked','lease.reaped.blocked','lease.review_required','lease.reviewed','done','failed','cancelled',
 		 'notify.sent','notify.deferred','notify.failed','notify.skipped','retry','unblock','release') ORDER BY id`);
 	// Legacy rows are recovered only by exact session identity or exact task cwd. A board name,
 	// path prefix, neighbouring project or a matching task title is not a workspace relationship.
@@ -40,6 +40,8 @@ function taskRows(db, { cwd, sessions }) {
 		let tracked = false;
 		let outcome = null;
 		let delivery = null;
+		let deliverySession = null;
+		const frozen = task.state === "review-required";
 		let transport = null;
 		for (const e of events.all(task.id)) {
 			const detail = safeJson(e.detail) ?? {};
@@ -55,31 +57,34 @@ function taskRows(db, { cwd, sessions }) {
 			} else if (e.event === "claim") {
 				transport = "claim";
 			} else if (e.event === "retry" || e.event === "unblock" || e.event === "release") {
-				outcome = delivery = transport = null;
+				outcome = delivery = deliverySession = transport = null;
 			} else if (e.event.startsWith("notify.")) {
-				if (outcome && e.attempt === task.attempt && detail.event === task.state) {
+				// A slow send can finish after review + retry reuses an attempt.
+				if (outcome && e.attempt === task.attempt && detail.event === task.state &&
+					(!frozen || detail.reviewEventId === outcome)) {
 					delivery = e.event === "notify.deferred" ? "queued" : e.event.slice(7);
-					if (typeof detail.target === "string" && detail.target.startsWith("session:")) related ||= sessions.has(detail.target.slice(8));
+					deliverySession = typeof detail.target === "string" && detail.target.startsWith("session:") ? detail.target.slice(8) : null;
 				}
 			} else {
 				outcome = e.id;
-				delivery = null;
+				delivery = deliverySession = null;
 			}
 		}
-		if (!related) continue;
-		const review = TERMINAL.has(task.state) || task.state === "blocked";
+		if (!related && !sessions.has(deliverySession)) continue;
+		const review = TERMINAL.has(task.state) || task.state === "blocked" || frozen;
 		// Do not manufacture hundreds of unread results on upgrade. Old untracked closures
 		// are searchable history, except for current notifications and blocked work.
 		const history = !tracked && TERMINAL.has(task.state) && delivery !== "failed" && delivery !== "queued"
 			&& (Boolean(task.archived_at) || !(delivery || task.recipient));
 		const report = currentReportRef(db, task.id);
-		const summary = task.state === "blocked" ? task.needs : task.state === "failed" ? task.last_error
+		const summary = frozen || task.state === "blocked" ? task.needs : task.state === "failed" ? task.last_error
 			: task.state === "done" ? task.result_summary : task.queue_reason ?? task.progress_note;
 		rows.push({
 			kind: "task", id: task.id, cwd: task.cwd, title: compact(task.title), state: task.state,
 			attempt: task.attempt, progress: task.progress, summary: compact(summary), updatedAt: task.updated_at,
 			transport, session: report?.session ?? null, dispatchState: task.dispatch_state, delivery,
 			archived: Boolean(task.archived_at), history,
+			...(frozen ? { reviewEventId: outcome } : {}),
 			receipt: review && !history && outcome ? receipt("task", task.id, outcome) : null,
 		});
 	}
@@ -166,6 +171,7 @@ export function formatInbox(result) {
 		lines.push(`${r.updatedAt} ${r.kind} ${compact(r.id)} ${compact(r.state)}${source}${task ? ` a${r.attempt} ${r.progress}%` : ""}${r.dispatchState === "unknown" ? " spawn-unknown" : ""}${notify}${status}`);
 		lines.push(`  ${compact(r.cwd, 512)}${worker} · ${r.title}${r.summary ? ` — ${r.summary}` : ""}`);
 	}
+	if (result.items.some(r => r.state === "review-required")) lines.push("待核销：ack 仅确认已读，不解锁。用 show <任务ID> --json 核对全部写者退出后再 review。");
 	if (result.total > result.offset + result.items.length) lines.push(`下一页：追加 --offset ${result.offset + result.items.length}`);
 	if (result.total) lines.push("任务：show / report <任务ID>；独立 peer：last_report(session=会话ID)；核对后 ack <回执>。通知状态不代表已处理。");
 	return lines.join("\n");

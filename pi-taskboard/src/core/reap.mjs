@@ -29,7 +29,7 @@ export function reapInTx(db, { now, host, actor = "reap", notifications, force =
 		// original automatic retry path. A dispatcher PID is never exit evidence.
 		if (task.state === "reserved" || lease.dispatch_state || lease.transport || !localWriterGone(lease, host) ||
 			db.prepare("SELECT 1 FROM resource_locks WHERE task_id=? LIMIT 1").get(task.id)) {
-			reaped.push(freezeWriters(db, task, [lease], { now, actor, reason }));
+			reaped.push(freezeWriters(db, task, [lease], { now, actor, reason, notifications }));
 			continue;
 		}
 		const exhausted = task.attempt >= task.max_attempts;
@@ -59,7 +59,7 @@ export function reapInTx(db, { now, host, actor = "reap", notifications, force =
 		const reason = Date.parse(member.expires_at) > now && member.state === "doing" ? "pid-gone" : "expired";
 		const task = db.prepare("SELECT * FROM tasks WHERE id=?").get(id);
 		if (!task || !["doing", "reserved"].includes(task.state)) continue;
-		const hold = freezeWriters(db, task, rows, { now, actor, reason });
+		const hold = freezeWriters(db, task, rows, { now, actor, reason, notifications });
 		reaped.push({ ...hold, member_id: member.member_id });
 	}
 	return reaped;

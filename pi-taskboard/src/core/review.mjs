@@ -28,7 +28,7 @@ function writerIdentity(row) {
 	};
 }
 
-export function freezeWriters(db, task, rows, { now, reason, actor }) {
+export function freezeWriters(db, task, rows, { now, reason, actor, notifications }) {
 	const locks = db.prepare("SELECT resource, amount FROM resource_locks WHERE task_id=? ORDER BY resource").all(task.id);
 	const eventId = appendEvent(db, {
 		now, board: task.board, taskId: task.id, attempt: task.attempt, event: "lease.review_required", actor,
@@ -37,8 +37,10 @@ export function freezeWriters(db, task, rows, { now, reason, actor }) {
 	db.prepare("DELETE FROM leases WHERE task_id=?").run(task.id);
 	db.prepare(`UPDATE task_members SET state='review-required', token=NULL, reserve_token=NULL,
 		updated_at=?, version=version+1 WHERE task_id=? AND state IN ('doing','reserved')`).run(iso(now), task.id);
-	db.prepare(`UPDATE tasks SET state='review-required', last_token=NULL, needs=?, queue_reason=NULL,
-		updated_at=?, version=version+1 WHERE id=?`).run(`review event ${eventId}: ${reason}`, iso(now), task.id);
+	const frozen = db.prepare(`UPDATE tasks SET state='review-required', last_token=NULL, needs=?, queue_reason=NULL,
+		updated_at=?, version=version+1 WHERE id=? RETURNING *`).get(`review event ${eventId}: ${reason}`, iso(now), task.id);
+	// One notification per hold, not per writer. Only runWrite flushes it after commit.
+	notifications?.push({ task: frozen, event: frozen.state, reviewEventId: eventId });
 	return { task_id: task.id, reason, state: "review-required", eventId };
 }
 

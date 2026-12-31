@@ -64,7 +64,8 @@ taskboard ack <inbox 给出的回执>
 - `--scope-dir` / `scopeDir` 只向 brief 写入经 realpath 校验的子目录和切目录要求，**不是 chdir 或沙箱**。独立项目、独立 worktree 或需要自身项目配置时仍用 `--cwd`，交给该工作区运行。不改变 `list/claim/dispatch` 作用域，也不改 Pi 原生 `/resume`。独立拉 peer 时同理：默认留在当前工作区，在 kickoff 写清子目录。
 - `create` 与显式派发在原事务事件内记来源目录；自动补槽不把上一位 worker 当新发起人。CLI 优先核对 Pi bash 的会话头与 ID，不能核实时退回调用目录。旧记录依靠任务目录、创建/派发/通知目标的完整会话 ID 与默认 bucket 中的头匹配（只读顶层未压缩 JSONL）。来源缺失、自定义存储或迁移后旧 ID 不可见时不猜。旧库已结束且无通知或已归档的任务默认只进历史，发送失败、离线排队除外。
 - 可选的 `pi-peer-agent/history` 读独立 peer 和完成通知；缺包/旧版会明确提示仅有任务板。仅依据有记录的新建会话，不把复用投递当新会话。无通知且名册未见的独立 peer 在历史中；名册未见不等于完成。任务和独立完成观察是两种结果，peer idle 不能代替任务验收。用 `last_report` 按会话 ID 查独立 peer；`report` 对手动 claim 也支持查询当前领取会话的最后正式汇报（该会话可能承担多项工作，仍以任务证据为准）。
-- `sent` / `queued` / `failed` 是**发送时**的观察，不是已读或当前队列状态。只有终态、阻塞或通知异常等可确认项带回执；`ack`（工具传 `id`）明示本工作区已核对本次结果，不验收、不改任务、不动 mailbox、不重发，不替其他工作区确认。重试即使复用 attempt 也不能拿旧回执确认新结果。收件箱与确认均不续租。查询不写板，无需回调成功或后台轮询。
+- `sent` / `queued` / `failed` 是**发送时**的观察，不是已读或当前队列状态。只有终态、阻塞、待核销或通知异常等可确认项带回执；`ack`（工具传 `id`）明示本工作区已核对本次结果，不验收、不改任务、不动 mailbox、不重发，不替其他工作区确认。重试即使复用 attempt 也不能拿旧回执确认新结果。收件箱与确认均不续租。查询不写板，无需回调成功或后台轮询。
+- `review-required` 表示任务仍冻结。摘要列出核销事件号（JSON `reviewEventId`）和原因。**`ack` 仅标记本工作区已读，不释放锁或并发槽**。用 `taskboard show <id> --json` 查全部写者，按[核销步骤](docs/DISPATCH.md#44-回收与重试扩展-reap)确认退出后另行 `review`。核销后的 `blocked` 有新回执，不重复通知。
 - 不要把 `pi-session-rehome` 放在派发或回调链中：它按目录迁移，会改会话头和恢复目录，不能按单个 worker 精选。仅在确实要整体迁移旧目录、检查 plan 并离线停写时使用；它不会修复任务板或 mailbox 的引用。
 
 ## 指定派发模型
@@ -106,8 +107,8 @@ taskboard dispatch --board <board> --transport headless --dry-run --json
 - **轮回归档**：终态任务按保留策略置 `archived_at`；默认每 board 保留最近 10 条且完成 >3 天才归档；`rotate --keep N` / `--older-than DAYS`；无候选零写盘。
 - **任务指针**：`index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]` 生成标记块（`<!-- BEGIN/END generated:taskboard-pointer -->`），纯 DB 现算、幂等、块外逐字节不动；`config <board> --pointer-file F` 后状态变更在事务提交后自动刷新（旁路失败不影响板状态），自动刷新只更新已存在文件且只限变更 board，不重建已删除文件；显式 `index --write` / `config --pointer-file` 才新建。
 - **指针位置（不写项目 `.pi/`）**：指针数据只存插件运行态：默认全局 `<stateRoot>/POINTER.md`，每 board 迁移位置 `<stateRoot>/pointers/<board>.md`（`stateRoot` = `<agentDir>/state/taskboard`，可由 `PI_TASKBOARD_STATE` 覆盖）。项目原生 `.pi/` 是 pi 配置目录，不再写入/创建；历史 `board_config.pointer_file` 指向 `<project>/.pi/taskboard-pointer.md` 时自动迁移到状态根（旧文件存在则只读复制块外文本，不改写/不删除旧文件），显式 `config --pointer-file` 指到项目 `.pi/` 返回 `invalid-pointer-file`。
-- **通知与回调**：配置 `--notify-session` 或 `--notify-label` 后，终态和阻塞由任务板通知；即使派的是 peer，也不开独立的收尾 watcher。两种来源共用 `pi-notify-core` 的完成回调，独立 [webhook](docs/CALLBACK.md) 不变。
-  - 示例：`【pi:taskboard】 goal“复核通知逻辑” blocking · pi --session <worker>`。取标题前 20 个 Unicode 码点，超长加 `…`；状态为 `done`、`failed`、`blocking`（板内 `blocked`）或 `cancelled`。没有本次 worker 会话时改给 `taskboard show <id>`，不把派发者或 subagent 的 run ID 当会话。
+- **通知与回调**：配置 `--notify-session` 或 `--notify-label` 后，终态、阻塞和进入待核销时由任务板通知；即使派的是 peer，也不开独立的收尾 watcher。两种来源共用 `pi-notify-core` 的完成回调，独立 [webhook](docs/CALLBACK.md) 不变。
+  - 示例：`【pi:taskboard】 goal“复核通知逻辑” blocking · pi --session <worker>`。取标题前 20 个 Unicode 码点，超长加 `…`；状态为 `done`、`failed`、`blocking`（板内 `blocked`）或 `cancelled`。`review-required` 每次冻结仅尝试一次（多成员合为一次），附事件号和 `taskboard show <id>`，不引导恢复过期写者。其他状态没有本次 worker 会话时改给 `taskboard show <id>`，不把派发者或 subagent 的 run ID 当会话。
   - **创建者订给自己**：创建时保存的收件会话等于发起会话（旧记录按 `created_by`）时，按[交接契约](../pi-agent-handoff/README.md#只读契约出口-pi-agent-handoffcontract) 查原工作区、建单后确认的交接链。只向最后的接手会话投递或排队，不唤醒已交出的会话。`show --json` 保留原 `notify_session`，通知事件的 `target` 和 `handoff` 记录实际目标与路径。链成环时记 `notify.skipped`（`handoff-cycle`）。原工作区仍可从 `/board inbox` 核对结果。等待标记随下次领取或心跳等写操作转移；不转让 worker 租约，不撤回此前邮件。
   - **仅离线**（含交接插件缺失、旧版没有 `readHandoffRoute` 或读不到成功记录）：自订阅只排队，不主动恢复。在线照常 `--steer`。另行指定的第三方和终态动作显式覆盖的精确会话仍默认离线排队并尝试经本机 Hub 恢复。标签离线不排队、不拉起。排队记 `notify.deferred`，不代表已读；投递失败只记 `notify.failed`，不重试、不改变任务结果。
 

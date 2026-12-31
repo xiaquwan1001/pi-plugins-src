@@ -70,9 +70,6 @@ export function runWrite(db, env, time, fn, { draft = false } = {}) {
 	// Registration only: retain the durable task.created snapshot, but do not
 	// wake a sender, refresh pointers or sync a replayed task's waiting marker.
 	if (draft) return result;
-	for (const item of result?.reaped ?? []) {
-		if (item.state === "review-required") syncTaskWaiting(env, now, { id: item.task_id, state: item.state }, db);
-	}
 	if (result && result.ok !== false && pending.length > 0) {
 		const outcomes = flushNotifications(db, { env, now }, pending);
 		if (outcomes.length > 0) result.notifications = outcomes;

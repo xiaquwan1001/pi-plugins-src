@@ -1,4 +1,4 @@
-// core/notify.mjs —— 终态/blocked 旁路通知（单次 best-effort；无 outbox 重试/pump）。
+// core/notify.mjs —— 终态/blocked/review-required 旁路通知（单次 best-effort；无 outbox 重试/pump）。
 // pending 与对应的 waiting 只由 mailbox 写/撤。恢复原会话时，件可能在 CLI 返回前就已经被认领。
 import { createRequire } from "node:module";
 import { currentReportRef } from "./report.mjs";
@@ -64,7 +64,7 @@ function outboxDeadlineIso(db, env, now, taskId) {
 }
 
 /**
- * 可丢旁路：终态/blocked 后按任务目标（或本次覆盖）调 mailbox-send。
+ * 可丢旁路：终态/blocked/review-required 后按任务目标（或本次覆盖）调 mailbox-send。
  * - 创建者自订阅已交出：只发给接手者；成环时记 `notify.skipped`，不发、不排队；
  * - 排队成功（session 目标 `--queue-if-offline` + stdout `queued ...`）：记 `notify.deferred`；
  * - 在线投递成功：记 `notify.sent`；
@@ -89,6 +89,7 @@ export function flushNotifications(db, { env = process.env, now }, notifications
 			taskId: item.task.id,
 			attempt,
 			event: item.event,
+			reviewEventId: item.reviewEventId,
 			version: item.task.version,
 			title: item.task.title,
 			workerSession: report?.attempt === attempt ? report.session : null,
@@ -97,6 +98,7 @@ export function flushNotifications(db, { env = process.env, now }, notifications
 		});
 		const baseDetail = {
 			id: outcome.id, event: item.event, target: `${outcome.target.kind}:${outcome.target.value}`,
+			...(item.reviewEventId ? { reviewEventId: item.reviewEventId } : {}),
 			...(route ? { handoff: route.departures } : {}),
 		};
 		try {
