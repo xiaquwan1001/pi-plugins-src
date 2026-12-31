@@ -27,32 +27,26 @@ const STATUS_KEY = "pi-context-readout";
 /** 空参数 schema（工具不接受入参；不引 typebox 依赖，pi 的 TSchema 就是普通 JSON-Schema 对象） */
 const EMPTY_PARAMS = { type: "object", properties: {}, additionalProperties: false };
 
-function branchEntries(ctx: ExtensionContext): SessionEntry[] {
+function readTurns(ctx: ExtensionContext): TurnStats | null {
   try {
     const sm = (ctx as any).sessionManager;
-    if (!sm) return [];
-    if (typeof sm.getBranch === "function") {
-      const branch = sm.getBranch();
-      if (Array.isArray(branch)) return ownSessionEntries(branch, sm.getHeader?.());
-    }
-    if (typeof sm.getEntries === "function") {
-      const entries = sm.getEntries();
-      if (Array.isArray(entries)) return ownSessionEntries(activeBranchEntries(entries), sm.getHeader?.());
-    }
+    const hasBranch = typeof sm?.getBranch === "function";
+    const entries: SessionEntry[] = hasBranch ? sm.getBranch() : sm?.getEntries?.();
+    if (!Array.isArray(entries)) return null;
+    const branch = hasBranch ? entries : activeBranchEntries(entries);
+    return countSessionActivity(ownSessionEntries(branch, sm.getHeader?.()));
   } catch {
-    // 读数失败按空会话处理（只测不催；不因为读不到会话而抛错）
+    return null;
   }
-  return [];
 }
 
-function snapshot(ctx: ExtensionContext): Snapshot {
+function readUsage(ctx: ExtensionContext) {
   let usage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
   try {
     usage = ctx.getContextUsage();
   } catch {
     usage = undefined;
   }
-  const model = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown";
   const tokens = usage?.tokens ?? null;
   // 窗口一律跟随 provider 配置（~/.pi/agent/models.json 的 contextWindow，2026-12-05 起为原生格式）：
   // 先用 ctx.getContextUsage() 报的窗口，缺失/为 0 时退回当前 model 的 contextWindow。
@@ -60,24 +54,23 @@ function snapshot(ctx: ExtensionContext): Snapshot {
   const contextWindow = usage?.contextWindow || ctx.model?.contextWindow || 0;
   const percent =
     usage?.percent ?? (tokens !== null && contextWindow > 0 ? (tokens / contextWindow) * 100 : null);
+  return { tokens, contextWindow, percent: tokens === null ? null : percent };
+}
+
+function snapshot(ctx: ExtensionContext): Snapshot {
+  const { tokens, contextWindow, percent } = readUsage(ctx);
   const remainingTokens = tokens !== null && contextWindow > 0 ? Math.max(0, contextWindow - tokens) : null;
   const remainingPercent = percent !== null ? Math.max(0, 100 - percent) : null;
-  let turns: TurnStats | null = null;
-  try {
-    turns = countSessionActivity(branchEntries(ctx));
-  } catch {
-    turns = null;
-  }
   return {
     at: new Date().toISOString(),
     tokens,
     contextWindow,
-    percent: percent === null ? null : round1(percent),
+    percent,
     remainingTokens,
     remainingPercent: remainingPercent === null ? null : round1(remainingPercent),
-    model,
+    model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown",
     known: tokens !== null && percent !== null,
-    turns,
+    turns: readTurns(ctx),
   };
 }
 
@@ -102,12 +95,12 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
   const thresholds = options.thresholds ?? envThresholds() ?? THRESHOLDS;
 
   /**
-   * 刷底栏状态段：按**当前读数**现算已过的最高阈值（`s.percent >= t`），不记「已提示过」的集合，
+   * 刷底栏状态段：按**当前读数**现算已过的最高阈值（`percent >= t`），不记「已提示过」的集合，
    * 因此压缩/切模型把百分比打下去时标记会自动消失。只写 UI 状态，不发任何消息。
    */
-  const paint = (ctx: ExtensionContext, s = snapshot(ctx)): void => {
+  const paint = (ctx: ExtensionContext, percent = readUsage(ctx).percent): void => {
     // 原生 footer 已经显示 `已用/窗口 41%/1.0M`，状态条**不再重复当前百分比**（用户 2026-12-05）。
-    const active = s.known ? crossed(s.percent, thresholds) : null;
+    const active = crossed(percent, thresholds);
     ctx.ui.setStatus?.(STATUS_KEY, active !== null ? `ctx ≥${active}% ⚠` : undefined);
   };
 
@@ -119,10 +112,10 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     parameters: EMPTY_PARAMS,
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       const s = snapshot(ctx);
-      paint(ctx, s);
+      paint(ctx, s.percent);
       return {
         content: [{ type: "text" as const, text: report(s, thresholds) }],
-        details: s,
+        details: { ...s, percent: s.percent === null ? null : round1(s.percent) },
       };
     },
   });
@@ -131,7 +124,7 @@ export default function contextReadoutExtension(pi: ExtensionAPI, options: Conte
     description: "查看上下文、轮次与工具调用数",
     handler: async (_args, ctx) => {
       const s = snapshot(ctx);
-      paint(ctx, s);
+      paint(ctx, s.percent);
       ctx.ui.notify(report(s, thresholds), "info");
     },
   });

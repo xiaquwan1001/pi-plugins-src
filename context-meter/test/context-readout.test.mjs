@@ -76,6 +76,60 @@ test("/context 给出同一组数字", async () => {
 
 // ---------------------------------------------------------------- 底栏状态段
 
+test("底栏刷新不读分支，只有工具和命令各读一次当前分支", async (t) => {
+  const host = createHost(contextReadout, { tokens: 4000 });
+  t.after(host.cleanup);
+  const reads = [];
+  const sm = host.ctx.sessionManager;
+  for (const key of ["getBranch", "getEntries", "getHeader"]) {
+    const read = sm[key];
+    sm[key] = () => { reads.push(key); return read?.(); };
+  }
+  await host.call("session_start");
+  await host.turn();
+  assert.deepEqual(reads, []);
+  assert.equal(host.status["pi-context-readout"], "ctx ≥40% ⚠");
+  assert.equal((await host.tool()).details.turns.userTurns, 0);
+  host.setEntries(branchFixture());
+  await host.command();
+  assert.match(host.notes.at(-1).message, /user 2/);
+  assert.deepEqual(reads, ["getBranch", "getHeader", "getBranch", "getHeader"]);
+});
+
+test("阈值以未取整占比判读：正文、命令和底栏在临界点一致", async (t) => {
+  const host = createHost(contextReadout);
+  t.after(host.cleanup);
+  for (const [tokens, hit] of [[3996, null], [4000, 40], [5996, 40], [6000, 60], [7996, 60], [8000, 80]]) {
+    host.setUsage(tokens);
+    await host.turn();
+    const status = hit === null ? undefined : "ctx ≥" + hit + "% ⚠";
+    assert.equal(host.status["pi-context-readout"], status);
+    const { content } = await host.tool();
+    assert.deepEqual(content[0].text.match(/≥\d+%/g), hit === null ? null : ["≥" + hit + "%"]);
+    assert.equal(host.status["pi-context-readout"], status);
+    await host.command();
+    assert.equal(host.notes.at(-1).message, content[0].text);
+    assert.equal(host.status["pi-context-readout"], status);
+  }
+});
+
+test("读分支失败与空分支不同：累计未知，仍显示上下文和阈值", async (t) => {
+  const host = createHost(contextReadout, { tokens: 4000 });
+  t.after(host.cleanup);
+  const fail = () => { throw new Error("read failed"); };
+  for (const sm of [{ getBranch: fail, getEntries: () => [] }, { getEntries: fail }, {},
+    { getBranch: () => [], getHeader: fail }, { getBranch: () => null, getEntries: () => [] }]) {
+    host.ctx.sessionManager = sm;
+    const { content, details } = await host.tool();
+    assert.equal(details.turns, null);
+    assert.match(content[0].text, /上下文 40%.*≥40%\n.*未知/);
+    assert.doesNotMatch(content[0].text, /user 0|助手 0|工具拟调用 0/);
+    await host.command();
+    assert.equal(host.notes.at(-1).message, content[0].text);
+    assert.equal(host.status["pi-context-readout"], "ctx ≥40% ⚠");
+  }
+});
+
 test("状态条不重复当前百分比：只在跨过阈值时标 ctx ≥N% ⚠", async () => {
   // 原生 footer 已有 `18.7%/1.0M`，状态条再写 `ctx 18.7%` 是重复（用户 2026-12-05）
   const host = createHost(contextReadout, { tokens: 18_700, contextWindow: 100_000 });
