@@ -227,6 +227,10 @@ test("length warning default vs strict rejection", async () => {
     const strict = await run(agent, dir, { session: file, strict: true });
     assert.equal(strict.isError, true);
     assert.equal(strict.details.reason, "only_degraded");
+    const combined = await run(agent, dir, { session: file, strict: true, allowDegraded: true });
+    assert.equal(combined.isError, true);
+    assert.equal(combined.details.reason, "only_degraded");
+    assert.doesNotMatch(combined.content[0].text, /截断正文/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

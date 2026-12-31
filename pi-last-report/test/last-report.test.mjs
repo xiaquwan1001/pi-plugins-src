@@ -102,6 +102,54 @@ test("pick N selects the Nth formal report from the end", () => {
   assert.equal(outOfRange.reason, "no_report");
 });
 
+test("pick past formal reports never switches to the degraded pool", () => {
+  const entries = [
+    header(),
+    assistant("a1", null, { blocks: [textBlock("正式")] }),
+    assistant("a2", "a1", { stopReason: "toolUse", blocks: [textBlock("进度")] }),
+    assistant("a3", "a2", { stopReason: "error", blocks: [textBlock("异常")] }),
+  ];
+  for (const allowDegraded of [true, false]) {
+    const result = selectLastReport(entries, { pick: 2, allowDegraded });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "no_report");
+    assert.equal(result.candidates, 1);
+  }
+});
+
+test("strict cannot expose pre-compaction text, even without v1 compaction metadata", () => {
+  for (const stopReason of ["stop", "toolUse"]) {
+    const entries = [
+      { type: "session", version: 1 },
+      { type: "message", message: { role: "assistant", stopReason, content: [textBlock("旧正文")] } },
+      { type: "compaction" },
+    ];
+    const result = selectLastReport(entries, { strict: true, allowDegraded: true });
+    assert.equal(result.reason, "stale_after_compaction");
+    assert.equal(result.text, undefined);
+    assert.ok(result.warnings.includes("staleAfterCompaction"));
+  }
+});
+
+test("strict fallback skips length, preserves degraded pick and still rejects stale text", () => {
+  const opts = { strict: true, allowDegraded: true };
+  const entries = [
+    header(),
+    assistant("a1", null, { stopReason: "aborted", blocks: [textBlock("中断")] }),
+    assistant("a2", "a1", { stopReason: "toolUse", blocks: [textBlock("进度")] }),
+    assistant("a3", "a2", { stopReason: "length", blocks: [textBlock("截断")] }),
+  ];
+  const result = selectLastReport(entries, opts);
+  assert.equal(result.entryId, "a2");
+  assert.equal(result.degraded, true);
+  assert.deepEqual(result.warnings, ["degraded:toolUse", "skippedTail=1"]);
+  assert.equal(selectLastReport(entries, { ...opts, pick: 2 }).entryId, "a1");
+  const stale = selectLastReport([...entries, compaction("c", "a3")], opts);
+  assert.equal(stale.reason, "stale_after_compaction");
+  assert.ok(stale.warnings.includes("staleAfterCompaction"));
+  assert.equal(stale.text, undefined);
+});
+
 test("never selects compaction/branch_summary/custom_message/system/toolResult", () => {
   const entries = [
     header(),
