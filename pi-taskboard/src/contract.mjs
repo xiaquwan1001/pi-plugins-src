@@ -184,20 +184,48 @@ function unavailable(base, reason, extra = {}) {
 		reason,
 		schemaVersion: extra.schemaVersion ?? null,
 		supportedSchemaVersion: SCHEMA_VERSION,
-		claims: [],
 	};
 }
 
-/**
- * 只读检查任务板数据库并返回契约快照（包含可用性/schema/观测时间/匹配结果）。
- * 缺库、打不开、坏数据一律 `available:false, status:"unavailable"`（不抛错）；未知更高 schema
- * 返回 `reason:"unsupported-schema"`，不建表、不写库。
- *
- * @param {{sessionId?:string, pid?:number, procStart?:string|null}} [target]
- * @param {{env?:Record<string,string|undefined>, file?:string, now?:number|(() => number),
- *   includeInactive?:boolean}} [opts]
- */
-export function inspectTaskboardClaims(target = {}, opts = {}) {
+// Read both sources under the same SQLite snapshot. Group by the *lookup* key,
+// not just session_id: PID-only entries can disagree about the process start.
+function claimGroups(db, targets, nowMs, includeInactive) {
+	const groups = targets.map(() => []);
+	const sessions = new Map();
+	const pids = new Map();
+	targets.forEach((target, index) => {
+		const { sessionId, pid, procStart } = normalizeTarget(target);
+		if (!sessionId && !pid) return;
+		const map = sessionId ? sessions : pids;
+		const key = sessionId || pid;
+		if (!map.has(key)) map.set(key, []);
+		map.get(key).push({ index, procStart });
+	});
+	for (const [column, map] of [["session_id", sessions], ["pid", pids]]) {
+		const keys = [...map.keys()];
+		// Bound host parameters even for large registries. Both SQL identifiers are constants.
+		for (let offset = 0; offset < keys.length; offset += 500) {
+			const chunk = keys.slice(offset, offset + 500);
+			const filter = column + " IN (" + chunk.map(() => "?").join(",") + ")";
+			const collect = (kind, rows) => {
+				for (const row of rows) {
+					for (const { index, procStart } of map.get(row[column]) ?? []) {
+						const pidMatch = column === "pid" ? evaluatePidProcStart(row.proc_start, procStart) : null;
+						groups[index].push(buildClaim(row, kind, { nowMs, matchedBy: pidMatch ? "pid" : "sessionId", pidMatch }));
+					}
+				}
+			};
+			collect("lease", db.prepare(`SELECT ${LEASE_COLUMNS} FROM leases l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.${filter}`).iterate(...chunk));
+			collect("member", db.prepare(`SELECT ${MEMBER_COLUMNS} FROM task_members m LEFT JOIN tasks t ON t.id = m.task_id WHERE m.${filter}`).iterate(...chunk));
+		}
+	}
+	return groups.map(claims => {
+		const sorted = sortClaims(dedupe(claims));
+		return includeInactive ? sorted : sorted.filter(c => c.valid);
+	});
+}
+
+function inspectTargets(targets, opts) {
 	const nowMs = resolveObservedAt(opts);
 	const base = {
 		apiVersion: TASKBOARD_CONTRACT_API_VERSION,
@@ -215,6 +243,7 @@ export function inspectTaskboardClaims(target = {}, opts = {}) {
 		return unavailable(base, "open-failed");
 	}
 	try {
+		db.exec("BEGIN");
 		let dbVersion = 0;
 		try {
 			const row = db.prepare("PRAGMA user_version").get();
@@ -228,35 +257,8 @@ export function inspectTaskboardClaims(target = {}, opts = {}) {
 		if (dbVersion > SCHEMA_VERSION) {
 			return unavailable(base, "unsupported-schema", { schemaVersion: dbVersion });
 		}
-		const { sessionId, pid, procStart } = normalizeTarget(target);
-		const claims = [];
-		if (sessionId) {
-			const leaseRows = db
-				.prepare(`SELECT ${LEASE_COLUMNS} FROM leases l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.session_id = ?`)
-				.all(sessionId);
-			for (const row of leaseRows) claims.push(buildClaim(row, "lease", { nowMs, matchedBy: "sessionId", pidMatch: null }));
-			const memberRows = db
-				.prepare(`SELECT ${MEMBER_COLUMNS} FROM task_members m LEFT JOIN tasks t ON t.id = m.task_id WHERE m.session_id = ?`)
-				.all(sessionId);
-			for (const row of memberRows) claims.push(buildClaim(row, "member", { nowMs, matchedBy: "sessionId", pidMatch: null }));
-		} else if (pid) {
-			const leaseRows = db
-				.prepare(`SELECT ${LEASE_COLUMNS} FROM leases l LEFT JOIN tasks t ON t.id = l.task_id WHERE l.pid = ?`)
-				.all(pid);
-			for (const row of leaseRows) {
-				const pidMatch = evaluatePidProcStart(row.proc_start, procStart);
-				claims.push(buildClaim(row, "lease", { nowMs, matchedBy: "pid", pidMatch }));
-			}
-			const memberRows = db
-				.prepare(`SELECT ${MEMBER_COLUMNS} FROM task_members m LEFT JOIN tasks t ON t.id = m.task_id WHERE m.pid = ?`)
-				.all(pid);
-			for (const row of memberRows) {
-				const pidMatch = evaluatePidProcStart(row.proc_start, procStart);
-				claims.push(buildClaim(row, "member", { nowMs, matchedBy: "pid", pidMatch }));
-			}
-		}
-		const deduped = sortClaims(dedupe(claims));
-		const visible = opts.includeInactive === true ? deduped : deduped.filter((c) => c.valid === true);
+		const groups = claimGroups(db, targets, nowMs, base.includeInactive);
+		db.exec("COMMIT");
 		return {
 			...base,
 			available: true,
@@ -264,7 +266,7 @@ export function inspectTaskboardClaims(target = {}, opts = {}) {
 			reason: null,
 			schemaVersion: dbVersion,
 			supportedSchemaVersion: SCHEMA_VERSION,
-			claims: visible,
+			groups,
 		};
 	} catch {
 		return unavailable(base, "read-error");
@@ -275,6 +277,27 @@ export function inspectTaskboardClaims(target = {}, opts = {}) {
 			/* ignore */
 		}
 	}
+}
+
+/**
+ * 只读检查任务板数据库并返回契约快照（包含可用性/schema/观测时间/匹配结果）。
+ * 缺库、打不开、坏数据一律 `available:false, status:"unavailable"`（不抛错）；未知更高 schema
+ * 返回 `reason:"unsupported-schema"`，不建表、不写库。
+ *
+ * @param {{sessionId?:string, pid?:number, procStart?:string|null}} [target]
+ * @param {{env?:Record<string,string|undefined>, file?:string, now?:number|(() => number),
+ *   includeInactive?:boolean}} [opts]
+ */
+export function inspectTaskboardClaims(target = {}, opts = {}) {
+	const { groups, ...snapshot } = inspectTargets([target], opts);
+	return { ...snapshot, claims: groups?.[0] ?? [] };
+}
+
+/** Like readTaskboardClaim for each input, in input order, with one observation time and read-only open. */
+export function readTaskboardClaims(targets, opts = {}) {
+	if (!Array.isArray(targets) || !targets.length) return [];
+	const { groups } = inspectTargets(targets, opts);
+	return targets.map((_, index) => groups?.[index]?.[0] ?? null);
 }
 
 /**

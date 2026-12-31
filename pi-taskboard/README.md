@@ -12,7 +12,8 @@ CLI、扩展工具、`/board` 和核心查询只读打开 v9/v10/v11：`list/sho
 
 纯 Node（零宿主 import）：`inspectTaskboardClaims({ sessionId, pid, procStart }, { env, file, now, includeInactive })` 返回快照
 `{ apiVersion, observedAt, available, status, reason, schemaVersion, supportedSchemaVersion, claims }`；
-`listTaskboardClaims(...)` 返回 `claims`（默认只含有效项），`readTaskboardClaim(...)` 返回第一条或 `null`。只读打开
+`listTaskboardClaims(...)` 返回 `claims`（默认只含有效项），`readTaskboardClaim(...)` 返回第一条或 `null`。
+`readTaskboardClaims(targets, opts)` 按输入顺序返回每个目标的第一条或 `null`，同一批共用一次只读连接、版本检查、快照与观测时间；缺库或不支持的版本逐项返回 `null`。只读打开
 `<stateRoot>/board.db`（不建库、不建表、不写库、不触发 reap/续租），来源 `leases` 的 doing/reserved 租约与
 `task_members` 的 doing 成员槽。
 

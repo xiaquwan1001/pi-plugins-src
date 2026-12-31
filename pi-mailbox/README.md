@@ -245,6 +245,7 @@ CLI 的 `reason` 词表与退出码见 `pi-peer-agent` 的 PLAN §2（`cwd_not_a
   结构上带 `kind:"handoff-history"`、`historical:true`、`active:false`、`claimStatus:"historical"`，
   文本明确标成 `[交接历史[:event] @at] title`。它**只供展示**，永不进入 `claimedTask`，也不参与
   `--avoid-claimed` 排除或 `[all-claimed]` 判定。
+- `annotateClaimedTasks` 按会话或 PID + procStart 去重，优先用 `readTaskboardClaims` 一次只读打开任务板。旧版契约没有批量入口时仍逐个查询；批量查询失败时按无认领处理，不逐条重试，也不影响交接历史。
 - 两个来源都是可选只读 peer（纯 Node）：没装来源包、读失败、未知未来 schema、没命中一律 fail-open 为
   无活跃认领（`claimedTask:null`），不抛错也不阻断发送；**后果是可能把消息重投给实际已有工作的会话**，
   调用方需知情。外部脚本可 `import { readClaimedTask, readHandoffContext, annotateClaimedTasks } from "pi-mailbox/tasks"`。
