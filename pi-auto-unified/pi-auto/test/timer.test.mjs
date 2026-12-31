@@ -24,6 +24,27 @@ const entry = (id, extra = {}) => ({
 	...extra,
 });
 
+test("off 后新排的 auto_timer 与 /timer 只落盘；on 后过期件各投一次", async (t) => {
+	const h = createHost({ isIdle: () => false });
+	t.after(() => h.cleanup());
+	await h.boot();
+	await h.callTool("auto_switch", { action: "off" });
+	const result = await h.callTool("auto_timer", { action: "set", after: "50ms", note: "tool-note" });
+	await sleep(150);
+	await h.commands.timer.handler("50ms tui-note", h.ctx);
+	await sleep(150);
+	assert.deepEqual(h.woken(), []);
+	assert.equal(readTimers().length, 2);
+	assert.match(result.content[0].text, /off/);
+	assert.match(h.notifies.at(-1).text, /off/);
+	await h.callTool("auto_switch", { action: "on" });
+	h.units.timer.reconcile();
+	h.units.waker.flush();
+	assert.equal(readTimers().length, 0);
+	const text = h.woken().map(m => m.text).join("\n");
+	for (const note of ["tool-note", "tui-note"]) assert.equal(text.split(note).length, 2);
+});
+
 test("MAX_TIMER_MS 上限 = 7 天", () => {
 	assert.equal(MAX_TIMER_MS, 7 * 86_400_000);
 });

@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { audit, type AutoState, type Waker, type WaitScope } from "pi-auto-core";
-import { bgPruneAudit, timerPruneAudit, waitAdoptedAudit } from "pi-auto-core/policy";
+import { readState, rehydrateState } from "pi-auto-core/state";
+import { bgPruneAudit, timerPruneAudit, waitAdoptedAudit, withWaitingAdoption } from "pi-auto-core/policy";
 import { createTimerUnit } from "./timer/index.ts";
 import { createBgUnit } from "./bg/index.ts";
 
@@ -13,6 +14,8 @@ function alreadyLoaded(kind: "timer" | "bg") {
 }
 
 export function createWaitingUnits(pi: ExtensionAPI, wake: Waker["wake"], state: () => AutoState | undefined, changed: () => void) {
+	// 宿主换实例后先创建单元，session_start 会在 start 前覆盖 pid 状态；只取一次旧快照。
+	let previous = readState();
 	const scope = () => ({ sessionId: state()?.sessionId ?? "unknown", startedAt: state()?.startedAt ?? "" });
 	const receiving = () => state()?.keepAlive !== false;
 	const timer = alreadyLoaded("timer") ? undefined : createTimerUnit(pi, wake, changed, scope, receiving);
@@ -28,10 +31,17 @@ export function createWaitingUnits(pi: ExtensionAPI, wake: Waker["wake"], state:
 			bg?.refresh();
 		},
 		start(reason: string, policy: string, cwd: string) {
+			const prior = previous;
+			previous = state() ?? null;
 			if (policy === "adopt") {
-				const timers = timer?.adoptWaiting(reason) ?? 0;
-				const jobs = bg?.adoptWaiting(reason) ?? 0;
-				const adopted = waitAdoptedAudit(reason, { timers, jobs }, cwd);
+				const target = scope().sessionId;
+				const source = prior && prior.sessionId !== "unknown" && target !== "unknown" && rehydrateState(prior, cwd, target)
+					? prior.sessionId : undefined;
+				const counts = withWaitingAdoption(target, source, () => ({
+					timers: timer?.adoptWaiting(reason) ?? 0,
+					jobs: bg?.adoptWaiting(reason) ?? 0,
+				}));
+				const adopted = waitAdoptedAudit(reason, counts, cwd);
 				if (adopted) audit(adopted);
 			}
 			const timers = timerPruneAudit(timer?.prune() ?? 0, cwd);

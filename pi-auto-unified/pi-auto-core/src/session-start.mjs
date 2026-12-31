@@ -17,18 +17,32 @@ export function sessionStartPolicy(event, ctx) {
 	return { reason, parentSession, policy: inheritPolicyFor(reason, parentSession) };
 }
 
+// 两个 unit 的同步收养口都只传目标 ID。把来源限制在这一段调用栈，
+// 不让后续定时回调、嵌套启动或异常退出沿用旧来源。未包裹的二参 API 保持兼容。
+let adoption;
+export function withWaitingAdoption(target, source, run) {
+	const outer = adoption;
+	adoption = { target, source };
+	try {
+		return run();
+	} finally {
+		adoption = outer;
+	}
+}
+
 /**
- * 收养计划（fork / 交棒 `new`+parentSession）：别的会话的、非显式共享的条目改写成本会话的。
+ * 收养计划（fork / 交棒）：只改写收养范围内的非共享条目。
  * 无候选时 `entries` 原样返回、`ids`/`from` 为空数组（调用方据此跳过写盘与审计）。
  */
 export function planAdoptWaiting(entries, sessionId) {
 	const list = Array.isArray(entries) ? entries : [];
-	const targets = list.filter((e) => e.origin !== "shared" && Boolean(e.sessionId) && e.sessionId !== sessionId);
+	const targets = list.filter((e) => e.origin !== "shared" && Boolean(e.sessionId) && e.sessionId !== sessionId &&
+		(!adoption || (adoption.target === sessionId && adoption.source === e.sessionId)));
 	const ids = [...new Set(targets.map((e) => e.id))];
 	if (!ids.length) return { entries: list, ids: [], from: [] };
-	const matched = new Set(ids);
+	const matched = new Set(targets);
 	return {
-		entries: list.map((e) => (matched.has(e.id) ? { ...e, sessionId } : e)),
+		entries: list.map((e) => (matched.has(e) ? { ...e, sessionId } : e)),
 		ids,
 		from: [...new Set(targets.map((e) => e.sessionId))],
 	};

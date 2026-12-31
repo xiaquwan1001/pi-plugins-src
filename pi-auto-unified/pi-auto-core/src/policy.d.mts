@@ -9,6 +9,8 @@ export interface SessionStartPolicy {
 	policy: InheritPolicy;
 }
 
+/** Restrict synchronous waiting-unit adoption to the direct source; undefined denies adoption. */
+export function withWaitingAdoption<T>(target: string, source: string | undefined, run: () => T): T;
 export interface AdoptWaitingPlan<T> {
 	entries: T[];
 	ids: string[];

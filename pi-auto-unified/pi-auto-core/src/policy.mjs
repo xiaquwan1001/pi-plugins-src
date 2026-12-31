@@ -10,6 +10,7 @@ export {
 	timerAdoptedAudit,
 	timerPruneAudit,
 	waitAdoptedAudit,
+	withWaitingAdoption,
 } from "./session-start.mjs";
 
 /**

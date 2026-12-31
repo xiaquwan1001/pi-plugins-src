@@ -14,6 +14,28 @@ import {
 	waitAdoptedAudit,
 } from "../index.mjs";
 
+import { withWaitingAdoption } from "../src/policy.mjs";
+
+test("收养来源只在同步作用域内有效；嵌套、异常、同 id 的 shared 均不串归属", () => {
+	const entries = [
+		{ id: "x", sessionId: "A" },
+		{ id: "x", sessionId: "B" },
+		{ id: "x", sessionId: "B", origin: "shared" },
+	];
+	const plan = () => planAdoptWaiting(entries, "C");
+	withWaitingAdoption("C", "B", () => {
+		assert.deepEqual(plan().entries.map(e => e.sessionId), ["A", "C", "B"]);
+		assert.throws(() => withWaitingAdoption("C", "A", () => {
+			assert.deepEqual(plan().from, ["A"]);
+			throw new Error("interrupt");
+		}), /interrupt/);
+		assert.deepEqual(plan().from, ["B"]);
+	});
+	assert.equal(withWaitingAdoption("C", undefined, plan).entries, entries);
+	assert.equal(withWaitingAdoption("D", "A", plan).entries, entries);
+	assert.deepEqual(plan().from, ["A", "B"]);
+});
+
 const ctxWith = (parentSession) => ({ sessionManager: { getHeader: () => ({ parentSession }) } });
 
 test("sessionStartPolicy：reason 缺省归一 startup，parentSession 只认非空字符串", () => {

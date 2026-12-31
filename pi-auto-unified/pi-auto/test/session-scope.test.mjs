@@ -1,10 +1,49 @@
 // L3「等待件按会话归属」的会话侧判据（拆分后留在 pi-auto）：换会话回灌 / 开关 / 归属策略矩阵。
-// 计时器与后台命令的归属用例已随 units 迁到 pi-auto-timer/test 与 pi-auto-bg/test。
+// 通过真实入口换实例，后台索引使用测试进程本身，不启动后台命令。
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { inheritPolicyFor } from "../src/units/session/start.ts";
 import { createHost } from "./helpers.mjs";
+import { readJobs, writeJobs } from "../src/units/bg/store.ts";
+import { readTimers } from "../src/units/timer/store.ts";
+
+for (const reason of ["fork", "new"]) {
+	test(`A → /new B → ${reason} C：只收养 B，重复事件不捞 A 或改写 shared`, async (t) => {
+		let h = createHost({ sessionId: "A" });
+		t.after(() => h.cleanup());
+		const add = async (sessionId, shared = false) => {
+			const id = shared ? "shared" : sessionId;
+			await h.callTool("auto_timer", { action: "set", after: "2h", note: id, shared, stack: true });
+			writeJobs([...readJobs(), {
+				id, sessionId, origin: shared ? "shared" : "session", pid: process.pid,
+				cwd: h.ctx.cwd, startedAt: new Date().toISOString(), command: id, rcFile: h.dir + "/no-rc",
+			}]);
+		};
+		await h.boot({ reason: "startup" });
+		await add("A");
+		await add("A", true);
+		await h.shutdown("new");
+		h = createHost({ dir: h.dir, sessionId: "B" });
+		await h.boot({ reason: "new" });
+		await add("B");
+		const parentSession = h.ctx.sessionManager.getSessionFile();
+		await h.shutdown(reason);
+		h = createHost({ dir: h.dir, sessionId: "C", parentSession });
+		const event = { reason, previousSessionFile: parentSession };
+		await h.boot(event);
+		await h.boot(event);
+		const owners = { A: "A", shared: "A", B: "C" };
+		assert.deepEqual({
+			timers: Object.fromEntries(readTimers().map(e => [e.note, e.sessionId])),
+			jobs: Object.fromEntries(readJobs().map(e => [e.id, e.sessionId])),
+		}, { timers: owners, jobs: owners });
+		assert.equal(h.units.timer.count(), 2);
+		assert.equal(h.units.bg.count(), 2);
+		assert.equal(h.audit().match(/"kind":"wait-adopted"/g)?.length, 1);
+		assert.match(h.audit(), /"from":\["B"\]/);
+	});
+}
 
 test("⑪ off 之后 /new 关闭归零、/reload 保留 off（修「off 后 reload 变 on」）", async () => {
 	// 第一段：off 的会话被 /new 换掉 ⇒ 新会话按默认开关（on），预算从 0 起算。
