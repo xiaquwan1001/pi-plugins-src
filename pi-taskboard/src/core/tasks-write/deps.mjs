@@ -1,5 +1,5 @@
 // core/tasks-write/deps.mjs —— 任务依赖增删与环检测。
-import { openDb, withTx } from "../../db.mjs";
+import { openWriteDb, withTx } from "../../db.mjs";
 import { inputError } from "../../errors.mjs";
 import {
 	iso,
@@ -27,7 +27,8 @@ function depCycle(db, taskId, newDep) {
 export function depTask(id, depId, action, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		const result = withTx(db, () => {

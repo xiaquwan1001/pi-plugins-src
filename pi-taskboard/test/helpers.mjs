@@ -16,6 +16,8 @@ export function tempBoard(prefix = "tb-") {
 	delete env.PI_SESSION_FILE;
 	delete env.PI_TASKBOARD_RESERVATION;
 	for (const key of [
+		"PI_TASKBOARD_CALLBACKS",
+		"PI_TASKBOARD_CALLBACK_URL",
 		"PI_TASKBOARD_WORKER",
 		"PI_TASKBOARD_TASK_ID",
 		"PI_TASKBOARD_RUN_ID",

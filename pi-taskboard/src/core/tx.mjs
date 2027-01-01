@@ -3,7 +3,6 @@ import { removeWaitingForSession, writeWaitingForSession } from "pi-auto-core/wa
 
 import { withTx } from "../db.mjs";
 import { syncPointers } from "../pointer.mjs";
-import { enqueueCallbackEventsInTx, hasCallbacks, lastEventId, wakeCallbackWorker } from "./callback.mjs";
 import { creatorSubscription, flushNotifications } from "./notify.mjs";
 import { decorate, hostName, iso, notifyOfTask } from "./state.mjs";
 
@@ -49,26 +48,11 @@ function freshTaskFor(db, result, now) {
 export function runWrite(db, env, time, fn, { draft = false } = {}) {
 	let now;
 	const pending = [];
-	// 回调旁路：写事务内（BEGIN IMMEDIATE 之后）按不可变事件快照落 callback_outbox；
-	// 提交后只做短时限唤醒（spawn 脱离 worker），网络/重试/退避不占用写调用返回路径。
-	// 未配置回调时零额外查询、零 outbox 写入、零审计/零行为变化。
-	const trackingCallbacks = hasCallbacks(env);
 	const result = withTx(db, () => {
 		now = typeof time === "function" ? time() : time;
-		if (!trackingCallbacks) return fn(pending, now);
-		const beforeEventId = lastEventId(db);
-		const inner = fn(pending, now);
-		if (inner && inner.ok !== false) {
-			try {
-				enqueueCallbackEventsInTx(db, { env, now, afterId: beforeEventId });
-			} catch {
-				/* 回调是旁路：落 outbox 失败也不阻断写事务 */
-			}
-		}
-		return inner;
+		return fn(pending, now);
 	});
-	// Registration only: retain the durable task.created snapshot, but do not
-	// wake a sender, refresh pointers or sync a replayed task's waiting marker.
+	// A draft never refreshes pointers or waiting markers.
 	if (draft) return result;
 	if (result && result.ok !== false && pending.length > 0) {
 		const outcomes = flushNotifications(db, { env, now }, pending);
@@ -83,13 +67,6 @@ export function runWrite(db, env, time, fn, { draft = false } = {}) {
 		}
 		const board = result?.board ?? result?.task?.board ?? null;
 		refreshPointers(db, env, now, board ? { board } : {});
-		if (trackingCallbacks) {
-			try {
-				wakeCallbackWorker(db, { env, now });
-			} catch {
-				/* 回调是旁路：唤醒失败不影响主流程，待投递记录留待下次唤醒/恢复 */
-			}
-		}
 	}
 	return result;
 }

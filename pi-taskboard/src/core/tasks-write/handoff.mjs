@@ -1,7 +1,8 @@
 // core/tasks-write/handoff.mjs —— 保留 attempt/进度/锁的原子换手：替换租约与 token，旧绑定立即失效。
 import crypto from "node:crypto";
 
-import { openDb } from "../../db.mjs";
+import { openWriteDb } from "../../db.mjs";
+import { hasMemberInput, retiredMembers } from "../../errors.mjs";
 import { runLeaseWrite } from "../reap.mjs";
 import {
 	iso,
@@ -65,9 +66,11 @@ function handoffInner(db, id, token, input, ctx) {
 }
 
 export function handoffTask(id, token, input = {}, opts = {}) {
+	if (hasMemberInput(input, opts)) return retiredMembers();
 	const env = opts.env ?? process.env;
 	const host = opts.host ?? hostName();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		return runLeaseWrite(db, env, { ...opts, host }, (_pending, now) => handoffInner(db, id, token, input, defaults({

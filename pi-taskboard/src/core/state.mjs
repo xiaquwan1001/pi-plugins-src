@@ -7,7 +7,7 @@ import path from "node:path";
 import { CHECKPOINT_STATUSES, parseCheckpoint, projectNextMarker } from "pi-auto-core/next-marker";
 import { sha256Hex } from "pi-plugin-kit";
 
-import { inputError, stateError } from "../errors.mjs";
+import { inputError, retiredMembers, stateError } from "../errors.mjs";
 import { parseNotifyInput } from "../mailbox.mjs";
 import { nextMarkerDir, realCwd } from "../paths.mjs";
 import { currentReportRef } from "./report.mjs";
@@ -15,9 +15,6 @@ import { WorkerBinding } from "./worker-binding.mjs";
 
 export const STATES = ["new", "todo", "reserved", "doing", "review-required", "blocked", "done", "failed", "cancelled"];
 export const TERMINAL = new Set(["done", "failed", "cancelled"]);
-export const MEMBER_STATES = ["todo", "reserved", "doing", "blocked", "done", "failed", "cancelled"];
-export const MEMBER_TERMINAL = new Set(["done", "failed", "cancelled"]);
-export const MEMBER_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,31}$/;
 export const ROLES = ["worker", "researcher", "reviewer"];
 export const LEVELS = ["p0", "p1", "p2", "p3"];
 export const DEFAULT_LEVEL = "p2";
@@ -34,13 +31,10 @@ export const LIMITS = {
 	constraintCountMax: 16,
 	constraintArgMax: 512,
 	probeCmdMax: 4096,
-	membersMax: 8,
 };
 export const DEFAULT_TTL_SEC = 30 * 60;
 export const DEFAULT_RESERVATION_TTL_MS = 5 * 60 * 1000;
 export const DEFAULT_SPAWN_COOLDOWN_MS = 60 * 1000;
-const RESERVATION_TTL_SEC = 5 * 60;
-const DEAD_PID_GRACE_MS = 5000;
 // 0 = 不限制（默认）；正数才启用全局并发上限。
 const DEFAULT_MAX_PARALLEL = 0;
 
@@ -251,8 +245,8 @@ export function parseLockSpecs(list) {
 	return { locks: [...merged.values()] };
 }
 
-export function appendEvent(db, { now, board, taskId, attempt, event, actor, detail, memberId }) {
-	return db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail, member_id) VALUES (?,?,?,?,?,?,?,?)").run(
+export function appendEvent(db, { now, board, taskId, attempt, event, actor, detail }) {
+	return db.prepare("INSERT INTO events(ts, board, task_id, attempt, event, actor, detail) VALUES (?,?,?,?,?,?,?)").run(
 		iso(now),
 		board ?? null,
 		taskId ?? null,
@@ -260,7 +254,6 @@ export function appendEvent(db, { now, board, taskId, attempt, event, actor, det
 		event,
 		actor ?? null,
 		detail === undefined ? null : JSON.stringify(detail),
-		memberId ?? null,
 	).lastInsertRowid;
 }
 
@@ -299,19 +292,12 @@ export function leaseOf(db, taskId) {
 	return row ? { ...row } : null;
 }
 
-function locksOfTask(db, taskId) {
-	return db
-		.prepare("SELECT resource, amount FROM resource_locks WHERE task_id = ? ORDER BY resource")
-		.all(taskId)
-		.map((r) => ({ resource: r.resource, amount: r.amount }));
-}
-
 export function notifyOfTask(db, taskId) {
 	const row = db.prepare("SELECT session, label FROM task_notify WHERE task_id = ?").get(taskId);
 	return { session: row?.session ?? null, label: row?.label ?? null };
 }
 
-export function memberRows(db, taskId) {
+function memberRows(db, taskId) {
 	return db.prepare("SELECT * FROM task_members WHERE task_id = ? ORDER BY member_id").all(taskId).map((r) => ({ ...r }));
 }
 
@@ -319,7 +305,7 @@ export function hasMembers(db, taskId) {
 	return Boolean(db.prepare("SELECT 1 AS x FROM task_members WHERE task_id = ? LIMIT 1").get(taskId));
 }
 
-export function parseMemberResult(row) {
+function parseMemberResult(row) {
 	if (!row?.result_json) return null;
 	try {
 		const parsed = JSON.parse(row.result_json);
@@ -329,10 +315,11 @@ export function parseMemberResult(row) {
 	}
 }
 
-/** 成员读模型：永不回显 token/last_token/reserve_token（即使 withToken 也剥，本次 token 只在 claim 顶层返回）。 */
-export function decorateMember(row) {
+/** Legacy slots are historical observations only. Never expose their credentials. */
+export function decorateMember(row, now) {
 	if (!row) return undefined;
 	const m = { ...row };
+	if (m.state === "doing" && !(Date.parse(m.expires_at) > now)) m.leaseExpired = true;
 	delete m.token;
 	delete m.last_token;
 	delete m.reserve_token;
@@ -353,7 +340,7 @@ export function membersSummary(db, taskId) {
 		rows,
 		total: rows.length,
 		done: rows.filter((r) => r.state === "done").length,
-		open: rows.filter((r) => !MEMBER_TERMINAL.has(r.state)).length,
+		open: rows.filter((r) => !TERMINAL.has(r.state)).length,
 	};
 }
 
@@ -415,12 +402,12 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 	}
 	const memberSummary = membersSummary(db, t.id);
 	if (memberSummary.total > 0) {
-		// 多方任务：任务级无 lease/reservation；只增量注入 members*，旧单方任务的 JSON 形状不变。
+		t.ready = false;
 		t.is_multi = true;
 		t.members_total = memberSummary.total;
 		t.members_done = memberSummary.done;
 		t.members_open = memberSummary.open;
-		t.members = memberSummary.rows.map(decorateMember);
+		t.members = memberSummary.rows.map(m => decorateMember(m, now));
 	} else {
 		const lease = leaseOf(db, t.id);
 		if (lease) {
@@ -446,7 +433,6 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 	return t;
 }
 
-
 export function checkExpectedVersion(task, raw, { required = false } = {}) {
 	if (raw === undefined || raw === null || raw === "") {
 		return required ? inputError("invalid-expected-version", "expectedVersion is required") : null;
@@ -464,15 +450,14 @@ export function checkExpectedVersion(task, raw, { required = false } = {}) {
 export function requireTask(db, id, { allowReserved = false } = {}) {
 	const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	if (!task) return { error: stateError("task-not-found", `task not found: ${id}`) };
+	if (hasMembers(db, id)) return { error: retiredMembers() };
 	if (task.state === "review-required") return { error: stateError("review-required", "task is frozen; inspect taskboard show before review") };
 	if (!allowReserved && task.state === "reserved") return { error: stateError("task-reserved", "dispatch outstanding; resolve with reap before changing ownership") };
 	return { task };
 }
 
 export function requireLease(db, task, token) {
-	if (hasMembers(db, task.id)) {
-		return { error: stateError("member-required", `task ${task.id} has member slots; pass --member <id>`) };
-	}
+	if (hasMembers(db, task.id)) return { error: retiredMembers() };
 	const lease = db.prepare("SELECT * FROM leases WHERE task_id = ?").get(task.id);
 	// Only a bound worker may use the task's local fence. The live lease must
 	// still agree with both that fence and the task attempt.
@@ -483,28 +468,6 @@ export function requireLease(db, task, token) {
 	if (task.state !== "doing") return { error: stateError("invalid-state", `task ${task.id} is ${task.state}, not doing`) };
 	if (task.attempt !== lease.attempt) return { error: stateError("invalid-token", `stale attempt for task ${task.id}`) };
 	return { lease };
-}
-
-export function requireMember(db, taskId, memberId) {
-	if (!memberId) return { error: inputError("member-required", `task ${taskId} requires --member <id>`) };
-	const row = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(taskId, String(memberId));
-	if (!row) return { error: inputError("member-unknown", `member ${memberId} not found on task ${taskId}`) };
-	return { member: { ...row } };
-}
-
-export function requireMemberLease(db, task, memberId, token) {
-	const found = requireMember(db, task.id, memberId);
-	if (found.error) return found;
-	const member = found.member;
-	if (token && member.token && member.token === token) {
-		if (task.state !== "doing") return { error: stateError("invalid-state", `task ${task.id} is ${task.state}, not doing`) };
-		if (member.state !== "doing") return { error: stateError("invalid-state", `member ${memberId} is ${member.state}, not doing`) };
-		return { member };
-	}
-	if (token && member.last_token === token && (member.state === "done" || member.state === "failed")) {
-		return { error: stateError("invalid-state", `task ${task.id} / member ${memberId} is already ${member.state}`) };
-	}
-	return { error: stateError("invalid-token", `invalid or stale token for member ${memberId} of task ${task.id}`) };
 }
 
 function resourceUsage(db, resource) {
@@ -519,7 +482,10 @@ function lockCapacity(db, resource) {
 
 export function locksAvailable(db, locks) {
 	for (const lock of locks ?? []) {
-		const held = db.prepare("SELECT 1 FROM resource_locks l JOIN tasks t ON t.id=l.task_id WHERE l.resource=? AND t.state='review-required' LIMIT 1").get(lock.resource);
+		// Legacy writers cannot be reaped here. Raising capacity must not bypass their hold.
+		const held = db.prepare(`SELECT 1 FROM resource_locks l JOIN tasks t ON t.id=l.task_id
+			WHERE l.resource=? AND (t.state='review-required' OR EXISTS
+				(SELECT 1 FROM task_members m WHERE m.task_id=l.task_id)) LIMIT 1`).get(lock.resource);
 		const used = resourceUsage(db, lock.resource);
 		const cap = lockCapacity(db, lock.resource);
 		if (held || used + lock.amount > cap) {
@@ -618,7 +584,8 @@ function activeCounts(db, board, excludeTaskId = null) {
 }
 
 export function capacityCheck(db, env, board, excludeTaskId, force) {
-	if (force && !db.prepare("SELECT 1 FROM tasks WHERE state='review-required' LIMIT 1").get()) return null;
+	if (force && !db.prepare("SELECT 1 FROM tasks WHERE state='review-required' LIMIT 1").get() &&
+		!db.prepare("SELECT 1 FROM task_members WHERE state IN ('doing','reserved','review-required') LIMIT 1").get()) return null;
 	const counts = activeCounts(db, board, excludeTaskId);
 	const boardMax = boardMaxParallel(db, board);
 	const globalMax = globalMaxParallel(env);

@@ -1,6 +1,6 @@
 // core/tasks-write/finish.mjs —— 完成/失败/阻塞的终态迁移与验收门禁。
-import { openDb } from "../../db.mjs";
-import { inputError, stateError } from "../../errors.mjs";
+import { openWriteDb } from "../../db.mjs";
+import { hasMemberInput, retiredMembers, inputError, stateError } from "../../errors.mjs";
 import { runLeaseWrite } from "../reap.mjs";
 import {
 	TERMINAL,
@@ -16,7 +16,6 @@ import {
 	checkExpectedVersion,
 } from "../state.mjs";
 import { defaults } from "../tx.mjs";
-import { doneMemberInTx, failMemberInTx, blockMemberInTx } from "./member-run.mjs";
 
 function finishInner(db, id, token, input, ctx, mode, pending = []) {
 	const { now } = ctx;
@@ -122,72 +121,42 @@ function finishInner(db, id, token, input, ctx, mode, pending = []) {
 	return { ok: true, task: decorate(db, fresh, { now }), result };
 }
 
-export function completeTask(id, token, input = {}, opts = {}) {
+function finish(mode, id, token, input, opts) {
+	if (hasMemberInput(input, opts)) return retiredMembers();
 	const env = opts.env ?? process.env;
 	const invalidNotify = validateNotifyOverride(input);
 	if (invalidNotify) return invalidNotify;
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	try {
-		const memberId = opts.member ?? input.member;
 		return runLeaseWrite(db, env, opts, (pending, now) => {
 			const ctx = defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
-			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
-
-				const found = requireTask(db, id);
-				if (found.error) return found.error;
-				const mid = String(memberId).trim();
-				const memberRow = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(id, mid);
-				if (!memberRow) return inputError("member-unknown", `member ${mid} not found on task ${id}`);
-				return doneMemberInTx(db, { id, memberRow: { ...memberRow }, memberId: mid, token, input, ctx, pending });
-			}
-			return finishInner(db, id, token, input, ctx, "done", pending);
+			return finishInner(db, id, token, input, ctx, mode, pending);
 		});
 	} finally {
-		if (own) db.close();
+		if (!opts.db) db.close();
 	}
+}
+
+export function completeTask(id, token, input = {}, opts = {}) {
+	return finish("done", id, token, input, opts);
 }
 
 export function failTask(id, token, input = {}, opts = {}) {
-	const env = opts.env ?? process.env;
-	const invalidNotify = validateNotifyOverride(input);
-	if (invalidNotify) return invalidNotify;
-	const db = opts.db ?? openDb({ env });
-	const own = !opts.db;
-	try {
-		const memberId = opts.member ?? input.member;
-		return runLeaseWrite(db, env, opts, (pending, now) => {
-			const ctx = defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
-			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
-
-				const found = requireTask(db, id);
-				if (found.error) return found.error;
-				const mid = String(memberId).trim();
-				const memberRow = db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(id, mid);
-				if (!memberRow) return inputError("member-unknown", `member ${mid} not found on task ${id}`);
-				return failMemberInTx(db, { id, memberRow: { ...memberRow }, memberId: mid, token, input, ctx, pending });
-			}
-			return finishInner(db, id, token, input, ctx, "fail", pending);
-		});
-	} finally {
-		if (own) db.close();
-	}
+	return finish("fail", id, token, input, opts);
 }
 
 export function blockTask(id, token, input = {}, opts = {}) {
+	if (hasMemberInput(input, opts)) return retiredMembers();
 	const env = opts.env ?? process.env;
 	const invalidNotify = validateNotifyOverride(input);
 	if (invalidNotify) return invalidNotify;
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
-		const memberId = opts.member ?? input.member;
 		return runLeaseWrite(db, env, opts, (pending, now) => {
 			const ctx = defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
-
-			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
-				return blockMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, ctx, pending });
-			}
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
 			const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);

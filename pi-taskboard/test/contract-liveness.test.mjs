@@ -91,6 +91,16 @@ function leaseRow(file, taskId) {
 	return openRead(file, (db) => db.prepare("SELECT * FROM leases WHERE task_id = ?").get(taskId));
 }
 
+// Use v11 rows, not a second implementation of the retired slot writer.
+function legacySlot(file, taskId, memberId, state, session, pid, start, now) {
+	openWrite(file, db => {
+		db.prepare("UPDATE tasks SET state='doing' WHERE id=?").run(taskId);
+		db.prepare(`INSERT INTO task_members(task_id, member_id, cwd, state, session_id, pid, proc_start,
+			token, created_at, updated_at, expires_at, ttl_sec) SELECT id, ?, cwd, ?, ?, ?, ?, ?, created_at,
+			updated_at, ?, 1800 FROM tasks WHERE id=?`).run(memberId, state, session, pid, start, state === "doing" ? crypto.randomUUID() : null, new Date(now + 1800000).toISOString(), taskId);
+	});
+}
+
 function memberRow(file, taskId, memberId) {
 	return openRead(file, (db) =>
 		db.prepare("SELECT * FROM task_members WHERE task_id = ? AND member_id = ?").get(taskId, memberId),
@@ -251,44 +261,10 @@ test("终态、归档、已释放/残留租约、删除任务与已回收/非 do
 	const lingering = mkClaim("残留租约任务", "sid-lingering", 70050, "ps-lingering");
 	openWrite(file, (db) => db.prepare("UPDATE tasks SET state = 'todo' WHERE id = ?").run(lingering.taskId));
 
-	// 成员槽：有效 doing 槽、已回收槽、残留 session 但已非 doing 的槽。
-	const multi = createTask(
-		{ title: "成员任务", cwd: g.cwd, acceptance: "ok", members: [{ id: "w1" }, { id: "w2" }] },
-		{ env: g.env, now },
-	);
-	assert.equal(multi.ok, true);
-	const memberActive = claimTask(
-		{ id: multi.task.id, member: "w1", ttl: "30m", sessionId: "sid-member", owner: "sid-member", pid: 80010, procStart: "ps-member" },
-		{ env: g.env, now: now + 1, host: HOST },
-	);
-	assert.equal(memberActive.ok, true);
-
-	const multiReap = createTask(
-		{ title: "成员回收任务", cwd: g.cwd, acceptance: "ok", members: [{ id: "r1" }] },
-		{ env: g.env, now },
-	);
-	const memberReap = claimTask(
-		{ id: multiReap.task.id, member: "r1", ttl: "1s", sessionId: "sid-member-reap", owner: "sid-member-reap", pid: 80020, procStart: "ps-member-reap" },
-		{ env: g.env, now: now + 1, host: HOST },
-	);
-	assert.equal(memberReap.ok, true);
-	const memberLease = memberRow(file, multiReap.task.id, "r1");
-	assert.equal(Date.parse(memberLease.expires_at), now + 1 + 1000);
-	const reaped = reapExpired({ env: g.env, now: now + 1 + 1000, host: HOST });
-	assert.ok(reaped.reaped.some((r) => r.member_id === "r1"));
-
-	const multiLingering = createTask(
-		{ title: "成员残留槽任务", cwd: g.cwd, acceptance: "ok", members: [{ id: "l1" }] },
-		{ env: g.env, now },
-	);
-	const memberLingering = claimTask(
-		{ id: multiLingering.task.id, member: "l1", ttl: "30m", sessionId: "sid-member-todo", owner: "sid-member-todo", pid: 80030, procStart: "ps-member-todo" },
-		{ env: g.env, now: now + 1, host: HOST },
-	);
-	assert.equal(memberLingering.ok, true);
-	openWrite(file, (db) =>
-		db.prepare("UPDATE task_members SET state = 'todo' WHERE task_id = ? AND member_id = ?").run(multiLingering.task.id, "l1"),
-	);
+	const multi = createTask({ title: "legacy", cwd: g.cwd }, { env: g.env, now });
+	legacySlot(file, multi.task.id, "w1", "doing", "sid-member", 80010, "ps-member", now);
+	legacySlot(file, multi.task.id, "r1", "review-required", "sid-member-reap", 80020, "ps-member-reap", now);
+	legacySlot(file, multi.task.id, "l1", "todo", "sid-member-todo", 80030, "ps-member-todo", now);
 
 	// 删除任务但留下孤立租约：默认不返回，诊断标明 task-deleted（在最后一次 reap 之后模拟，避免源侧顺手清理孤儿租约）。
 	const deleted = mkClaim("删除任务", "sid-deleted", 70060, "ps-deleted");
@@ -349,10 +325,10 @@ test("batch selects exactly the single-read results, even across chunks and PID 
 	const { cwd, env } = board(t);
 	const opts = { env, now: 1000, host: HOST };
 	const { id } = createTask({ cwd, title: "worker" }, opts).task;
-	const team = createTask({ cwd, title: "team", members: [{ id: "slot" }] }, opts).task;
+	const team = createTask({ cwd, title: "team" }, opts).task;
 	const expired = createTask({ cwd, title: "old" }, opts).task;
 	assert.ok(claimTask({ id, sessionId: "A", pid: 91000, procStart: "p1" }, opts).ok);
-	assert.ok(claimTask({ id: team.id, member: "slot", sessionId: "B", pid: 91000, procStart: "p2" }, opts).ok);
+	legacySlot(taskboardDbFile(env), team.id, "slot", "doing", "B", 91000, "p2", opts.now);
 	assert.ok(claimTask({ id: expired.id, sessionId: "C", ttl: "1s" }, opts).ok);
 	const targets = [
 		{ sessionId: "A" }, { sessionId: "B" }, { sessionId: "C" }, { sessionId: "A" }, {},

@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { inChildProcess, procStart } from "pi-plugin-kit";
 import { dbFile } from "../paths.mjs";
-import { openDb } from "../db.mjs";
+import { openWriteDb } from "../db.mjs";
 import { appendEvent, hostName, iso, requireLease } from "./state.mjs";
 import { runWrite } from "./tx.mjs";
 import { WorkerBinding, newWorkerRef, workerBriefPath } from "./worker-binding.mjs";
@@ -41,7 +41,9 @@ async function transfer(source, { brief, model, signal }, env, clock) {
 	const refused = reason => ({ ok: false, reason });
 	let db, child, committed = false;
 	try {
-		db = openDb({ env });
+		const opened = openWriteDb({ env });
+		if (opened.error) return opened.error;
+		db = opened.db;
 		const at = clock();
 		const task = current(db, source, env, at)?.task;
 		if (!task || signal?.aborted) return refused("worker-stale");

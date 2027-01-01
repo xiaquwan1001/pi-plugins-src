@@ -53,7 +53,7 @@ import { WorkerBinding } from "./core/worker-binding.mjs";
 import { callerWorkspace } from "./core/workspace.mjs";
 import { workspaceInbox, formatInbox } from "./core/inbox.mjs";
 import { pointerCommand } from "./pointer.mjs";
-import { envError, inputError } from "./errors.mjs";
+import { hasMemberInput, retiredMembers, envError, inputError } from "./errors.mjs";
 
 const WORKER_ACTIONS = new Set(["heartbeat", "progress", "note", "done", "fail", "block"]);
 const BOOLEAN_FLAGS = new Set([
@@ -223,7 +223,7 @@ function missingOneChar(input, id) {
 
 function bindWorker({ positionals, flags, workerAt }, env, now) {
 	const [cmd, supplied] = positionals;
-	const override = ["token", "force", "member", "session-id", "session-file", "owner", "pid"].some(k => Object.hasOwn(flags, k));
+	const override = ["token", "force", "session-id", "session-file", "owner", "pid"].some(k => Object.hasOwn(flags, k));
 	if (!WORKER_ACTIONS.has(cmd) || override) {
 		return inputError("invalid-worker", "--worker requires a worker action, without token, force or identity overrides");
 	}
@@ -744,6 +744,10 @@ export async function main(argv, opts = {}) {
 	const handler = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
 	if (!handler) return { code: 2, stdout: "", stderr: `unknown command: ${cmd}\n${usage()}\n` };
 	try {
+		if (hasMemberInput(flags)) {
+			const err = retiredMembers();
+			return { code: err.exitCode, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };
+		}
 		if (flags.model !== undefined && !["create", "update", "dispatch"].includes(cmd)) {
 			const err = inputError("invalid-model", "--model is only valid for create, update and dispatch");
 			return { code: 2, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };

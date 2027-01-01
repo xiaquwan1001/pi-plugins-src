@@ -9,6 +9,7 @@ import { Type } from "typebox";
 import * as coreRaw from "../src/core.mjs";
 import * as cliRaw from "../src/cli.mjs";
 import { isBoardQuery } from "../src/core/actions.mjs";
+import { hasMemberInput, retiredMembers } from "../src/errors.mjs";
 import { workspaceInbox, formatInbox } from "../src/core/inbox.mjs";
 import { workerHandoff } from "../src/core/worker-handoff.mjs";
 
@@ -180,6 +181,10 @@ export default function (pi: ExtensionAPI) {
 			const env = process.env;
 			// Let core sample the production clock after acquiring the write lock.
 			const identity = identityOf(ctx);
+			if (hasMemberInput(params)) {
+				const err = retiredMembers();
+				return toolResult(err.message, err, true);
+			}
 			if (params.model !== undefined && !["create", "update", "dispatch"].includes(params.action)) {
 				return toolResult("model is only valid for create, update and dispatch", { ok: false, reason: "invalid-model" }, true);
 			}

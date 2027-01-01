@@ -1,7 +1,7 @@
 // A workspace's outgoing tasks and peer replies. No mailbox reads, replay, or lease renewal.
 import fs from "node:fs";
 import { canonPath, sha256Hex } from "pi-plugin-kit";
-import { openDb, withQueryDb, withRead, withTx } from "../db.mjs";
+import { openWriteDb, withQueryDb, withRead, withTx } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
 import { currentReportRef } from "./report.mjs";
 import { TERMINAL, iso, safeJson } from "./state.mjs";
@@ -149,7 +149,8 @@ export async function workspaceInbox(input, opts = {}) {
 	const scope = { cwd, sessions: workspaceSessions(cwd, env) };
 	const peers = await peerHistory(env);
 	if (ack) {
-		const db = openDb({ env });
+		const { db, error } = openWriteDb({ env });
+		if (error) return error;
 		try {
 			return withTx(db, () => {
 				const row = snapshot(db, scope, peers).find(r => r.receipt === ack);

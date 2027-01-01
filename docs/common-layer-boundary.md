@@ -17,7 +17,7 @@
 | 1 | **在线名册（presence）契约库** | 零 pi / 零插件依赖的纯库；`pi-mailbox`、`pi-peer-agent` 与 `wechat-gateway` 共用，消除双实现 | 只含 `<root>/presence/<pid>.json` 契约、心跳、pid/procStart 判活、labels、GC 判据、原子写；不含 mailbox / pi 会话 / 插件逻辑 |
 | 2 | **会话 JSONL 只读解析层** | 零 pi runtime 依赖的纯解析库；`pi-last-report`、`pi-session-integrity`（只读部分）、`pi-workspace-sync`、`pi-session-rehome` 可共享 | 活跃分支解析、尾部截断/提示、compaction、`.gz`、UTF-8 边界；不含写操作、owner、单写者防护、salvage 安全逻辑 |
 | 3 | **hub ↔ TUI/插件的通用命令桥薄协议** | 只定义通用命令发现/调用/结果/事件流；hub 只展示和调用 TUI 等价命令 | 不定义插件能力 schema、权限模型、per-plugin GUI 逻辑；插件动作、参数形状、失败语义留在插件；不把 handoff/lease/spawn 等业务 API 固化进 hub |
-| 4 | **hub HTTP 传输面复用** | `pi-hub-client` 继续作为传输层唯一实现；`pi-auto-lease` 等直接 `fetch` 收敛到它（`pi-taskboard` 已删除 `pi-hub-client` 依赖，webhook 保持原实现） | 只收口端点解析、鉴权头、JSON 传输、错误信封；失败词表、超时、重试、`pi-auto-lease` 的严格安全门槛留在原包；hub 保持 pi 特化，不要求客户端脱离 pi |
+| 4 | **hub HTTP 传输面复用** | `pi-hub-client` 继续作为传输层唯一实现；`pi-auto-lease` 等直接 `fetch` 收敛到它（`pi-taskboard` 已删除 `pi-hub-client` 依赖并[退役独立 Webhook](../pi-taskboard/README.md#从-015x-升级到-0160)） | 只收口端点解析、鉴权头、JSON 传输、错误信封；失败词表、超时、重试、`pi-auto-lease` 的严格安全门槛留在原包；hub 保持 pi 特化，不要求客户端脱离 pi |
 | 5 | **统一通知出口到 `pi-notify-core`** | 新/改通知路径统一走 `pi-notify-core` | 不再新建第二套通知逻辑；未来出现非 pi 消费方时再拆纯策略与 pi/mailbox 适配 |
 
 暂不抽：

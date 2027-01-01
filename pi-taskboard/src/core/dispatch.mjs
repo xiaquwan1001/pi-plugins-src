@@ -8,9 +8,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { admitWorker } from "./model-admission.mjs";
 import { agentDir, kickoffPointerBody, matchesKickoffModel, notifyTag, parseKickoffModel, procStart, shellQuote } from "pi-plugin-kit";
 
-import { openDb, openQueryDb } from "../db.mjs";
+import { openWriteDb, openQueryDb } from "../db.mjs";
 import { isBoardQuery } from "./actions.mjs";
-import { inputError } from "../errors.mjs";
+import { inputError, retiredMembers } from "../errors.mjs";
 import { logsDir } from "../paths.mjs";
 import { newWorkerRef, workerBriefPath } from "./worker-binding.mjs";
 import { boardAutoDispatch } from "./board.mjs";
@@ -30,6 +30,7 @@ import {
 	appendEvent,
 	waitingOn,
 	leaseOf,
+	hasMembers,
 	decorate,
 	boardEnabled,
 	locksAvailable,
@@ -1022,9 +1023,7 @@ function reserveCandidate(db, {
 		if (task.archived_at) return { ok: false, reason: "task-archived", message: `task ${taskId} is archived` };
 		if (task.board !== board) return { ok: false, reason: "invalid-scope", message: `task ${taskId} is on another board` };
 		if (!boardEnabled(db, task.board)) return { ok: false, reason: "board-disabled", message: `board ${task.board} is disabled` };
-		if (db.prepare("SELECT 1 AS x FROM task_members WHERE task_id = ? LIMIT 1").get(task.id)) {
-			return { ok: false, reason: "member-task-unsupported", message: `task ${task.id} uses member slots; dispatch is single-party only` };
-		}
+		if (hasMembers(db, task.id)) return retiredMembers();
 		const waiting = waitingOn(db, task.id);
 		if (waiting.length > 0) return { ok: false, reason: "deps-unmet", message: `dependencies not done: ${waiting.map((w) => w.id).join(",")}`, waiting };
 		if (task.expires_at && Date.parse(task.expires_at) <= now) {
@@ -1167,7 +1166,7 @@ function recordQueueReasons(db, env, now, updates) {
 	runWrite(db, env, now, () => {
 		for (const [taskId, reason] of entries) {
 			const row = db.prepare("SELECT state, queue_reason FROM tasks WHERE id = ?").get(taskId);
-			if (!row || row.state !== "todo" || row.queue_reason === reason) continue;
+			if (!row || row.state !== "todo" || row.queue_reason === reason || hasMembers(db, taskId)) continue;
 			db.prepare("UPDATE tasks SET queue_reason = ?, updated_at = ?, version = version + 1 WHERE id = ? AND state = 'todo'").run(
 				reason,
 				iso(now),
@@ -1192,7 +1191,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 	const clock = resolveClock(opts);
 	const host = opts.host ?? hostName();
 	const dryRun = isBoardQuery("dispatch", input) || isBoardQuery("dispatch", opts);
-	const { db, error } = dryRun ? openQueryDb(opts) : { db: opts.db ?? openDb({ env }) };
+	const { db, error } = dryRun ? openQueryDb(opts) : openWriteDb({ env, db: opts.db });
 	if (error) return error;
 	const own = !opts.db;
 	try {
@@ -1252,12 +1251,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			const now = clock();
 			if (!dryRun) {
 				const expiredLease = db.prepare("SELECT 1 AS x FROM leases WHERE expires_at <= ? LIMIT 1").get(iso(now));
-				const expiredMember = db
-					.prepare(
-						"SELECT 1 AS x FROM task_members WHERE (state IN ('doing','reserved') AND expires_at IS NOT NULL AND expires_at <= ?) OR (reserve_expires_at IS NOT NULL AND reserve_expires_at <= ?) LIMIT 1",
-					)
-					.get(iso(now), iso(now));
-				if (expiredLease || expiredMember) {
+				if (expiredLease) {
 					const reapedNow = await reapExpired({ env, now, host, db });
 					if (reapedNow?.ok === false) return reapedNow;
 				}

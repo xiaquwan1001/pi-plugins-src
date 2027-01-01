@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { fail } from "./errors.mjs";
+import { envError, fail } from "./errors.mjs";
 import { ensureStateRoot, dbFile } from "./paths.mjs";
 
 export const SCHEMA_VERSION = 11;
@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS task_notify (
 	label TEXT
 );
 
--- 回调不可变 outbox：写事务内落入事件正文/任务快照，提交后由短生命周期 worker 有界投递。
+-- v11 compatibility only. Keep legacy receipts; never enqueue, replay or delete them.
 CREATE TABLE IF NOT EXISTS callback_outbox (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	delivery_id TEXT NOT NULL,
@@ -237,26 +237,53 @@ export function withQueryDb(opts, read) {
 	}
 }
 
-export function openDb({ env = process.env, dbPath } = {}) {
-	if (!dbPath) {
+// An old delivery may still be leased or scheduled for a later retry. Only
+// the previous writer can resolve it. Never log its URL, body or credentials.
+function pendingWebhook(db) {
+	return db.prepare("SELECT 1 FROM callback_outbox WHERE state IN ('pending','sending') LIMIT 1").get()
+		? envError("webhook-pending", "Resolve outstanding Webhook deliveries with the previous writer before upgrading.")
+		: null;
+}
+
+/** All write paths, including implicit renewals and borrowed connections. */
+export function openWriteDb({ env = process.env, db: borrowed, dbPath } = {}) {
+	if (env.PI_TASKBOARD_CALLBACKS?.trim() || env.PI_TASKBOARD_CALLBACK_URL?.trim()) {
+		return { error: envError("webhook-retired", "Drain Webhooks with the previous writer, then unset PI_TASKBOARD_CALLBACKS and PI_TASKBOARD_CALLBACK_URL.") };
+	}
+	if (!borrowed && !dbPath) {
 		ensureStateRoot(env);
 		fs.mkdirSync(path.dirname(dbFile(env)), { recursive: true, mode: 0o700 });
 	}
-	const file = dbPath ?? dbFile(env);
-	const db = new DatabaseSync(file);
-	db.exec("PRAGMA busy_timeout=5000");
-	db.exec("PRAGMA journal_mode=WAL");
-	db.exec("PRAGMA synchronous=NORMAL");
-	db.exec("PRAGMA foreign_keys=ON");
-	const version = db.prepare("PRAGMA user_version").get()?.user_version ?? 0;
-	if (version > SCHEMA_VERSION) {
-		db.close();
-		throw new Error(`unsupported schema version ${version} (want <= ${SCHEMA_VERSION})`);
+	const db = borrowed ?? new DatabaseSync(dbPath ?? dbFile(env));
+	try {
+		if (!borrowed) db.exec("PRAGMA busy_timeout=5000");
+		const version = db.prepare("PRAGMA user_version").get().user_version;
+		if (version > SCHEMA_VERSION) throw new Error(`unsupported schema version ${version} (want <= ${SCHEMA_VERSION})`);
+		// Check before enabling WAL or migrating. v9 has no callback_outbox.
+		if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='callback_outbox'").get()) {
+			const error = pendingWebhook(db);
+			if (error) {
+				if (!borrowed) db.close();
+				return { error };
+			}
+		}
+		if (!borrowed) {
+			db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
+			db.exec(SCHEMA);
+			migrateSchema(db);
+			db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(board, archived_at)");
+			if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+		}
+		return { db };
+	} catch (error) {
+		if (!borrowed) closeDb(db);
+		throw error;
 	}
-	db.exec(SCHEMA);
-	migrateSchema(db);
-	db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(board, archived_at)");
-	if (version !== SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+}
+
+export function openDb(opts) {
+	const { db, error } = openWriteDb(opts);
+	if (error) throw Object.assign(new Error(error.message), error);
 	return db;
 }
 
@@ -307,7 +334,8 @@ export function closeDb(db) {
 export function withTx(db, fn) {
 	db.exec("BEGIN IMMEDIATE");
 	try {
-		const result = fn();
+		// Recheck under the write lock after any wait or external probe.
+		const result = pendingWebhook(db) ?? fn();
 		if (result && result.ok === false) {
 			db.exec("ROLLBACK");
 			return result;

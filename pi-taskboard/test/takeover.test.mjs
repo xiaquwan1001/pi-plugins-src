@@ -141,24 +141,6 @@ test("takeover: retry --force resets doing task to todo; without force still rej
 	assert.equal(showTask(w.id, { env, now: now + 4 }).task.lease, undefined);
 });
 
-test("takeover: member-slot claim --force takes over a doing member slot", (t) => {
-	const { env, cwd } = ctx(t);
-	const now = 60_000;
-	const created = createTask({ title: "multi", cwd, members: [{ id: "a" }] }, { env, now });
-	const first = claimTask({ id: created.task.id, member: "a", sessionId: "worker", owner: "worker" }, { env, now: now + 1 });
-	assert.equal(first.ok, true);
-	const plain = claimTask({ id: created.task.id, member: "a", sessionId: "parent", owner: "parent" }, { env, now: now + 2 });
-	assert.equal(plain.ok, false);
-	assert.equal(plain.reason, "member-not-ready");
-	const taken = claimTask({ id: created.task.id, member: "a", sessionId: "parent", owner: "parent", force: true }, { env, now: now + 3 });
-	assert.equal(taken.ok, true);
-	assert.notEqual(taken.token, first.token);
-	assert.equal(taken.member.owner, "parent");
-	assert.equal(heartbeatTask(created.task.id, first.token, { env, now: now + 4, member: "a" }).ok, false);
-	const ev = showTask(created.task.id, { env, now: now + 5 }).events.filter((e) => e.event === "member.claim").at(-1);
-	assert.equal(ev.detail.takeover.previousOwner, "worker");
-});
-
 test("takeover: CLI done/claim/release/retry --force flows", (t) => {
 	const { env, cwd } = ctx(t);
 	const created = cli(env, ["create", "cli stuck", "--cwd", cwd, "--acceptance", "true", "--json"]);

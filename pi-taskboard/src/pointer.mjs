@@ -13,7 +13,7 @@ import path from "node:path";
 
 import { agentDir, writeFileAtomic } from "pi-plugin-kit";
 
-import { openDb, openQueryDb } from "./db.mjs";
+import { openWriteDb, openQueryDb } from "./db.mjs";
 import { isBoardQuery } from "./core/actions.mjs";
 import { ensureStateRoot, stateRoot } from "./paths.mjs";
 
@@ -88,7 +88,7 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 	const staleOf = (r) => !terminal(r) && r.expires_at && r.expires_at <= nowIso;
 	const overdueOf = (r) => !terminal(r) && r.due_at && r.due_at <= nowIso;
 	const readyOf = (r) =>
-		r.state === "todo" && !r.archived_at && waitingOn(db, r.id, stateById).length === 0 && !staleOf(r);
+		r.state === "todo" && !r.archived_at && !memberStats.has(r.id) && waitingOn(db, r.id, stateById).length === 0 && !staleOf(r);
 	const sortKey = (a, b) =>
 		Number(b.priority) - Number(a.priority) ||
 		levelRank(a.level) - levelRank(b.level) ||
@@ -179,7 +179,7 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 }
 
 /** 只替换 BEGIN/END 标记块；块外内容逐字节不动。文件缺失则新建（带标题头）。 */
-export function upsertPointerContent(existing, block, { file } = {}) {
+export function upsertPointerContent(existing, block) {
 	const begin = existing?.indexOf(POINTER_BEGIN) ?? -1;
 	const end = existing?.indexOf(POINTER_END) ?? -1;
 	if (existing !== null && existing !== undefined && begin >= 0 && end > begin) {
@@ -315,7 +315,7 @@ export function migrateLegacyPointers(db, { env = process.env, board = null } = 
  * check 与磁盘逐字节比对（文件缺失/未生成也算漂移），ok:false + exitCode:1。
  */
 export function pointerCommand({ env = process.env, now = Date.now(), board = null, file = null, recent = 10, mode = "write", db: dbOpt = null } = {}) {
-	const { db, error } = isBoardQuery("index", { mode }) ? openQueryDb({ env, db: dbOpt }) : { db: dbOpt ?? openDb({ env }) };
+	const { db, error } = isBoardQuery("index", { mode }) ? openQueryDb({ env, db: dbOpt }) : openWriteDb({ env, db: dbOpt });
 	if (error) return error;
 	const own = !dbOpt;
 	try {
@@ -345,7 +345,7 @@ export function pointerCommand({ env = process.env, now = Date.now(), board = nu
 		if (before !== null && ((before.includes(POINTER_BEGIN) && !before.includes(POINTER_END)) || (before.includes(POINTER_END) && !before.includes(POINTER_BEGIN)) || (before.includes(POINTER_BEGIN) && before.indexOf(POINTER_END) < before.indexOf(POINTER_BEGIN)))) {
 			return { ok: false, reason: "pointer-malformed", exitCode: 1, message: `${target} has malformed taskboard-pointer markers (BEGIN/END mismatch); fix markers manually`, file: target };
 		}
-		const after = upsertPointerContent(before, block, { file: target });
+		const after = upsertPointerContent(before, block);
 		const changed = before !== after;
 		if (mode === "check") {
 			if (!changed) return { ok: true, file: target, board: scopeBoard, changed: false, bytes: Buffer.byteLength(after, "utf8") };

@@ -7,7 +7,7 @@
 把「这个任务需要哪些受限资源」声明成可选项，`dispatch` / `claim` 时检测不通过就**不派发**：
 
 - 自动派发（`dispatch`，以及手动 `claim --cwd/--board`）：跳过约束不满足的任务（留在 `todo` 并记 `queue_reason=resource-blocked`），继续找下一个可派发任务；
-- 显式领取（`claim <id>` / `claim <id> --member`）：返回 `resource-blocked`（exit 3）并带探测明细；
+- 显式领取（`claim <id>`）：返回 `resource-blocked`（exit 3）并带探测明细；
 - `list --dispatchable` / `check <id>`：只读预检，给调度方/父会话用。
 
 > 资源约束是**外部可用性预检**，不替代真正的占用：任务跑起来后仍应使用 `mem-slot run` / `dev-lease run` /
@@ -57,7 +57,7 @@ taskboard update <id> --require ""             # 清空约束
 可用环境变量覆盖二进制路径：`PI_TASKBOARD_BUILD_SLOT_BIN`、`PI_TASKBOARD_MEM_SLOT_BIN`、`PI_TASKBOARD_DEV_LEASE_BIN`。
 内置工具缺失/输出不可解析/超时一律 **fail-closed**（不派发）。裸 `device` 需要支持 `serial` 的调度器，不退回全局占用。预检不设置 worker 的目标；任务中的 `dev-lease run -s <目标>` 应与约束一致。共享读、UI 等可并行任务不要用整机空闲作为硬前置。
 
-### 3. 项目注册探针（统一协议）
+### 3. 项目注册探针（兼容保留）
 
 ```bash
 taskboard probe set cargo --cwd . --timeout 3s \
@@ -80,11 +80,11 @@ taskboard probe rm cargo --cwd .
 
 ### 4. 派发/查询语义
 
-- `dispatch`：候选逐个评约束，不通过则跳过并留在 `todo` + `queue_reason=resource-blocked`（不写 lease/lock）；单方任务派发，成员槽任务不自动派发。
-- `claim --cwd/--board`（含成员槽自动发现）：逐个候选评约束，不通过的跳过并留在 `todo`（不写 lease/lock）；
+- `dispatch`：候选逐个评约束，不通过则跳过并留在 `todo` + `queue_reason=resource-blocked`（不写 lease/lock）；只派发单执行者任务。
+- `claim --cwd/--board`（跳过旧成员槽任务）：逐个候选评约束，不通过的跳过并留在 `todo`（不写 lease/lock）；
   若最终全被资源约束挡住，返回 `resource-blocked` + `blocked[]` 明细（而不是 `no-ready`）。
-- `claim <id>` / `claim <id> --member <m>`：约束不满足返回 `resource-blocked`（exit 3）+ `constraints[]` 明细。
-- `--force`：显式越权跳过约束预检（与 stale/capacity 的 force 语义一致）。
+- `claim <id>`：约束不满足返回 `resource-blocked`（exit 3）+ `constraints[]` 明细。
+- `--force`：显式越权跳过约束预检；不允许改写旧成员槽，也不能绕过待核销或旧成员槽所持的锁。
 - `check <id>`：对单任务求值，满足 exit 0，不满足 exit 3 `resource-blocked`。
 - `list --dispatchable`：只返回 ready、无活跃 spawn cooldown、锁可用且当前约束全通过的任务（附 `queue_reason` 与 `constraint_check`）。
 

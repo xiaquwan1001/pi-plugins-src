@@ -1,6 +1,6 @@
 // core/tasks-write/progress.mjs —— 进度/检查点/备注更新。
-import { openDb } from "../../db.mjs";
-import { inputError } from "../../errors.mjs";
+import { openWriteDb } from "../../db.mjs";
+import { hasMemberInput, retiredMembers, inputError } from "../../errors.mjs";
 import { runLeaseWrite } from "../reap.mjs";
 import {
 	iso,
@@ -12,7 +12,6 @@ import {
 	checkExpectedVersion,
 } from "../state.mjs";
 import { defaults } from "../tx.mjs";
-import { progressMemberInTx } from "./member-run.mjs";
 
 function progressInner(db, id, token, input, ctx) {
 	const { now } = ctx;
@@ -57,16 +56,13 @@ function progressInner(db, id, token, input, ctx) {
 }
 
 export function progressTask(id, token, input = {}, opts = {}) {
+	if (hasMemberInput(input, opts)) return retiredMembers();
 	const env = opts.env ?? process.env;
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
-		const memberId = opts.member ?? input.member;
-		return runLeaseWrite(db, env, opts, (pending, now) => {
-
-			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
-				return progressMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
-			}
+		return runLeaseWrite(db, env, opts, (_, now) => {
 			return progressInner(db, id, token, input, defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion }));
 		});
 	} finally {

@@ -1,18 +1,16 @@
 // Revoke expired leases atomically. A detached worker or an ambiguous spawn
 // can outlive its lease: never free its locks based on a timeout alone.
-import { openDb } from "../db.mjs";
+import { openWriteDb } from "../db.mjs";
 import { stateError } from "../errors.mjs";
-import { appendEvent, checkExpectedVersion, decorate, hostName, iso, resolveClock } from "./state.mjs";
+import { appendEvent, checkExpectedVersion, decorate, hasMembers, hostName, iso, resolveClock } from "./state.mjs";
 import { freezeWriters, localWriterGone } from "./review.mjs";
 import { runWrite } from "./tx.mjs";
 
 const DEAD_PID_GRACE_MS = 5000;
 
 function expiry(row, now, host) {
-	const reserved = row.state === "reserved";
-	const deadline = reserved ? row.reserve_expires_at : row.expires_at;
-	if (!(Date.parse(deadline) > now)) return "expired";
-	if (!reserved && (!row.dispatch_state || (["spawned", "resumed"].includes(row.dispatch_state) && row.transport === "headless")) &&
+	if (!(Date.parse(row.expires_at) > now)) return "expired";
+	if ((!row.dispatch_state || (["spawned", "resumed"].includes(row.dispatch_state) && row.transport === "headless")) &&
 		now - Date.parse(row.claimed_at) > DEAD_PID_GRACE_MS && localWriterGone(row, host)) return "pid-gone";
 }
 
@@ -45,26 +43,10 @@ export function reapInTx(db, { now, host, actor = "reap", notifications, force =
 			db.prepare("DELETE FROM leases WHERE task_id=?").run(lease.task_id);
 			continue;
 		}
+		if (hasMembers(db, task.id)) continue;
 		const reason = expiry(lease, now, host) ?? (force && lease.dispatch_state === "unknown" ? "force" : null);
 		if (!reason) continue;
 		reaped.push(reapLeaseInTx(db, task, lease, { now, host, actor, notifications, reason }));
-	}
-	// Member slots share a single lock set. Fence the group together, including
-	// siblings still working: none may release those locks by finishing late.
-	const groups = new Map();
-	for (const row of db.prepare("SELECT * FROM task_members WHERE state IN ('doing','reserved') ORDER BY task_id, member_id").all()) {
-		if (!groups.has(row.task_id)) groups.set(row.task_id, []);
-		groups.get(row.task_id).push(row);
-	}
-	for (const [id, rows] of groups) {
-		const index = rows.findIndex(row => expiry(row, now, host));
-		if (index < 0) continue;
-		const member = rows[index];
-		const reason = Date.parse(member.expires_at) > now && member.state === "doing" ? "pid-gone" : "expired";
-		const task = db.prepare("SELECT * FROM tasks WHERE id=?").get(id);
-		if (!task || !["doing", "reserved"].includes(task.state)) continue;
-		const hold = freezeWriters(db, task, rows, { now, actor, reason, notifications });
-		reaped.push({ ...hold, member_id: member.member_id });
 	}
 	return reaped;
 }
@@ -72,11 +54,13 @@ export function reapInTx(db, { now, host, actor = "reap", notifications, force =
 export function reclaimTask(id, opts = {}) {
 	const env = opts.env ?? process.env;
 	const host = opts.host ?? hostName();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	try {
 		return runWrite(db, env, resolveClock(opts), (pending, now) => {
 			const task = db.prepare("SELECT * FROM tasks WHERE id=?").get(id);
 			if (!task) return stateError("task-not-found", `task not found: ${id}`);
+			if (hasMembers(db, id)) return stateError("members-retired", "Legacy member leases are read-only");
 			const versionErr = checkExpectedVersion(task, opts.expectedVersion, { required: true });
 			if (versionErr) return versionErr;
 			const lease = db.prepare("SELECT * FROM leases WHERE task_id=?").get(id);
@@ -115,7 +99,8 @@ export function runLeaseWrite(db, env, opts, write) {
 export function reapExpired(opts = {}) {
 	const env = opts.env ?? process.env;
 	const host = opts.host ?? hostName();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	try {
 		return runWrite(db, env, resolveClock(opts), (pending, now) => ({
 			ok: true, reaped: reapInTx(db, { now, host, notifications: pending, force: opts.force === true }),

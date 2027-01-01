@@ -265,20 +265,6 @@ test("constraints: named probe registry, exit codes/JSON, env passthrough, timeo
 	assert.equal(checkTask(created.task.id, { env }).constraints[0].reason.includes("unknown resource probe"), true);
 });
 
-test("constraints: member-slot claim also enforces task constraints", (t) => {
-	const { env, cwd } = ctx(t);
-	const now = 5000;
-	const multi = createTask({ title: "multi", cwd, constraints: ["nosuch"], members: [{ id: "w1" }] }, { env, now });
-	const blocked = claimTask({ id: multi.task.id, member: "w1" }, { env, now });
-	assert.equal(blocked.ok, false);
-	assert.equal(blocked.reason, "resource-blocked");
-	// 自动 claim 需要 cwd 才走 pickMemberSlot
-	const auto = claimTask({ cwd }, { env, now });
-	assert.equal(auto.ok, false);
-	assert.equal(auto.reason, "resource-blocked");
-	assert.equal(auto.blocked[0].member, "w1");
-});
-
 test("constraints: CLI create --require / check / probe set-list-rm / list --dispatchable", (t) => {
 	const { env, cwd, dir } = ctx(t);
 	setupBudgetBins({ env, dir });

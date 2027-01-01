@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseKickoffModel } from "pi-plugin-kit";
 
-import { openDb } from "../../db.mjs";
-import { inputError, stateError } from "../../errors.mjs";
+import { openWriteDb } from "../../db.mjs";
+import { hasMemberInput, retiredMembers, inputError, stateError } from "../../errors.mjs";
 import { normalizeNotifySession, parseNotifyInput } from "../../mailbox.mjs";
 import { realCwd } from "../../paths.mjs";
 import {
@@ -24,19 +24,9 @@ import {
 	notifyOfTask,
 	decorate,
 	depsOf,
-	memberRows,
+	hasMembers,
 } from "../state.mjs";
-import { validateMembers, mergeLocks } from "../members.mjs";
 import { defaults, runWrite } from "../tx.mjs";
-
-function canonicalMembers(list) {
-	return [...list].sort((a, b) => String(a.id).localeCompare(String(b.id))).map((m) => ({ id: m.id, cwd: m.cwd, role: m.role, acceptance: m.acceptance ?? "", maxAttempts: Number(m.maxAttempts) }));
-}
-
-function membersSame(db, taskId, members) {
-	const existing = memberRows(db, taskId).map((r) => ({ id: r.member_id, cwd: r.cwd, role: r.role, acceptance: r.acceptance ?? "", maxAttempts: Number(r.max_attempts) }));
-	return JSON.stringify(canonicalMembers(existing)) === JSON.stringify(canonicalMembers(members));
-}
 
 function createTaskInner(db, input, ctx) {
 	const { now, env } = ctx;
@@ -140,17 +130,7 @@ function createTaskInner(db, input, ctx) {
 	if (!Number.isInteger(maxAttemptsRaw) || maxAttemptsRaw < 1 || maxAttemptsRaw > 20) {
 		return inputError("invalid-max-attempts", "maxAttempts must be 1..20");
 	}
-	const membersParsed = validateMembers(input.members, {
-		taskCwd: cwd,
-		defaultRole: "worker",
-		defaultMaxAttempts: maxAttemptsRaw,
-	});
-	if (membersParsed.error) {
-		return membersParsed.lockError ? inputError("invalid-lock", membersParsed.error) : inputError("invalid-member", membersParsed.error);
-	}
-	const members = membersParsed.members;
-	if (model && members.length) return inputError("invalid-model", "member tasks do not support dispatch models");
-	const finalLocks = mergeLocks(locksParsed.locks, membersParsed.locks);
+	const finalLocks = locksParsed.locks;
 	const state = input.draft === true ? "new" : "todo";
 	const idemKey = input.key ? String(input.key) : null;
 	if (idemKey) {
@@ -159,7 +139,6 @@ function createTaskInner(db, input, ctx) {
 			const sameLocks = JSON.stringify(parseLocksJson(existing.locks_json)) === JSON.stringify(finalLocks);
 			const sameConstraints = JSON.stringify(parseConstraintsJson(existing.constraints_json)) === JSON.stringify(finalConstraints);
 			const sameDeps = JSON.stringify(depsOf(db, existing.id)) === JSON.stringify([...deps].sort());
-			const sameMembers = membersSame(db, existing.id, members);
 			const existingNotify = notifyOfTask(db, existing.id);
 			const sameNotify = existingNotify.session === notify.session && existingNotify.label === notify.label;
 			const same =
@@ -175,7 +154,7 @@ function createTaskInner(db, input, ctx) {
 				sameLocks &&
 				sameConstraints &&
 				sameDeps &&
-				sameMembers &&
+				!hasMembers(db, existing.id) &&
 				sameNotify;
 			if (!same) return stateError("idem-conflict", `idempotency key ${idemKey} already used with different payload`, { taskId: existing.id });
 			return { ok: true, idempotent_replay: true, task: decorate(db, existing, { now }) };
@@ -215,12 +194,6 @@ function createTaskInner(db, input, ctx) {
 		JSON.stringify(finalConstraints),
 	);
 	for (const d of deps) db.prepare("INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES (?,?)").run(id, d);
-	for (const m of members) {
-		db.prepare(
-			`INSERT INTO task_members(task_id, member_id, cwd, role, acceptance, state, max_attempts, created_at, updated_at, version)
-			 VALUES (?,?,?,?,?,'todo',?,?,?,0)`,
-		).run(id, m.id, m.cwd, m.role, m.acceptance, m.maxAttempts, iso(now), iso(now));
-	}
 	if (notify.session || notify.label) {
 		db.prepare("INSERT INTO task_notify(task_id, session, label) VALUES (?,?,?)").run(id, notify.session ?? null, notify.label ?? null);
 	}
@@ -240,7 +213,6 @@ function createTaskInner(db, input, ctx) {
 			locks: finalLocks,
 			...(finalConstraints.length ? { constraints: finalConstraints } : {}),
 			level,
-			...(members.length ? { members: members.map((m) => ({ id: m.id, cwd: m.cwd, role: m.role })) } : {}),
 			...(acceptance ? { hasAcceptance: true } : {}),
 			...(dueAt ? { dueAt } : {}),
 			...(expiresAt ? { expiresAt } : {}),
@@ -254,9 +226,11 @@ function createTaskInner(db, input, ctx) {
 }
 
 export function createTask(input, opts = {}) {
+	if (hasMemberInput(input, opts)) return retiredMembers();
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		return runWrite(db, env, now, () => createTaskInner(db, input, defaults({ env, now })), { draft: input.draft === true });

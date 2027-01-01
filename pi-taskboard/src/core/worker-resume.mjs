@@ -4,9 +4,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { canonPath, procStart } from "pi-plugin-kit";
-import { openDb } from "../db.mjs";
+import { openWriteDb } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
-import { appendEvent, boardEnabled, decorate, hostName, iso, latestReview, parseCheckpointsJson, resolveClock } from "./state.mjs";
+import { appendEvent, boardEnabled, decorate, hasMembers, hostName, iso, latestReview, parseCheckpointsJson, resolveClock } from "./state.mjs";
 import { runWrite } from "./tx.mjs";
 import { localWriterGone } from "./review.mjs";
 import { newWorkerRef, sessionFileMatches, workerBriefPath } from "./worker-binding.mjs";
@@ -94,13 +94,15 @@ export function resumeTask(id, input = {}, opts = {}) {
 		return stateError("host-required", "resume requires the live Pi host identity from the same session (/board resume <id> --event N)");
 	}
 	const hostname = opts.host ?? hostName();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	let briefPath = null;
 	try {
 		const result = runWrite(db, env, clock, (_, now) => {
 			const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 			if (!task) return stateError("task-not-found", `task not found: ${id}`);
+			if (hasMembers(db, id)) return stateError("members-retired", "Legacy member sessions are read-only");
 			if (task.archived_at) return stateError("not-frozen", `task ${id} is archived`);
 			if (task.state !== "review-required") {
 				return stateError("not-frozen", `task ${id} is ${task.state}, not review-required`);

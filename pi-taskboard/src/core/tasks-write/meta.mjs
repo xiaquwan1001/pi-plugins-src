@@ -1,7 +1,7 @@
 // core/tasks-write/meta.mjs —— 元数据更新与已完成任务轮回归档。
 import { parseKickoffModel } from "pi-plugin-kit";
-import { openDb, withTx } from "../../db.mjs";
-import { inputError, stateError } from "../../errors.mjs";
+import { openWriteDb, withTx } from "../../db.mjs";
+import { hasMemberInput, retiredMembers, inputError, stateError } from "../../errors.mjs";
 import {
 	LIMITS,
 	iso,
@@ -12,14 +12,15 @@ import {
 	appendEvent,
 	decorate,
 	requireTask,
-	hasMembers,
 } from "../state.mjs";
 import { refreshPointers } from "../tx.mjs";
 
 export function updateTask(id, input = {}, opts = {}) {
+	if (hasMemberInput(input, opts)) return retiredMembers();
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		const result = withTx(db, () => {
@@ -33,7 +34,6 @@ export function updateTask(id, input = {}, opts = {}) {
 				if (!["new", "todo", "blocked", "failed"].includes(found.task.state)) {
 					return stateError("invalid-state", "model can only change before a dispatch or retry");
 				}
-				if (hasMembers(db, id)) return inputError("invalid-model", "member tasks do not support dispatch models");
 				if (input.model !== "none" && !parseKickoffModel(input.model)) {
 					return inputError("invalid-model", "expected exact provider/model ID or none");
 				}
@@ -118,7 +118,8 @@ export function updateTask(id, input = {}, opts = {}) {
 export function rotateTasks(input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	const hasKeep = input.keep !== undefined && input.keep !== null && input.keep !== "";
 	const hasOlder = (input.olderThan !== undefined && input.olderThan !== null && input.olderThan !== "") || (input.olderThanDays !== undefined && input.olderThanDays !== null && input.olderThanDays !== "");
@@ -144,7 +145,7 @@ export function rotateTasks(input = {}, opts = {}) {
 			// 防御跨项目泄露：缺 board/cwd 时绝不轮转全库各板。
 			if (!board) return inputError("invalid-scope", "rotate requires --cwd or --board (refusing to rotate all boards)");
 			const args = [];
-			let sql = "SELECT * FROM tasks WHERE archived_at IS NULL AND state IN ('done','failed','cancelled')";
+			let sql = "SELECT * FROM tasks WHERE archived_at IS NULL AND state IN ('done','failed','cancelled') AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id=tasks.id)";
 			if (board) {
 				sql += " AND board = ?";
 				args.push(board);

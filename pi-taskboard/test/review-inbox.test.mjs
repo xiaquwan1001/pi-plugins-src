@@ -80,16 +80,16 @@ test("freeze notifies once, ack keeps locks, and both review and another freeze 
 	}
 });
 
-test("a frozen group gets one label notification; failure does not retry or unfreeze", async t => {
+test("a frozen task gets one label notification; failure does not retry or unfreeze", async t => {
 	const { create, at, inbox, fake } = fixture(t);
 	fake.setSendExit(3);
-	const id = create({ members: [{ id: "a" }, { id: "b" }], notifyLabel: "lane:L1" });
-	for (const member of ["a", "b"]) assert.ok(claimTask({ id, member, ttl: "1s" }, at(100)).ok);
+	const id = create({ locks: ["shared"], notifyLabel: "lane:L1" });
+	assert.ok(claimTask({ id, ttl: "1s" }, at(100)).ok);
 	const result = reapExpired(at(1100));
 	assert.equal(result.reaped.length, 1);
 	assert.equal(result.notifications[0].ok, false);
 	assert.deepEqual(reapExpired(at(1101)).reaped, []);
-	assert.equal(showTask(id, at(1102)).task.review.writers.length, 2);
+	assert.equal(showTask(id, at(1102)).task.review.writers.length, 1);
 	assert.equal((await inbox()).items[0].delivery, "failed");
 	assert.equal(fake.sends().length, 1);
 	assert.equal(argValue(fake.sends()[0], "--to"), "lane:L1");

@@ -7,22 +7,17 @@ export function formatTaskTag({ task, token }) {
 
 export function formatClaimText(result) {
 	const t = result.task;
-	const memberTag = result.memberId ? ` member=${result.memberId}` : "";
 	const lines = [
-		`${formatTaskTag({ task: t, token: result.token })}${memberTag}`,
-		`id: ${t.id}  state: ${t.state}  attempt: ${result.attempt}/${result.memberId ? result.member?.max_attempts ?? t.max_attempts : t.max_attempts}  ttl: ${result.ttlSec}s`,
+		formatTaskTag({ task: t, token: result.token }),
+		`id: ${t.id}  state: ${t.state}  attempt: ${result.attempt}/${t.max_attempts}  ttl: ${result.ttlSec}s`,
 		`board: ${t.board}  cwd: ${t.cwd}  role: ${t.role}`,
 		`title: ${t.title}`,
 	];
-	if (result.memberId) {
-		lines.push(`member: ${result.memberId}  cwd: ${result.member?.cwd ?? t.cwd}  role: ${result.member?.role ?? t.role}`);
-	}
 	if (t.acceptance) lines.push(`acceptance: ${t.acceptance}`);
 	if (t.spec) lines.push("spec:", t.spec);
 	if (Array.isArray(t.locks) && t.locks.length) lines.push(`locks: ${t.locks.map((l) => `${l.resource}:${l.amount}`).join(", ")}`);
 	if (Array.isArray(t.constraints) && t.constraints.length) lines.push(`constraints: ${t.constraints.join(", ")}`);
-	const memberFlag = result.memberId ? ` --member ${result.memberId}` : "";
-	lines.push(`next: taskboard progress/done/heartbeat ${t.id}${memberFlag} --token ${result.token}`);
+	lines.push(`next: taskboard progress/done/heartbeat ${t.id} --token ${result.token}`);
 	return lines.join("\n");
 }
 
@@ -40,7 +35,7 @@ export function formatListText(result) {
 			t.leaseExpired ? "EXPIRED: review pending" : null,
 			t.queue_reason ? `queued:${t.queue_reason}` : null,
 			!TERMINAL.has(t.state) && !String(t.acceptance ?? "").trim() ? "NO_ACCEPTANCE" : null,
-			t.is_multi ? `members ${t.members_done}/${t.members_total}` : null,
+			t.is_multi ? `read-only members ${t.members_done}/${t.members_total}` : null,
 		]
 			.filter(Boolean)
 			.join(",");
@@ -69,10 +64,10 @@ export function formatShowText(result) {
 	if (t.progress_note) lines.push(`progress_note: ${t.progress_note.replace(/\n/g, " ⏎ ")}`);
 	if (Array.isArray(t.checkpoints) && t.checkpoints.length) lines.push(`checkpoints: ${t.checkpoints.map((c) => `${c.id}=${c.status}`).join(", ")}`);
 	if (t.is_multi) {
-		lines.push(`members: ${t.members_done}/${t.members_total} done  open=${t.members_open}`);
+		lines.push(`members (read-only; use previous writer): ${t.members_done}/${t.members_total} done  open=${t.members_open}`);
 		for (const m of t.members ?? []) {
 			lines.push(
-				`  - ${m.member_id} state=${m.state} attempt=${m.attempt}/${m.max_attempts} progress=${m.progress}% cwd=${m.cwd}${m.gate ? ` gate=${m.gate}` : ""}${m.needs ? ` needs=${m.needs}` : ""}`,
+				`  - ${m.member_id} state=${m.state}${m.leaseExpired ? " (expired)" : ""} attempt=${m.attempt}/${m.max_attempts} progress=${m.progress}% cwd=${m.cwd}${m.gate ? ` gate=${m.gate}` : ""}${m.needs ? ` needs=${m.needs}` : ""}`,
 			);
 		}
 	}
@@ -106,8 +101,7 @@ export function formatShowText(result) {
 
 export function formatResultText(result) {
 	if (!result.ok) return `${result.reason}: ${result.message}`;
-	const member = result.member?.member_id ? ` member=${result.member.member_id}` : "";
-	return `${result.task.state} ${result.task.id} attempt=${result.task.attempt}${member}${result.idempotent_replay ? " (replay)" : ""}`;
+	return `${result.task.state} ${result.task.id} attempt=${result.task.attempt}${result.idempotent_replay ? " (replay)" : ""}`;
 }
 
 

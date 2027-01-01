@@ -28,6 +28,7 @@ test("expiry independently fences a live writer, its resources and slot even whe
 	assert.equal(shown.state, "review-required");
 	assert.equal(shown.lease, undefined);
 	assert.equal(shown.review.writers[0].sessionId, "old");
+	assert.equal(shown.review.writers[0].memberId, null);
 	assert.equal(JSON.stringify(shown).includes(token), false);
 	assert.deepEqual(board.reapExpired({ ...past, force: true }).reaped, []);
 	const forced = { ...past, force: true };
@@ -70,19 +71,6 @@ test("manual review requires evidence of exit and the exact event, not a recycle
 	assert.equal(board.reapExpired(at(2200)).reaped.length, 1);
 	assert.equal(board.reviewTask(id, check, at(2201)).reason, "stale-review");
 	assert.equal(board.listResources(at(2202)).resources[0].holders.length, 1);
-});
-
-test("expired member cannot be renewed or let siblings release shared locks", t => {
-	const { at, create } = fixture(t);
-	const { id } = create("members", { members: [{ id: "a" }, { id: "b" }], locks: ["team"] });
-	const a = board.claimTask({ id, member: "a", sessionId: "A", ttl: "1s" }, at(200));
-	const b = board.claimTask({ id, member: "b", sessionId: "B", ttl: "1m" }, at(300));
-	assert.ok(a.ok && b.ok);
-	assert.equal(board.touchSessionLeases("A", at(1200)).renewed, 0);
-	assert.equal(board.completeTask(id, b.token, { member: "b", summary: "done" }, at(1200)).ok, false);
-	assert.equal(board.touchSessionLeases("B", at(1201)).renewed, 0);
-	assert.equal(board.showTask(id, at(1202)).task.review.writers.length, 2);
-	assert.equal(board.listResources(at(1202)).resources[0].holders.length, 1);
 });
 
 test("dispatcher cannot refresh a reservation; a concurrent reap wins over a late successful spawn", async t => {

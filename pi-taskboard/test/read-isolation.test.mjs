@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
 import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import extension from "../extensions/pi-taskboard.ts";
 import { autoDispatchAfterWrite, boardAutoDispatch, claimTask, createTask, setBoardConfig, setResourceProbe } from "../src/core.mjs";
+import { withTx } from "../src/db.mjs";
 import { cli, tempBoard, writeFakeMailbox } from "./helpers.mjs";
 
 function setup(t) {
@@ -18,7 +17,7 @@ function setup(t) {
 	const external = path.join(cwd, "external");
 	const fake = path.join(g.dir, "fake");
 	fs.writeFileSync(fake, '#!/bin/sh\necho spawn >> "$TEST_EFFECTS"\nexit 1\n', { mode: 0o700 });
-	Object.assign(env, { TEST_EFFECTS: external, PI_TASKBOARD_PEER_AGENT_BIN: fake, PI_TASKBOARD_PI_BIN: fake, PI_TASKBOARD_CALLBACK_WAKE: "0" });
+	Object.assign(env, { TEST_EFFECTS: external, PI_TASKBOARD_PEER_AGENT_BIN: fake, PI_TASKBOARD_PI_BIN: fake });
 	const mailbox = writeFakeMailbox(g);
 	const saved = process.env;
 	process.env = env;
@@ -46,13 +45,11 @@ function setup(t) {
 	return { ...g, file, run, noEffects };
 }
 
-function seed(g) {
+function seed(g, now = 1000) {
 	const { env, cwd } = g;
 	const task = createTask({ cwd, title: "held", locks: ["repo"] }, { env }).task;
 	const { id, board } = task;
-	assert.ok(claimTask({ id, sessionId: "reader" }, { env, now: 1000 }).ok);
-	const memberTask = createTask({ cwd, title: "members", members: [{ id: "one" }] }, { env }).task;
-	assert.ok(claimTask({ id: memberTask.id, member: "one", sessionId: "reader" }, { env, now: 1000 }).ok);
+	assert.ok(claimTask({ id, sessionId: "reader" }, { env, now }).ok);
 	const ready = createTask({ cwd, title: "ready", constraints: ["sentinel"] }, { env }).task;
 	assert.ok(setResourceProbe("sentinel", { board, cmd: 'echo probe >> "$TEST_EFFECTS"' }, { env }).ok);
 	assert.ok(setBoardConfig(board, { autoDispatch: true }, { env }).ok);
@@ -97,10 +94,9 @@ for (const entry of ["cli", "tool", "board"]) {
 		const { id } = seed(g);
 		const db = new DatabaseSync(g.file, { readOnly: true });
 		t.after(() => db.close());
-		const held = () => db.prepare(`SELECT task_id, heartbeat_at, expires_at FROM leases
-			UNION ALL SELECT task_id, heartbeat_at, expires_at FROM task_members WHERE state='doing'`).all();
+		const held = () => db.prepare("SELECT task_id, heartbeat_at, expires_at FROM leases").all();
 		const before = held();
-		assert.equal(before.length, 2);
+		assert.equal(before.length, 1);
 		assert.equal(before[0].task_id, id);
 		const last = db.prepare("SELECT MAX(id) AS n FROM events").get().n;
 		for (const replay of [false, true]) {
@@ -167,7 +163,7 @@ for (const version of [9, 10, 11, 99]) {
 				else assert.equal(result.ok, true, label);
 				if (params.dispatchable) assert.deepEqual(result.tasks.map(r => r.id), [ready.id]);
 				if (params.dryRun) assert.deepEqual(result.wouldDispatch.map(r => r.taskId), [ready.id]);
-				if (params.action === "inbox") assert.equal(result.total, 3);
+				if (params.action === "inbox") assert.equal(result.total, 2);
 			}
 		}
 		assert.equal(db.prepare("PRAGMA user_version").get().user_version, version);
@@ -176,22 +172,83 @@ for (const version of [9, 10, 11, 99]) {
 	});
 }
 
-test("draft keeps a durable create event but cannot wake a callback sender, including on replay", async t => {
+test("retired options fail before implicit renewal, new events, callbacks or dispatch", async t => {
 	const g = setup(t);
-	seed(g);
-	const spawn = t.mock.method(childProcess, "spawn", () => { throw new Error("unexpected spawn"); });
-	syncBuiltinESMExports();
-	t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
-	g.env.PI_TASKBOARD_CALLBACK_URL = "http://127.0.0.1:9/fake";
-	g.env.PI_TASKBOARD_CALLBACK_WAKE = "1";
-	for (const replay of [false, true]) {
-		const result = await g.run.tool(null, { action: "create", title: "idea", draft: true, key: "note" });
-		assert.equal(result.idempotent_replay, replay);
-		assert.equal(spawn.mock.callCount(), 0);
-	}
+	const { id } = seed(g, Date.now());
 	const db = new DatabaseSync(g.file, { readOnly: true });
 	t.after(() => db.close());
-	assert.equal(db.prepare("SELECT count(*) AS n FROM callback_outbox WHERE state='pending' AND raw_event='create'").get().n, 1);
+	const revision = () => db.prepare("PRAGMA data_version").get().data_version;
+	const before = revision();
+	for (const run of Object.values(g.run)) {
+		assert.equal((await run("create idea --members=[]", { action: "create", title: "idea", members: [] })).reason, "members-retired");
+		assert.equal((await run("done " + id + " --force --summary ok --member one", { action: "done", id, force: true, summary: "ok", member: "one" })).reason, "members-retired");
+		for (const key of ["PI_TASKBOARD_CALLBACK_URL", "PI_TASKBOARD_CALLBACKS"]) {
+			g.env[key] = "not-for-output";
+			const result = await run("create idea", { action: "create", title: "idea" });
+			assert.equal(result.reason, "webhook-retired");
+			assert.ok(!JSON.stringify(result).includes(g.env[key]));
+			assert.ok((await run("show " + id, { action: "show", id })).ok);
+			delete g.env[key];
+		}
+	}
+	assert.equal(revision(), before);
+	g.noEffects();
+});
+
+test("retired destinations block creation before opening a missing database", async t => {
+	const g = setup(t);
+	g.env.PI_TASKBOARD_CALLBACKS = "[]";
+	for (const run of Object.values(g.run)) {
+		const result = await run("create idea", { action: "create", title: "idea" });
+		assert.equal(result.reason, "webhook-retired");
+		assert.equal(result.exitCode, 4);
+		assert.ok((await run("list", { action: "list" })).ok);
+	}
+	assert.equal(fs.existsSync(g.env.PI_TASKBOARD_STATE), false);
+	g.noEffects();
+});
+
+test("pending and leased Webhooks block all writers before migration; historical rows stay intact", async t => {
+	const g = setup(t);
+	const { board, id } = seed(g, Date.now());
+	const db = new DatabaseSync(g.file);
+	t.after(() => db.close());
+	db.exec(`ALTER TABLE tasks DROP COLUMN model; PRAGMA user_version=10;
+		INSERT INTO callback_outbox(delivery_id,event_id,raw_event,callback_event,target_label,target_url,
+			timeout_ms,max_attempts,retry_backoff_ms,body,created_at,updated_at)
+		VALUES ('old',1,'done','task.done','private-target','https://private-target.invalid',1,1,1,'private-body','','')`);
+	const snapshot = () => db.prepare("SELECT * FROM callback_outbox").all();
+	for (const state of ["pending", "sending"]) {
+		db.prepare("UPDATE callback_outbox SET state=?, next_attempt_at=?, lease_until=?").run(state, Date.now() + 60000, Date.now() + 60000);
+		const before = snapshot();
+		const rev = db.prepare("PRAGMA data_version").get().data_version;
+		for (const run of Object.values(g.run)) {
+			for (const [args, input] of [
+				["config " + board + " --max-parallel 3", { action: "config", board, maxParallel: 3 }],
+				["create idea", { action: "create", title: "idea" }],
+				["index --write", { action: "index", mode: "write" }],
+				["dispatch", { action: "dispatch" }],
+			]) {
+				const result = await run(args, input);
+				assert.equal(result.reason, "webhook-pending", args);
+				assert.equal(result.exitCode, 4);
+				assert.doesNotMatch(JSON.stringify(result), /private-/);
+			}
+			assert.ok((await run("show " + id, { action: "show", id })).ok);
+		}
+		assert.equal(setBoardConfig(board, { maxParallel: 3 }, { env: g.env, db }).reason, "webhook-pending");
+		assert.equal(withTx(db, () => assert.fail("missed pending delivery")).reason, "webhook-pending");
+		assert.deepEqual(snapshot(), before);
+		assert.equal(db.prepare("PRAGMA user_version").get().user_version, 10);
+		assert.equal(db.prepare("PRAGMA data_version").get().data_version, rev);
+	}
+	for (const state of ["sent", "failed"]) {
+		db.prepare("UPDATE callback_outbox SET state=?").run(state);
+		const before = snapshot();
+		assert.ok(g.run.cli("create history --draft").ok);
+		assert.deepEqual(snapshot(), before);
+	}
+	assert.equal(db.prepare("PRAGMA user_version").get().user_version, 11);
 	g.noEffects();
 });
 

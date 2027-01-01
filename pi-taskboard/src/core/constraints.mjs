@@ -4,9 +4,8 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 
-import { openDb, withQueryDb, withRead, withTx } from "../db.mjs";
+import { openWriteDb, withQueryDb, withRead, withTx } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
-import { realCwd } from "../paths.mjs";
 import { iso, boardForCwd, parseConstraintsJson, splitConstraint, resolveClock, LIMITS } from "./state.mjs";
 
 const DEFAULT_PROBE_TIMEOUT_MS = 3000;
@@ -45,7 +44,8 @@ function resolveScope(input = {}) {
 export function setResourceProbe(name, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		return withTx(db, () => {
@@ -81,7 +81,8 @@ export function listResourceProbes(input = {}, opts = {}) {
 
 export function removeResourceProbe(name, input = {}, opts = {}) {
 	const env = opts.env ?? process.env;
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		return withTx(db, () => {

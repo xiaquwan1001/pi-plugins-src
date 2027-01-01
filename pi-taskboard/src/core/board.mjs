@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { procStart } from "pi-plugin-kit";
 
-import { openDb, withQueryDb, withRead, withTx } from "../db.mjs";
+import { openWriteDb, withQueryDb, withRead, withTx } from "../db.mjs";
 import { inputError } from "../errors.mjs";
 import { realCwd } from "../paths.mjs";
 import {
@@ -20,8 +20,6 @@ import {
 	nextMarkerFor,
 	membersSummary,
 	decorateMember,
-	hasMembers,
-	boardEnabled,
 	resolveClock,
 	parseSpawnCooldown,
 } from "./state.mjs";
@@ -42,7 +40,8 @@ export function setBoardConfig(board, input = {}, opts = {}) {
 	if (isBoardQuery("config", input)) return withQueryDb(opts, db => boardConfig(db, board));
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		const result = withTx(db, () => {
@@ -102,7 +101,8 @@ export function boardAutoDispatch(board, opts = {}) {
 
 export function setResourceCapacity(resource, capacity, opts = {}) {
 	const env = opts.env ?? process.env;
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		return withTx(db, () => {
@@ -157,16 +157,16 @@ export function brief(opts = {}) {
 				: null;
 			const all = db?.prepare("SELECT * FROM tasks").all() ?? [];
 			// Project overdue rights separately without mutating a read-only board.
-			const expired = new Set(db?.prepare(`SELECT task_id FROM leases WHERE expires_at <= ?
-				UNION SELECT task_id FROM task_members WHERE state='doing' AND expires_at <= ?`).all(iso(now), iso(now)).map(r => r.task_id) ?? []);
+			const expired = new Set(db?.prepare("SELECT task_id FROM leases WHERE expires_at <= ?").all(iso(now)).map(r => r.task_id) ?? []);
+			const legacy = new Set();
+			const slotTaskIdsAtFocus = new Set();
+			for (const m of db?.prepare("SELECT task_id, cwd, state, expires_at FROM task_members").all() ?? []) {
+				legacy.add(m.task_id);
+				if (m.state === "doing" && !(Date.parse(m.expires_at) > now)) expired.add(m.task_id);
+				if (focus && !opts.board && m.cwd === focus) slotTaskIdsAtFocus.add(m.task_id);
+			}
 			for (const row of all) {
 				if (expired.has(row.id) && ["doing", "reserved"].includes(row.state)) row.state = "expired";
-			}
-			const slotTaskIdsAtFocus = new Set();
-			if (db && focus && !opts.board) {
-				for (const s of db.prepare("SELECT DISTINCT task_id FROM task_members WHERE cwd = ?").all(focus)) {
-					slotTaskIdsAtFocus.add(s.task_id);
-				}
 			}
 			const rows = board
 				? all.filter((r) => r.board === board || slotTaskIdsAtFocus.has(r.id))
@@ -174,53 +174,25 @@ export function brief(opts = {}) {
 			const active = rows.filter((r) => !r.archived_at);
 			const counts = {};
 			for (const r of active) counts[r.state] = (counts[r.state] ?? 0) + 1;
-			const stateById = new Map(rows.map((r) => [r.id, r.state]));
 			const nowIso = iso(now);
 			const notTerminal = (r) => !TERMINAL.has(r.state);
 			const readyRows = active
 				.filter(
 					(r) =>
 						r.state === "todo" &&
-						!hasMembers(db, r.id) &&
+						!legacy.has(r.id) &&
 						waitingOn(db, r.id).length === 0 &&
 						!parseSpawnCooldown(r.queue_reason, now) &&
 						!(r.expires_at && r.expires_at <= nowIso),
 				)
 				.sort((a, b) => Number(b.priority) - Number(a.priority) || (LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level)) || Number(a.seq) - Number(b.seq));
-			// 成员槽：本仓（或本 board）可领取的 todo 槽计入 ready（按槽计；任务 doing 时兄弟槽也可领）。
-			const localFocus = opts.board ? null : focus;
-			const slotCandidates = db
-				?.prepare(
-					`SELECT m.task_id AS task_id, m.member_id AS member_id, m.cwd AS cwd, t.board AS board, t.priority AS priority, t.level AS level, t.seq AS seq, t.expires_at AS expires_at
-					 FROM task_members m JOIN tasks t ON t.id = m.task_id
-					 WHERE m.state = 'todo' AND t.state IN ('todo','doing') AND t.archived_at IS NULL`,
-				)
-				.all()
-				.filter((s) => {
-					if (board && s.board !== board && !slotTaskIdsAtFocus.has(s.task_id)) return false;
-					if (localFocus && s.cwd !== localFocus) return false;
-					if (!boardEnabled(db, s.board)) return false;
-					if (s.expires_at && s.expires_at <= nowIso) return false;
-					if (waitingOn(db, s.task_id).length > 0) return false;
-					return true;
-				})
-				.sort(
-					(a, b) =>
-						Number(b.priority) - Number(a.priority) ||
-						LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) ||
-						Number(a.seq) - Number(b.seq) ||
-						String(a.member_id).localeCompare(String(b.member_id)),
-				) ?? [];
-			const readyCount = readyRows.length + slotCandidates.length;
-			const nextSlot = slotCandidates[0]
-				? db.prepare("SELECT * FROM tasks WHERE id = ?").get(slotCandidates[0].task_id)
-				: null;
+			const readyCount = readyRows.length;
 			const overdue = active.filter((r) => notTerminal(r) && r.due_at && r.due_at <= nowIso);
 			const stale = active.filter((r) => notTerminal(r) && r.expires_at && r.expires_at <= nowIso);
 			const blockedRows = active.filter((r) => r.state === "blocked");
 			const queued = [];
 			for (const r of active) {
-				if (TERMINAL.has(r.state) || r.state === "new" || r.state === "blocked" || hasMembers(db, r.id)) continue;
+				if (TERMINAL.has(r.state) || r.state === "new" || r.state === "blocked" || legacy.has(r.id)) continue;
 				let reason = null;
 				if (r.state === "reserved") reason = "reserved";
 				else if (r.queue_reason) reason = String(r.queue_reason);
@@ -233,7 +205,7 @@ export function brief(opts = {}) {
 			const archived = rows.length - active.length;
 			const parts = [...STATES, "expired"].filter((s) => counts[s]).map((s) => `${s}=${counts[s]}`);
 			const total = active.length;
-			const nextTask = readyRows[0] ?? nextSlot;
+			const nextTask = readyRows[0];
 			const line =
 				`taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyCount}` +
 				`${nextTask ? ` next=${nextTask.id}` : ""}` +
@@ -251,7 +223,6 @@ export function brief(opts = {}) {
 							level: nextTask.level,
 							priority: nextTask.priority,
 							acceptance: nextTask.acceptance ?? "",
-							...(slotCandidates[0] && !readyRows[0] ? { memberId: slotCandidates[0].member_id } : {}),
 						}
 					: null,
 				overdue: overdue.map((r) => ({ id: r.id, due_at: r.due_at, level: r.level, title: r.title })),
@@ -277,13 +248,13 @@ export function brief(opts = {}) {
 							needs: r.needs ?? null,
 							checkpoints: parseCheckpointsJson(r.checkpoints_json),
 						};
-						const summary = membersSummary(db, r.id);
-						if (summary.total > 0) {
+						if (legacy.has(r.id)) {
+							const summary = membersSummary(db, r.id);
 							entry.is_multi = true;
 							entry.members_total = summary.total;
 							entry.members_done = summary.done;
 							entry.members_open = summary.open;
-							entry.members = summary.rows.map(decorateMember);
+							entry.members = summary.rows.map(m => decorateMember(m, now));
 						}
 						return entry;
 					}),
@@ -299,7 +270,8 @@ export function touchSessionLeases(sessionId, opts = {}) {
 	if (!sessionId) return { ok: true, renewed: 0 };
 	const env = opts.env ?? process.env;
 	const clock = resolveClock(opts);
-	const db = opts.db ?? openDb({ env });
+	const { db, error } = openWriteDb({ env, db: opts.db });
+	if (error) return error;
 	const own = !opts.db;
 	try {
 		return withTx(db, () => {
@@ -310,6 +282,7 @@ export function touchSessionLeases(sessionId, opts = {}) {
 			const proc = identity.procStart ?? (pid === process.pid ? procStart(process.pid) : undefined);
 			const leases = db.prepare(`SELECT l.* FROM leases l JOIN tasks t ON t.id=l.task_id
 				WHERE l.session_id=? AND t.state='doing' AND t.archived_at IS NULL AND l.attempt=t.attempt AND l.token=t.last_token
+				AND NOT EXISTS (SELECT 1 FROM task_members m WHERE m.task_id=t.id)
 				AND (l.dispatch_state IS NULL OR (l.dispatch_state IN ('spawned','resumed') AND l.run_id=l.session_id))`).all(sessionId);
 			let renewed = 0;
 			for (const lease of leases) {
@@ -324,18 +297,6 @@ export function touchSessionLeases(sessionId, opts = {}) {
 				if (!(Date.parse(lease.expires_at) > now)) continue;
 				const expires = iso(now + Number(lease.ttl_sec) * 1000);
 				db.prepare("UPDATE leases SET heartbeat_at = ?, expires_at = ? WHERE task_id = ?").run(iso(now), expires, lease.task_id);
-				renewed += 1;
-			}
-			const members = db.prepare("SELECT m.* FROM task_members m JOIN tasks t ON t.id=m.task_id WHERE m.session_id=? AND m.state='doing' AND m.token IS NOT NULL AND t.state='doing' AND t.archived_at IS NULL").all(sessionId);
-			for (const member of members) {
-				if (!(Date.parse(member.expires_at) > now)) continue;
-				const expires = iso(now + Number(member.ttl_sec || 1800) * 1000);
-				db.prepare("UPDATE task_members SET heartbeat_at = ?, expires_at = ? WHERE task_id = ? AND member_id = ?").run(
-					iso(now),
-					expires,
-					member.task_id,
-					member.member_id,
-				);
 				renewed += 1;
 			}
 			return { ok: true, renewed };
