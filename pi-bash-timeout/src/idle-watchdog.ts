@@ -183,8 +183,7 @@ export function formatIdleWarnText(info: IdleWatchdogInfo): string {
 export function formatIdleKillText(info: IdleWatchdogInfo): string {
 	return (
 		`\n${IDLE_KILL_PREFIX}: 连续无输出达到 ${secText(info.idleTimeoutSec)}，已终止命令并清理进程组（exit ${IDLE_EXIT_CODE}）。` +
-		`这是 idle 看门狗（不是墙钟 timeout）：不要盲目重跑，先确认是否卡住；确需更长静默期调 ` +
-		`PI_BASH_IDLE_TIMEOUT_SEC（0=关闭）或改用 auto_bg({action:"run", command, timeout:"12h"})。\n`
+		`这是 idle 看门狗（不是墙钟 timeout）：不要盲目重跑，先检查现场。静默长任务请显式指定 timeout 或在命令首行单写 #pi:long。\n`
 	);
 }
 
@@ -192,8 +191,7 @@ export function formatIdleKillText(info: IdleWatchdogInfo): string {
 export function formatIdleRecoveryNote(): string {
 	return (
 		"[bash-timeout] 本次 bash 调用因连续无输出达到 idle 阈值被终止（idle 看门狗，不是墙钟 timeout；进程组已清理；exit " +
-		`${IDLE_EXIT_CODE}）。不要盲目重跑：先看现场确认是否卡住；确需更长静默期调整 PI_BASH_IDLE_TIMEOUT_SEC` +
-		"（0=关闭）或改用 auto_bg。"
+		`${IDLE_EXIT_CODE}）。不要盲目重跑：先检查现场和日志。静默长任务显式指定 timeout 或在命令首行单写 #pi:long，只按总时限终止。`
 	);
 }
 

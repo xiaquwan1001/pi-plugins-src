@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import type { BashTimeoutConfig, Env } from "./config.ts";
-import { formatTimeoutNote, resolvePolicy, shortCommand } from "./policy.ts";
+import { formatTimeoutNote, hasDeclaredTimeout, resolvePolicy, shortCommand } from "./policy.ts";
 import type { PolicyAuditEvent } from "./policy.ts";
 import { IDLE_EXIT_CODE, withIdleWatchdog } from "./idle-watchdog.ts";
 import type { IdleEventInfo, IdleLimits, WatchdogClock } from "./idle-watchdog.ts";
@@ -35,6 +35,8 @@ export function resolveShellPath(settings: unknown): string | undefined {
 export interface UserBashOperationsOptions {
 	/** 底层执行器（扩展传 `createLocalBashOperations()`；测试可注入假的）。 */
 	base: BashOperations;
+	/** 宿主加 shellCommandPrefix 前的用户命令，用于识别首行 #pi:long。 */
+	originalCommand?: string;
 	resolveConfig: () => BashTimeoutConfig;
 	env?: Env;
 	onAudit?: (event: PolicyAuditEvent) => void;
@@ -50,7 +52,12 @@ export function createUserBashOperations(options: UserBashOperationsOptions): Ba
 		exec: async (command, cwd, execOptions) => {
 			const config = options.resolveConfig();
 			const env = options.env ?? process.env;
-			const verdict = resolvePolicy({ command, timeout: execOptions.timeout, env, config });
+			const verdict = resolvePolicy({
+				command: options.originalCommand ?? command,
+				timeout: execOptions.timeout,
+				env,
+				config,
+			});
 			for (const event of verdict.auditEvents) {
 				options.onAudit?.({ ...event, via: "user_bash", command: shortCommand(command) });
 			}
@@ -73,7 +80,7 @@ export function createUserBashOperations(options: UserBashOperationsOptions): Ba
 					via: "user_bash",
 					outer,
 					onData: originalOnData,
-					limits: options.resolveIdle?.(),
+					limits: hasDeclaredTimeout(verdict) ? undefined : options.resolveIdle?.(),
 					clock: options.clock,
 					onAudit: options.onAudit,
 					onEvent: options.onIdleEvent,

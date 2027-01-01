@@ -3,7 +3,9 @@
 给 pi 的 `bash` 调用加**两层兜底**：
 
 - **阶段 1（硬超时保底）**：模型不传 `timeout` 或传坏值时注入默认上限，显式传得过大时压到硬上限；同时覆盖 codemode 内嵌 `tools.bash()`（阶段 0 实测走同一个 `tool_call`）和用户 `!`/`!!` 命令（`user_bash` operations 补 timeout 兜底）。
-- **阶段 2（无输出静默看门狗）**：`bash` 调用连续无输出达到阈值时先警告一次、到点终止并清理进程组；默认 `PI_BASH_IDLE_TIMEOUT_SEC=600`（10min）、`PI_BASH_WARN_BEFORE_SEC=60`。`idle=0` 或 `PI_BASH_TIMEOUT_OFF=1` 时**不覆写 bash**（只保留阶段 1）。
+- **阶段 2（无输出静默看门狗）**：只对未指定有效 `timeout` 且未选 long 档的命令，在连续无输出时先警告一次、到点终止并清理进程组；默认 `PI_BASH_IDLE_TIMEOUT_SEC=600`（10min）、`PI_BASH_WARN_BEFORE_SEC=60`。`idle=0` 或 `PI_BASH_TIMEOUT_OFF=1` 时**不覆写 bash**（只保留阶段 1）。
+
+静默长任务可直接传 `timeout: 2400`（40 分钟），即使连续 10 分钟没有输出也不会被提前终止。也可以在命令首行单写 `#pi:long`，下一行写命令。两种方式都不需要心跳输出，仍受 `maxSec` 和手动取消约束。
 
 ## 行为（真源）
 
@@ -22,7 +24,8 @@
 
 ### 阶段 2：idle 看门狗
 
-- **启用条件**：`idleTimeoutSec > 0` 且 `off=false`。启动时（`session_start`）用 `createBashToolDefinition(cwd, { operations: 包了 idle 看门狗的 local operations })` + `pi.registerTool(...)` **覆写 `bash` 恰好一次**（保留内置 schema / description / `promptSnippet` / `promptGuidelines` / 渲染）。`idle=0` 或 `PI_BASH_TIMEOUT_OFF=1` ⇒ 不覆写，继续用宿主内置 bash。
+- **逐次判定**：有效的显式 `timeout`（含压到 `maxSec` 的情况）、`#pi:long` 或 `PI_BASH_LONG=1` 只计总时长，不产生 idle 警告或终止。工具按 `sessionId + toolCallId` 查注入前的决策，不按秒数猜测；显式传 `1800` 与默认注入 `1800` 不同。`!`/`!!` 从添加 `shellCommandPrefix` 前的原始命令识别标记。
+- **注册条件**：`idleTimeoutSec > 0` 且 `off=false`。启动时（`session_start`）用 `createBashToolDefinition` + `pi.registerTool(...)` **覆写 `bash` 恰好一次**（保留内置 schema / description / `promptSnippet` / `promptGuidelines` / 渲染）。`idle=0` 或 `PI_BASH_TIMEOUT_OFF=1` ⇒ 不覆写，继续用宿主内置 bash。
 - **活动定义**：只有 `operations.exec` 的 `onData`（stdout/stderr 任意输出）算活动；每次输出只更新时间戳，不重建计时器（高频输出不会抖动）。宿主 `executeBashWithOperations` 调 `exec` **不传 timeout**，idle 计时基于 `onData`，并在 `finally` 清理。
 - **警告一次**：距上次输出达到 `idleTimeoutSec - warnBeforeSec` 时向输出流写一行 `[pi-bash-timeout] idle-warn ...` 并审计 `bash-idle-warn`；同一段静默期只警告一次。`warnBeforeSec` 解析后保证 `≤ idleTimeoutSec/2`（`idle=0` 时为 0）。
 - **到点终止**：静默达到 `idleTimeoutSec` 时向输出流写 `[pi-bash-timeout] idle-kill ...`、审计 `bash-idle-kill`（`exitCode:137`）、abort 合并后的 `AbortController`，由原生 `createLocalBashOperations` 的 abort 路径 `killProcessTree` 杀进程组。operations 返回 `{exitCode:137}`。
@@ -53,7 +56,7 @@
 | `PI_BASH_TIMEOUT_DEFAULT_SEC` | `1800`（30min） | 未设/坏 timeout 时注入的默认硬上限 |
 | `PI_BASH_TIMEOUT_MAX_SEC` | `21600`（6h） | 任何显式 timeout 的硬上限（也约束 default/long 档） |
 | `PI_BASH_TIMEOUT_LONG_SEC` | `14400`（4h） | `#pi:long` / `PI_BASH_LONG=1` 档 |
-| `PI_BASH_IDLE_TIMEOUT_SEC` | `600`（10min） | 无输出静默看门狗阈值；`0` = 关闭看门狗（不覆写 `bash`）；`off=1` 时同样不启用 |
+| `PI_BASH_IDLE_TIMEOUT_SEC` | `600`（10min） | 默认档的无输出静默看门狗阈值；`0` = 关闭看门狗（不覆写 `bash`）；`off=1` 时同样不启用 |
 | `PI_BASH_WARN_BEFORE_SEC` | `60` | idle 到点前多少秒先警告一次；解析后 `≤ idle/2`，`0` = 不警告，`idle=0` 时强制归零 |
 | `PI_BASH_TIMEOUT_OFF` | 未设（false） | 显式关闭默认注入与 idle 看门狗；显式 timeout 仍受 max 上限、`#pi:long` 仍 long；语义见上 |
 | `PI_BASH_LONG` | 未设 | `1`（或 true/yes/on）生效为 long 档 |
@@ -131,14 +134,14 @@ pi-bash-timeout/
 ## 验证
 
 ```bash
-npm run test -w pi-bash-timeout-guard   # 61 tests, 0 fail
+npm run test -w pi-bash-timeout-guard
 npm run validate -w pi-bash-timeout-guard
 npm run typecheck                 # 根 tsconfig 全仓
-bash tools/verify.sh              # pass=6 fail=0
+bash tools/verify.sh
 python3 build.py --check
 proj-audit --check                # FAIL=0
 ```
 
 npm 名 `pi-bash-timeout-guard`（`pi-bash-timeout` 已被他人占用并已发布且 content 对拍一致）；已在 `~/.pi/agent/settings.json` 启用（`npm:pi-bash-timeout-guard@latest`）；也可用 `pi -e ./pi-bash-timeout` 本地试用或 `pi install npm:pi-bash-timeout-guard@latest`。
 
-> 启用前冒烟：阶段 2 的宿主覆盖链路（`session_start` → `pi.registerTool` → `getAllTools()` 后验）已按宿主源码核对，尚未在真机 `pi -e` 会话里端到端实测；启用前建议先 `pi -e ./pi-bash-timeout` 冒烟并确认无 `bash-idle-conflict` 审计、状态栏无 idle 看门狗常驻状态。
+> Pi SDK 隔离验证：直接 `bash` 和 codemode 嵌套 `tools.bash()` 并发运行相同静默命令，显式 timeout 和 long 档正常完成，未指定时限的对照组触发 idle 137。

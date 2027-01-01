@@ -34,6 +34,7 @@ import {
 	formatDefaultInjectNotice,
 	formatTimeoutNote,
 	formatVerdictNote,
+	hasDeclaredTimeout,
 	resolvePolicy,
 	shortCommand,
 } from "../src/policy.ts";
@@ -312,11 +313,20 @@ export default function (pi: ExtensionAPI) {
 
 		let definition: ReturnType<typeof createBashToolDefinition>;
 		try {
-			definition = createBashToolDefinition(cwd, {
-				operations: wrapped,
-				...(shellPath ? { shellPath } : {}),
-				...(commandPrefix ? { commandPrefix } : {}),
-			});
+			const shell = { shellPath, commandPrefix };
+			const guarded = createBashToolDefinition(cwd, { ...shell, operations: wrapped });
+			const wallOnly = createBashToolDefinition(cwd, { ...shell, operations: base });
+			definition = {
+				...guarded,
+				execute(id, params, signal, onUpdate, execCtx) {
+					// operations.exec 已看不到调用 ID，也无法区分显式和注入的相同秒数。
+					const record = pending.get(pendingKey(sessionIdFrom(execCtx), id));
+					const declared = record && hasDeclaredTimeout(record.verdict) &&
+						params.timeout === record.verdict.effectiveTimeoutSec;
+					const tool = declared ? wallOnly : guarded;
+					return tool.execute(id, params, signal, onUpdate, execCtx);
+				},
+			};
 		} catch (error) {
 			reportConflict(ctx, `创建 bash 覆写定义失败：${errorText(error)}`);
 			return;
@@ -433,7 +443,7 @@ export default function (pi: ExtensionAPI) {
 		if (verdictNote) notes.push(verdictNote);
 
 		const contentText = textOfContent(event.content);
-		const idleKilled = IDLE_KILL_RE.test(contentText);
+		const idleKilled = !hasDeclaredTimeout(record.verdict) && IDLE_KILL_RE.test(contentText);
 		if (idleKilled) {
 			// idle kill 独立分类：不落入 TIMEOUT_STATUS_RE 墙钟超时分支（watchdog 已审计 bash-idle-kill）。
 			notes.push(formatIdleRecoveryNote());
@@ -477,6 +487,7 @@ export default function (pi: ExtensionAPI) {
 		const base = createLocalBashOperations(shellPath ? { shellPath } : undefined);
 		const operations = createUserBashOperations({
 			base,
+			originalCommand: event.command,
 			env: process.env,
 			resolveConfig: () => {
 				const latest = configCache.get(cwd);

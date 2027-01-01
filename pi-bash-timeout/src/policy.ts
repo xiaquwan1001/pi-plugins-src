@@ -37,7 +37,7 @@ export interface PolicyVerdict {
 	marker?: LongMarker;
 	/** 仅在显式 timeout 非法时存在（原值，供提示/审计展示）。 */
 	invalidInput?: unknown;
-	/** cap 时的原始显式值。 */
+	/** keep / cap 时的有效显式输入（压到上限前）。 */
 	requestedTimeoutSec?: number;
 }
 
@@ -153,6 +153,11 @@ export function resolvePolicy(input: PolicyInput): PolicyVerdict {
 		auditEvents,
 		...(invalid ? { invalidInput: input.timeout } : {}),
 	};
+}
+
+/** 显式预算（含 cap）或 long 档只受墙钟上限约束；不能从注入后的秒数反推来源。 */
+export function hasDeclaredTimeout(verdict: PolicyVerdict): boolean {
+	return verdict.requestedTimeoutSec !== undefined || verdict.action === "long";
 }
 
 /** 默认注入的用户侧一次性提醒（只经 ctx.ui.notify 给用户，不进模型可见的 tool_result）。 */

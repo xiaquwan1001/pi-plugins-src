@@ -26,7 +26,7 @@ node scripts/check-catalog.mjs --check                   # 核对仓内目录
 | `pi-agent-handoff` | `pi-agent-handoff` | `session_handoff`：用落盘的 brief 启动新会话；如有在途子任务，另查[可选的 pi-subagents 交接规则](pi-agent-handoff/README.md#the-pi-subagents-bridge)。 |
 | [context-meter](context-meter/README.md) | `pi-context-readout` | `context_usage` 和 `/context` 按需统计轮次与工具调用。底栏只显示上下文阈值，交接提醒由 Auto 负责。 |
 | `pi-bash-guard` | `pi-bash-guard` | bash 变异面判据（检测 + 按 kind 档位）唯一库实现：detectBashMutations / detectBashMutation / bashMutationReason + evaluateBashFace / resol… |
-| `pi-bash-timeout` | `pi-bash-timeout-guard` | bash 调用硬超时兜底 + 无输出静默看门狗（默认 idle 600s/warn 60s，idle=0/OFF 不覆写，bash 覆写冲突检测，codemode 嵌套覆盖，user_bash 合并 timeout+idle；阶段2）… |
+| [pi-bash-timeout](pi-bash-timeout/README.md) | `pi-bash-timeout-guard` | bash 硬超时兜底。默认档连续 600s 无输出时终止；显式 timeout 和 long 档只计总时长。 |
 | `pi-file-write-guard` | `pi-file-write-guard` | 拦住「read 截断后 write 全量覆盖」、未读就写、覆盖别人后改；含 bash 变异拦截（dd/truncate 硬拦，sed/perl/redirect/tee 首次拦、之后 warn_after_block）；图片读不按截断处理… |
 | `pi-session-integrity` | `pi-session-integrity` | 会话「一个写者」守卫（不复制历史、不持锁、不拦输入）：原子 owner 指针（首写者胜出）+ claim 心跳 + /proc 写 fd 检测 + follower 只读登记 + 分歧点快照；用例 82 |
 | `pi-mailbox` | `pi-mailbox` | 给正在跑的交互会话递消息（含 presence writer 入口，用户只需配置本包）：文件信箱 + 可寻址 presence 名册（pid/cwd/labels/session id）+ 过期件拦截… |

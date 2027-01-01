@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 修复静默长任务在显式 `timeout` 或 long 档到期前被 idle 看门狗终止的问题。总时限、最大上限、用户取消及默认档静默保护不变。`!` / `!!` 带 shell 前缀时也识别原命令首行的 `#pi:long`。
+
 ## 0.2.7 — 2026-12-29（README 启用状态同步）
 
 - README 同步：已在 `~/.pi/agent/settings.json` 启用 `npm:pi-bash-timeout-guard@latest`；行为与用例不变（63）。

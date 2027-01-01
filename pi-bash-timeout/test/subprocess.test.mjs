@@ -196,6 +196,71 @@ test("subprocess：扩展覆写的 bash idle=1s 杀无输出 sleep（exit 137，
 	}
 });
 
+test("subprocess：显式 2400s、与默认同值的显式 timeout 和 long 跨过静默期；并发默认/非法值仍受保护", async () => {
+	const box = makeSandbox();
+	try {
+		const { pi, ctx, definition } = await setupExtensionBash(box, {
+			PI_BASH_IDLE_TIMEOUT_SEC: "0.25",
+			PI_BASH_WARN_BEFORE_SEC: "0.1",
+		}, { settings: { shellCommandPrefix: "export PI_BT_PREFIX=ok" } });
+		const command = 'sleep 0.6; printf "%s" "$PI_BT_PREFIX"';
+		const inputs = [
+			{ command, timeout: 2400 },
+			{ command, timeout: 1800 },
+			{ command: `#pi:long\n${command}` },
+			{ command },
+			{ command, timeout: 0 },
+		];
+		// 模拟 codemode 预检后并发执行。命令文本和最终 timeout 都可能完全相同。
+		for (const [i, input] of inputs.entries()) {
+			await pi.emit("tool_call", {
+				type: "tool_call", toolName: "bash", toolCallId: `parent/${i}`, parentToolCallId: "parent", input,
+			}, ctx);
+		}
+		assert.deepEqual(inputs.map((input) => input.timeout), [2400, 1800, 14400, 1800, 1800]);
+		const results = await Promise.all(inputs.map((input, i) =>
+			definition.execute(`parent/${i}`, input, undefined, undefined, ctx)));
+		for (const result of results.slice(0, 3)) {
+			assert.equal(result.structuredContent.exit_code, 0);
+			assert.equal(result.structuredContent.output, "ok", "长任务输出不应混入 idle-warn");
+		}
+		for (const result of results.slice(3)) assert.equal(result.structuredContent.exit_code, 137);
+		assert.equal(box.readAudit().filter((line) => line.kind === "bash-idle-kill").length, 2);
+	} finally {
+		box.cleanup();
+	}
+});
+
+test("subprocess：显式超限仍按 max 杀；PI_BASH_LONG、带 shell 前缀的用户 #pi:long 不触发 idle", async () => {
+	const box = makeSandbox();
+	try {
+		const { pi, ctx, definition } = await setupExtensionBash(box, {
+			PI_BASH_IDLE_TIMEOUT_SEC: "0.2", PI_BASH_WARN_BEFORE_SEC: "0",
+			PI_BASH_TIMEOUT_DEFAULT_SEC: "1", PI_BASH_TIMEOUT_LONG_SEC: "1", PI_BASH_TIMEOUT_MAX_SEC: "1",
+		});
+		const input = { command: "sleep 3", timeout: 2400 };
+		await pi.emit("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "cap", input }, ctx);
+		assert.equal(input.timeout, 1);
+		await assert.rejects(definition.execute("cap", input, undefined, undefined, ctx), /Command timed out after 1 seconds/);
+		const cancel = { command: "sleep 3", timeout: 1 };
+		await pi.emit("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "cancel", input: cancel }, ctx);
+		await assert.rejects(definition.execute("cancel", cancel, AbortSignal.timeout(100), undefined, ctx), /Command aborted/);
+
+		const command = "#pi:long\nsleep 0.4";
+		const { operations } = await pi.emit("user_bash", { type: "user_bash", command, cwd: box.cwd }, ctx);
+		const result = await operations.exec(`true\n${command}`, box.cwd, { onData() {} });
+		assert.equal(result.exitCode, 0);
+		box.setEnv({ PI_BASH_LONG: "1" });
+		const env = { command: "sleep 0.4" };
+		await pi.emit("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "env", input: env }, ctx);
+		const run = await definition.execute("env", env, undefined, undefined, ctx);
+		assert.equal(run.structuredContent.exit_code, 0);
+		assert.equal(box.readAudit().some((line) => line.kind.startsWith("bash-idle-")), false);
+	} finally {
+		box.cleanup();
+	}
+});
+
 test("subprocess：每 200ms 有输出超过 idle=1s 的长任务不被杀（touch 重置静默窗口）", async () => {
 	const box = makeSandbox();
 	try {
