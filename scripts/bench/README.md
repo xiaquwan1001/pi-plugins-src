@@ -44,9 +44,7 @@ node --test scripts/bench/test/*.test.mjs
   跑完立即删除临时根（`scripts/bench/bench-plugins.mjs` 的 `runProbeOnce`）。
 - 子进程 env 是**最小白名单**（`PATH`/`HOME`/`TMPDIR`/`PI_CODING_AGENT_DIR`/`LANG`/`TZ` + 探针参数），
   不继承父进程的 API key、`PI_SUBAGENT_*`、`PI_RUNTIME_*` 等变量。
-- 仅 Web Search 的两个探针在计时前从扩展入口解析并注册 `web-search-core/ts-strip`，以便加载
-  `node_modules` 中的 TS；其 PATH 仅含[假 secret-tool](shims/secret-tool)，不连真实 keyring。
-  加载器注册本身不计入 `importMs`，加载依赖及擦类型仍计时，资源快照和自然退出检查照常保留。
+- 本地 Firefox 插件与普通入口同样加载；已无独立核心、凭据访问或特殊 TS loader。
 - 静态探针禁用 `fetch`、拦截 `setTimeout`/`setInterval` 为虚拟句柄（只计数，不真正计时），
   `pi.exec` 返回失败且不启动进程；真实常驻探针启用真实计时器、禁用 `fetch` 与 `net.Socket.connect`、
   `pi.exec` 同样禁用，并在 `session_shutdown` 后由 unref 看门狗兜底退出（退出码 86 表示有 ref 句柄阻止自然退出）。

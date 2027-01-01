@@ -1,0 +1,74 @@
+{
+  "retrievalOnly": true,
+  "toolActivation": "eager",
+  "allowBrowserCookies": false,
+  "webSearch": {
+    "allowedProviders": [
+      "exa",
+      "anysearch"
+    ]
+  },
+  "searchRouting": {
+    "providers": [
+      "exa",
+      "anysearch"
+    ],
+    "fallbackOn": [
+      "empty",
+      "transient",
+      "network",
+      "quota",
+      "invalid-response"
+    ]
+  },
+  "fetchRouting": {
+    "providers": [
+      "http"
+    ],
+    "allowRemoteHostedProviders": false
+  },
+  "fetch": {
+    "timeout": 30,
+    "allowedModes": [
+      "readable"
+    ]
+  },
+  "maxInlineContentChars": 12000,
+  "tools": {
+    "sourceCheck": {
+      "enabled": false
+    }
+  },
+  "commands": {
+    "curator": {
+      "enabled": false
+    },
+    "websearch": {
+      "enabled": false
+    },
+    "google-account": {
+      "enabled": false
+    },
+    "search": {
+      "enabled": false
+    }
+  },
+  "image": {
+    "enabled": false
+  },
+  "pdf": {
+    "enabled": false
+  },
+  "video": {
+    "enabled": false
+  },
+  "youtube": {
+    "enabled": false
+  },
+  "githubClone": {
+    "enabled": false
+  },
+  "githubPrIssue": {
+    "enabled": false
+  }
+}

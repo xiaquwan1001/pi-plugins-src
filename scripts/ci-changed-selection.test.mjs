@@ -105,7 +105,7 @@ test('真实仓：嵌套 workspace 与目录名≠npm 包名（context-meter / p
   ]);
 });
 
-test('真实仓：外部邻仓 web-search-core 按声明名匹配不到本地包即忽略，不误伤也不报错', () => {
+test('真实仓：本地 Firefox 插件独立选中，不再消费 web-search-core', () => {
   assert.equal(realGraph.ok, true, realGraph.why);
   const got = select(['web-search/src/x.ts'], realWorkspaces, realGraph);
   assert.equal(got.all, false);

@@ -13,7 +13,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
-import { prepareEntry } from "./prepare-entry.mjs";
 
 const MARKER = "__PI_BENCH_PROBE__";
 
@@ -69,7 +68,6 @@ async function main() {
 	let arg;
 	try {
 		arg = JSON.parse(rawArg);
-		await prepareEntry(arg);
 	} catch (error) {
 		writeResult({ ok: false, phase: "setup", ...sanitizeError(error) });
 		return;

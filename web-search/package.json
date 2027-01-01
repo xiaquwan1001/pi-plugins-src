@@ -1,18 +1,13 @@
 {
   "name": "pi-web-search-local",
-  "version": "0.6.7",
-  "description": "Thin pi adapter for multi-provider web search and content extraction (Firecrawl, Brave, Exa, Tavily, Bright Data, AnySearch) over curl, with a local Firefox renderer as the blocked-page fallback. The generic search/fetch/MCP/CLI core lives in web-search-core.",
+  "version": "1.0.0",
+  "description": "Explicit Firefox search and page text in Pi, using only the dedicated headed agent profile. Install pi-web-access separately for public web tools.",
   "type": "module",
   "license": "MIT",
-  "bin": {
-    "websearch": "bin/websearch.mjs",
-    "pi-web-search-mcp": "mcp-server.mjs"
-  },
   "files": [
     "src",
-    "mcp-server.mjs",
-    "bin",
-    "docs",
+    "bin/browserfetch.mjs",
+    "docs/web-search.example.json",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -21,9 +16,6 @@
     "extensions": [
       "./src/index.ts"
     ]
-  },
-  "dependencies": {
-    "web-search-core": ">=0.1.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.8.0",
@@ -63,13 +55,8 @@
     "pi-coding-agent",
     "web-search",
     "search",
-    "firecrawl",
-    "brave",
-    "exa",
-    "tavily",
-    "brightdata",
-    "mcp",
-    "model-context-protocol"
+    "firefox",
+    "webdriver-bidi"
   ],
   "author": "Qianhui Xu"
 }

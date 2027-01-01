@@ -248,14 +248,12 @@
       "dir": "web-search",
       "npm": "pi-web-search-local",
       "kind": "plugin",
-      "tier": "core",
+      "tier": "optional",
       "loadsAs": [
         "extension",
-        "tools",
-        "cli",
-        "mcp"
+        "tools"
       ],
-      "summary": "Thin pi adapter for web search and fetch over several backends (core: web-search-core); same MCP server surface.",
+      "summary": "Dedicated headed Firefox only (1.x): firefox_search and firefox_fetch. Install pi-web-access separately for public web tools; never alongside 0.x.",
       "requires": []
     },
     {

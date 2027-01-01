@@ -35,7 +35,7 @@ node scripts/check-catalog.mjs --check                   # 核对仓内目录
 | [pi-auto](pi-auto-unified/pi-auto/README.md) | `pi-auto-unattended` | 会话内 loop、交接提醒、计时器、后台命令、开机简报与宿主保活共用一个入口；[模型策略](pi-auto-unified/pi-auto/docs/model-policy.md)默认对 Astra / Sol 计数和提醒。[独立启动器](pi-auto-unified/autostart/README.md)按目录自启，不依赖 Hub。 |
 | [pi-auto-core](pi-auto-unified/pi-auto-core/README.md) | `pi-auto-core` | 纯 Node 库：会话状态、策略、调度、只读判活契约 v5 和独立的等待箱写入口。 |
 | `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
-| [web-search](web-search/README.md) | `pi-web-search-local` | 通过 `web-search-core` 搜索和抓取网页，首次使用后端或检查状态时才读取凭据。 |
+| [web-search](web-search/README.md) | `pi-web-search-local` | 仅提供专用有头 Firefox 的 `firefox_search`、`firefox_fetch`。公开检索和正文另装 [pi-web-access](https://github.com/nicobailon/pi-web-access)，不要与 0.x 混装。 |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
 | [pi-peer-agent](pi-peer-agent/README.md) | `pi-peer-agent` | 通过 `spawn_peer_session`、`/spawn` 或 CLI 启动平级会话。指定 `model` 时在发送任务前核对实际模型。 |
 | `pi-plugins-ecosystem` | `pi-plugins-ecosystem` | 生态入口（不是功能插件）：catalog.json 随包发布全部包的 npm 名/种类/tier/依赖（不记版本）（与清单、registry 退役状态对拍）… |

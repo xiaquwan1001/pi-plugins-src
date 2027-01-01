@@ -275,7 +275,7 @@ test("CLI --json emits complete stable fields without touching the real home or 
 	}
 });
 
-test("Web Search loads in both probes without startup lookups or retained timers", () => {
+test("Local Firefox loads in both probes without startup lookups or retained timers", () => {
 	const dirs = makeIsolatedDirs();
 	try {
 		const res = runCli(["--plugins", "web-search", "--runs", "1", "--json", "--strict"], {
@@ -291,8 +291,8 @@ test("Web Search loads in both probes without startup lookups or retained timers
 		assert.equal(res.status, 0, res.stderr);
 		const [entry] = JSON.parse(res.stdout).entries;
 		assert.equal(entry.status, "measured", entry.reason);
-		assert.deepEqual(entry.registration.tools.map((t) => t.name), ["web_search", "web_fetch", "web_providers"]);
-		assert.deepEqual(entry.registration.commands.map((c) => c.name), ["websearch"]);
+		assert.deepEqual(entry.registration.tools.map((t) => t.name), ["firefox_search", "firefox_fetch"]);
+		assert.deepEqual(entry.registration.commands.map((c) => c.name), []);
 		assert.equal(entry.residency.status, "measured", entry.residency.reason);
 		for (const phase of [entry.resourceRegistrations, entry.residency]) {
 			assert.equal(phase.execCalls, 0);

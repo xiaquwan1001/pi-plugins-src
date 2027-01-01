@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0 — breaking (unreleased)
+
+- Public search, extraction and stdio now use `pi-web-access` directly. Remove the old tools, `/websearch`, `websearch`, `pi-web-search-mcp` and `web-search-core` dependency.
+- Keep only `firefox_search` and `firefox_fetch` with an explicit dedicated headed profile. [Migration and rollback](README.md).
+
 ## 0.6.7 — 2026-12-31
 
 - 启动不再检查全部后端凭据，仅在使用后端或显式检查状态时解析。

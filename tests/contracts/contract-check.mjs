@@ -1053,7 +1053,7 @@ function checkAutoNoLegacyRuntime() {
 
 // ───────────────────────────── C18：MCP 协议版本与 pi-mcp 同源 ─────────────────────────────
 
-/** 两处 stdio MCP server 各自硬编码了 pi-mcp 的协议版本表（wechat / web-search）；这里与已装 pi-mcp 逐字对拍。 */
+/** 本地维护的 stdio MCP server 与已装 pi-mcp 逐字对拍；通用搜索已交由上游。 */
 async function checkMcpProtocolVersions() {
 	const id = "C18 MCP 协议版本与 pi-mcp 同源";
 	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/types.js");
@@ -1080,7 +1080,6 @@ async function checkMcpProtocolVersions() {
 	};
 	const sides = [
 		["wechat-gateway-cli/src/mcp.ts", /export const SUPPORTED_PROTOCOL_VERSIONS = \[([^\]]+)\]/, "wechat"],
-		["web-search/mcp-server.mjs", /const PROTOCOL_VERSIONS = \[([^\]]+)\]/, "web-search"],
 	];
 	const drift = [];
 	const missingExt = [];
