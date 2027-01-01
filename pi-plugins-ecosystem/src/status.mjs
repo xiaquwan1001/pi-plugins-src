@@ -1,16 +1,14 @@
 /**
  * status —— compare the catalog against what this machine actually declares.
  *
- * Read-only by construction: this module never writes a settings file, never runs `pi install`
- * and never touches the agent dir. `addCommands()` only *composes* the commands; running them
- * is the CLI's explicit `--run` choice.
+ * Read-only: only the CLI can run `pi install`, and only with `add --run`.
  */
 import fs from "node:fs";
 import { findPackageJSON } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { installSpec, installable } from "./catalog.mjs";
+import { installable } from "./catalog.mjs";
 import { installedPackages } from "./settings.mjs";
 
 /**
@@ -199,13 +197,4 @@ export function formatDoctor(report) {
 		`doctor: ${counts.ok} ok, ${counts.warn} warn, ${counts.fail} fail, ${counts.skip} skip`,
 		...checks.filter((c) => c.level !== "ok").map((c) => `  ${c.level.padEnd(4)} ${c.subject}: ${c.message}`),
 	].join("\n");
-}
-
-/** The exact `pi install` commands for a selection; nothing is executed here. */
-export function addCommands(catalog, { tier } = {}) {
-	const tiers = tier ? [tier] : undefined;
-	return installable(catalog, tiers ?? ["core", "optional"]).map((p) => ({
-		npm: p.npm,
-		command: ["pi", "install", installSpec(p)],
-	}));
 }

@@ -16,7 +16,6 @@ import path from "node:path";
 
 import { findEntry, installSpec, loadCatalog } from "../src/catalog.mjs";
 import {
-	addCommands,
 	declaredConflict,
 	doctorReport,
 	formatDoctor,
@@ -33,8 +32,8 @@ function usage() {
 		"",
 		"  list                 all packages: tier, declaration state, one-liner",
 		"  status               installed vs missing (same as the /ecosystem command)",
-		"  add [names...]       print `pi install npm:<pkg>` lines for names,",
-		"                       or for --tier core|optional (bulk skips packages with conflicts)",
+		"  add [names...]       preview missing core packages or request packages by name",
+		"                       bulk selections skip declared packages and conflicting providers",
 		"  doctor               check local paths, required libs",
 		"  json                 machine-readable status",
 		"",
@@ -42,7 +41,7 @@ function usage() {
 		"  --agent-dir <dir>    agent dir to read (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)",
 		"  --cwd <dir>          project dir whose .pi/settings.json is read too",
 		"  --all                only missing core and optional packages",
-		"  --tier <t>           core | optional",
+		"  --tier <t>           core (default) | optional; use names, --tier or --all separately",
 		"  --run                actually run the printed install commands",
 		"  --json               JSON output for list/status/doctor",
 	].join("\n");
@@ -52,14 +51,19 @@ function parseArgs(argv) {
 	const opts = { command: argv[0] ?? "status", names: [], agentDir: undefined, cwd: process.cwd(), tier: undefined, run: false, json: false };
 	for (let i = 1; i < argv.length; i += 1) {
 		const a = argv[i];
-		if (a === "--agent-dir") opts.agentDir = argv[++i];
-		else if (a === "--cwd") opts.cwd = argv[++i];
-		else if (a === "--tier") opts.tier = argv[++i];
-		else if (a === "--run") opts.run = true;
+		if (a === "--agent-dir" || a === "--cwd") {
+			const dir = argv[++i];
+			if (!dir?.trim() || dir.startsWith("--")) throw new Error(`${a} requires a directory`);
+			opts[a === "--agent-dir" ? "agentDir" : "cwd"] = dir;
+		} else if (a === "--tier" || a === "--all") {
+			if (opts.tier) throw new Error("choose only one of --tier or --all");
+			opts.tier = a === "--all" ? "all" : argv[++i];
+			if (a === "--tier" && !["core", "optional"].includes(opts.tier)) throw new Error("--tier requires core or optional");
+		} else if (a === "--run") opts.run = true;
 		else if (a === "--json") opts.json = true;
-		else if (a === "--all") opts.names.push("--all");
 		else if (a === "-h" || a === "--help") opts.command = "help";
 		else if (a.startsWith("--")) throw new Error(`unknown option: ${a}`);
+		else if (!a.trim()) throw new Error("empty package name");
 		else opts.names.push(a);
 	}
 	return opts;
@@ -99,19 +103,12 @@ function main(argv) {
 			return doctor.counts.fail > 0 ? 1 : 0;
 		}
 		case "add": {
-			const all = opts.names.includes("--all");
-			if (all && (opts.names.length !== 1 || opts.tier)) throw new Error("use --all without names or --tier");
-			const selection = all
-				? report.missing.map(({ entry }) => commandFor(entry))
-				: selectNames(report, opts.names, opts.tier);
-			if (selection.length === 0) {
-				process.stderr.write(`nothing selected; pass package names or --tier core|optional\n`);
-				return 2;
-			}
-			for (const run of selection) {
-				process.stdout.write(`${run.command.join(" ")}\n`);
+			const selection = selectCommands(report, opts);
+			if (!selection.length) return 0;
+			for (const command of selection) {
+				process.stdout.write(`${command.join(" ")}\n`);
 				if (opts.run) {
-					execFileSync(run.command[0], run.command.slice(1), {
+					execFileSync(command[0], command.slice(1), {
 						stdio: "inherit", cwd: opts.cwd,
 						env: { ...process.env, PI_CODING_AGENT_DIR: path.resolve(report.agentDir) },
 					});
@@ -131,14 +128,18 @@ function main(argv) {
 
 function commandFor(entry) {
 	if (entry.kind === "lib") throw new Error(`${entry.npm} is dependency-only; installing it by hand is not needed`);
-	return { npm: entry.npm, command: ["pi", "install", installSpec(entry)] };
+	return ["pi", "install", installSpec(entry)];
 }
 
-function selectNames(report, names, tier) {
-	const { catalog } = report;
-	if (names.length === 0) return addCommands(catalog, { tier });
+function selectCommands(report, { names, tier }) {
+	if (!names.length) {
+		return report.missing
+			.filter(({ entry }) => tier === "all" || entry.tier === (tier ?? "core"))
+			.map(({ entry }) => commandFor(entry));
+	}
+	if (tier) throw new Error("use package names without --tier or --all");
 	return names.map((name) => {
-		const entry = findEntry(catalog, name);
+		const entry = findEntry(report.catalog, name);
 		if (!entry) throw new Error(`unknown package: ${name} (run: pi-ecosystem list)`);
 		const command = commandFor(entry);
 		if (entry.conflictsWith && name !== entry.npm) throw new Error(`use the exact package name: ${entry.npm}`);

@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "pi-ecosystem.mjs");
 
 function run(args, agentDir) {
-	const env = { ...process.env };
-	if (agentDir) env.PI_CODING_AGENT_DIR = agentDir;
-	return spawnSync(process.execPath, [BIN, ...args], { encoding: "utf8", env });
+	// Never run a real installer, even if a preview regresses.
+	const env = { HOME: agentDir, PATH: agentDir, PI_CODING_AGENT_DIR: agentDir };
+	return spawnSync(process.execPath, [BIN, ...args], { cwd: agentDir, encoding: "utf8", env });
 }
 
 function emptyAgent() {
@@ -60,6 +60,64 @@ test("add excludes retired packages by name, tier and --all; --all uses the sele
 	assert.equal(named.status, 2);
 	assert.match(named.stderr, /retired/);
 	assert.equal(named.stdout, "");
+});
+
+test("add defaults to missing core, with explicit opt-in for other packages", (t) => {
+	const agent = emptyAgent();
+	t.after(() => fs.rmSync(agent, { recursive: true, force: true }));
+	const preview = (...args) => {
+		const result = run(["add", ...args], agent);
+		assert.equal(result.status, 0, result.stderr);
+		return [...result.stdout.matchAll(/^pi install npm:(\S+)$/gm)].map((m) => m[1]).sort();
+	};
+	const core = preview();
+	assert.deepEqual(core, [
+		"pi-agent-handoff", "pi-auto-unattended", "pi-bash-timeout-guard",
+		"pi-file-write-guard", "pi-mailbox", "pi-session-integrity",
+	]);
+	assert.deepEqual(preview("--tier", "core"), core);
+	const optional = preview("--tier", "optional");
+	assert.deepEqual(preview("--all"), [...core, ...optional].sort());
+	const tools = ["pi-context-readout", "pi-pool-signal", "pi-undo-stack"];
+	assert.deepEqual(preview(...tools), tools);
+	const doctor = run(["doctor"], agent);
+	assert.equal(doctor.status, 0, doctor.stderr);
+	for (const name of tools) {
+		assert.ok(optional.includes(name));
+		assert.ok(!doctor.stdout.includes(name));
+	}
+
+	const declare = (names) => JSON.stringify({ packages: names.map((name) => "npm:" + name) });
+	fs.writeFileSync(path.join(agent, "settings.json"), declare([core[0], tools[0]]));
+	fs.mkdirSync(path.join(agent, ".pi"));
+	const project = path.join(agent, ".pi", "settings.json");
+	fs.writeFileSync(project, declare(core.slice(1, -1)));
+	assert.deepEqual(preview(), [core.at(-1)]);
+	assert.deepEqual(preview("--tier", "core"), [core.at(-1)]);
+	assert.deepEqual(preview("--tier", "optional"), optional.filter((name) => name !== tools[0]));
+	assert.deepEqual(preview(tools[0]), [tools[0]]);
+
+	fs.writeFileSync(path.join(agent, "pi"), '#!/bin/sh\necho "$@" >> calls\n', { mode: 0o700 });
+	assert.equal(run(["add", "--run"], agent).status, 0);
+	fs.writeFileSync(project, declare(core.slice(1)));
+	assert.equal(run(["add", "--run"], agent).status, 0);
+	assert.deepEqual(preview(), []);
+	assert.equal(fs.readFileSync(path.join(agent, "calls"), "utf8"), `install npm:${core.at(-1)}\n`);
+	fs.writeFileSync(project, declare([...core, ...optional]));
+	assert.deepEqual(preview("--all"), []);
+});
+
+test("add rejects invalid or ambiguous selections before running any command", (t) => {
+	const agent = emptyAgent();
+	t.after(() => fs.rmSync(agent, { recursive: true, force: true }));
+	for (const args of [
+		["--tier"], ["--tier", ""], ["--tier", "entry"], ["--tier", "all"], ["--tier", "core", "--tier", "optional"],
+		["--tier", "core", "pi-undo-stack"], ["--all", "pi-mailbox"], ["--all", "--tier", "core"], ["--agent-dir"], ["--cwd", "--all"],
+	]) {
+		const result = run(["add", "--run", ...args], agent);
+		assert.equal(result.status, 2, args.join(" "));
+		assert.equal(result.stdout, "");
+	}
 });
 
 test("retired sudo cannot be added even by name; doctor still detects old declarations across scopes", (t) => {

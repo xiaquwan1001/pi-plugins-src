@@ -8,8 +8,11 @@ installed only some of the packages can still see everything that exists and add
 pi install npm:pi-plugins-ecosystem
 pi-ecosystem list        # every package: tier, install state, one-liner (versions: pi list)
 pi-ecosystem status      # what this machine declares vs what is missing (= /ecosystem)
-pi-ecosystem add --tier core        # preview the core tier; --run executes the commands
-pi-ecosystem add --all              # only missing core and optional packages
+pi-ecosystem add         # preview missing core packages (same as add --tier core)
+pi-ecosystem add --run   # install only the missing core packages
+pi-ecosystem add pi-undo-stack     # preview a specific plugin
+pi-ecosystem add --tier optional   # preview missing optional packages
+pi-ecosystem add --all             # preview both tiers
 pi-ecosystem doctor      # dead local paths, missing required libs
 ```
 
@@ -36,12 +39,17 @@ stays versioned and released on its own (version lives in git / npm view / pi li
 See [catalog.json](catalog.json) or run `pi-ecosystem list` for current membership and counts.
 
 - **entry**: the directory itself, not a dependency-only library.
-- **core**: general-purpose plugins. **optional**: add for specific project or service workflows.
+- **core**: session coordination and safeguards. **optional**: personal shortcuts, diagnostics and project or service integrations.
 - **lib**: dependency-only; **retired**: compatibility records, never recommended.
   Neither is accepted by `add`, including by explicit name.
   Remove old `pi-sudo-gate` declarations from personal and project settings. Hub does not require a replacement.
 - Split-out repos (`wechat-gateway-cli`, `mcp-stdio-server`, `web-search-core`,
   `pi-hub-client`, and deprecated `pi-hub-status`) live outside this catalog.
+
+Bulk `add` skips packages declared in either personal or project settings and packages
+that require a provider choice. If nothing is missing, it exits successfully without
+running any commands. Use names instead of `--tier` or `--all` to request specific packages,
+even if already declared. Add `--run` to execute the previewed commands.
 
 ## Read-only by contract
 

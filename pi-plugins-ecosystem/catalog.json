@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "entryPackage": "pi-plugins-ecosystem",
-  "updated": "2026-12-31",
+  "updated": "2027-01-01",
   "note": "Curated catalog checked against workspaces, package manifests and registry lifecycle. Versions live in git / npm view / pi list.",
   "packages": [
     {
@@ -144,7 +144,7 @@
       "dir": "context-meter",
       "npm": "pi-context-readout",
       "kind": "plugin",
-      "tier": "core",
+      "tier": "optional",
       "loadsAs": [
         "extension",
         "tools",
@@ -234,7 +234,7 @@
       "dir": "pi-undo",
       "npm": "pi-undo-stack",
       "kind": "plugin",
-      "tier": "core",
+      "tier": "optional",
       "loadsAs": [
         "extension",
         "command"
@@ -311,7 +311,7 @@
       "dir": "pi-pool-signal",
       "npm": "pi-pool-signal",
       "kind": "plugin",
-      "tier": "core",
+      "tier": "optional",
       "loadsAs": [
         "extension",
         "tools"

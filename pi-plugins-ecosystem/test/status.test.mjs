@@ -6,7 +6,6 @@ import test from "node:test";
 
 import { loadCatalog } from "../src/catalog.mjs";
 import {
-	addCommands,
 	countLevels,
 	doctorReport,
 	formatList,
@@ -60,7 +59,7 @@ test("formatList prints every package with its tier and install state", () => {
 	const report = statusReport(catalog, { agentDir: agent, cwd });
 	const text = formatList(report);
 	for (const p of catalog.packages) assert.ok(text.includes(p.npm), `${p.npm} missing from list`);
-	assert.match(text, /pi-undo-stack\s+core\s+installed/);
+	assert.match(text, /pi-undo-stack\s+optional\s+installed/);
 	assert.match(text, /pi-plugin-kit\S*\s+dependency-only|dependency-only \(npm pulls them in/);
 });
 
@@ -125,14 +124,4 @@ test("doctor reports empty settings as skip and counts match checks", () => {
 	const doctor = doctorReport(statusReport(catalog, { agentDir: agent, cwd }));
 	assert.ok(doctor.counts.skip >= 1);
 	assert.deepEqual(countLevels(doctor.checks).ok + countLevels(doctor.checks).warn + countLevels(doctor.checks).fail + countLevels(doctor.checks).skip, doctor.checks.length);
-});
-
-test("addCommands selects by tier and never returns a lib", () => {
-	const core = addCommands(catalog, { tier: "core" });
-	assert.ok(core.length > 0);
-	assert.ok(core.every((c) => c.npm !== "pi-plugin-kit"));
-	assert.ok(core.every((c) => c.command[0] === "pi" && c.command[1] === "install" && c.command[2].startsWith("npm:")));
-	assert.ok(core.every((c) => /^npm:(?:@[^/]+\/)?[^@]+$/.test(c.command[2])), "install spec must not pin a version");
-	const optional = addCommands(catalog, { tier: "optional" }).map((c) => c.npm).sort();
-	assert.deepEqual(optional, ["pi-last-report", "pi-peer-agent", "pi-project-rules", "pi-taskboard", "pi-web-search-local"]);
 });
