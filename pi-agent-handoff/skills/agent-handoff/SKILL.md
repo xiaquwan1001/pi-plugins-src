@@ -5,22 +5,16 @@ description: 交接/新会话：上下文满、活散了或本批做完还有下
 
 # Agent handoff（把活交给一个全新会话）
 
-Tool: `session_handoff({brief, goal?, model?})`. It ends the current run, opens a brand-new session
-(`/new` equivalent, lineage recorded in the session header as `parentSession`), and kicks it off from
-`brief` — plus optional `acceptance` (executable verification criteria); every brief automatically carries
-a closing section with the taskboard snapshot (active tasks + compact progress/checkpoint summary +
-next marker once, with checkpoint summary), acceptance criteria and auto-collected unclosed items
-(dirty worktree with an explicit 「另有 N 项未列出」 when >10 entries / tasks missing acceptance / next
-marker pointer only), or a pointer to the brief's file (see "What the replacement session actually
-receives" below). A written `brief` plus `human` merges `human` into `## 卡人的项（不要再试，等用户）`;
-an acceptance section already present in the brief body suppresses the 「未显式给出 acceptance」 prompt.
-Optionally set `model: "provider/model-id"` to select the replacement session’s model before kickoff.
-Use an exact configured model (e.g. `anthropic/claude-sonnet-4-5`); omit the field to keep normal selection (Hub inherits the current model and reports an explicit fallback if it cannot apply it).
-Never pass an empty string. If your client requires a value, use the full current `provider/model`
-when keeping that model is appropriate.
-It does not change Pi’s configured default.
-Human entry point:
-`/handoff-new [brief text]`.
+Call **`session_handoff({goal, brief, acceptance})` alone**. On acceptance, stop. The replacement
+starts in a fresh session and normally receives a file pointer. No need to copy a session ID or model.
+
+- Write the handoff once: either `brief` **or** `done` + `todo` (ignored if `brief` is set).
+- Include evidence and unresolved work. The tool adds the previous session reference, separate
+  `acceptance` and verified `human` blockers, **not** a taskboard or Git snapshot.
+- Omit unused fields. If a client requires every string, use `""`, including for `model`. This keeps
+  normal selection (Hub inherits the current model and reports any fallback). Use an exact
+  `provider/model-id` only for an authorized override. This does not change Pi's default.
+- Human entry point: `/handoff-new [brief text]`.
 
 **Taskboard workers:** use the reporting commands in the current brief, not the project exits below.
 If the reminder offers worker handoff and authorized work and budget remain, call `session_handoff`
@@ -66,10 +60,11 @@ the three exits above. Do not return a bare "done" while the next batch is still
 
 ## If the tool refuses the handoff
 
-If the result explicitly says the task was **not dispatched** and asks for a correction, the current
-session still owns the work. Within the existing authorization and budget, correct the indicated field,
-keep the other arguments, and immediately call `session_handoff` **once, on its own**. Do not wait for a
-user nudge. Do not substitute another model if the target was required.
+Only if the tool explicitly says **not dispatched** and invites correction, and authorization and
+budget remain, retry **once, immediately and alone**. For a model refusal offering `@retry`, call
+`session_handoff({brief:"@retry", model:"provider/model-id"})` with the corrected authorized model.
+Leave the other fields empty: the tool reuses them from the rejected call in this run. Do not
+substitute a different model if the target was required. For a brief error, correct the brief itself.
 
 If the retry fails, delivery is uncertain, or the request was already accepted, check the handoff audit
 and replacement session before doing anything else. Do not resubmit blindly or re-dispatch the work.
@@ -90,22 +85,18 @@ The new session cannot see this conversation, so the brief must be self-containe
 - boundaries: what must not be touched, where drafts and artifacts live
 
 If it does not fit, write the long form to a file and pass the path. Limits: `minBriefChars`
-(default 40) up to 32 KiB; every brief is also persisted under
-`$PI_CODING_AGENT_DIR/state/agent-handoff/briefs/` for audit.
+(default 40) up to 32 KiB including appended sections. Normal TUI/Hub archives are under
+`$PI_CODING_AGENT_DIR/state/agent-handoff/briefs/`. Check the receipt: input refusals need not
+create an archive, and bound workers use Taskboard storage.
 
 ## What the replacement session actually receives
 
 `agent-handoff.json` `kickoffMode` decides the first message:
 
-- `"pointer"` (default): the brief's absolute path only. Nothing from the brief body is copied into it.
-  (Shared with `pi-peer-agent`'s spawn kickoff via `pi-plugin-kit`; both deliver a file pointer, never a pre-injected brief.)
-- `"full"`: the brief verbatim as the first message (the 0.10.x behaviour).
-
-So do **not** compress the brief to keep the kickoff short — the kickoff is short by construction.
-Write the background, decisions, paths, to-dos, pitfalls and acceptance checks in full; the next session
-reads them when *it* decides to (which is the point: a detailed to-do list in the first message makes the
-new session start executing instead of planning). The pointer is only sent if the file really exists; a
-failed write falls back to the full brief.
+- `"pointer"` (default): call **`handoff_read({})`** first for a local handoff. If unavailable, check
+  the kickoff and use `read` with the exact path shown there. Never guess the latest file. Peer
+  and Taskboard prompts have their own pointers; follow their instructions.
+- `"full"`: the first message carries the whole brief. Also used when archiving fails or the Hub is remote.
 
 ## After the handoff
 

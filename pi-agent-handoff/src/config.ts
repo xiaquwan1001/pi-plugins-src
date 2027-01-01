@@ -34,7 +34,7 @@ export type HandoffConfig = {
 	minBriefChars: number;
 	/**
 	 * 新会话的第一条消息怎么发：
-	 *   - `pointer`（默认，简洁模式）：brief 全文落盘，kickoff 只给路径 + 「先自己规划，动手前读一遍」；
+	 *   - `pointer`（默认，简洁模式）：brief 全文落盘，kickoff 给单跳路径和读取提示；
 	 *   - `full`：brief 全文原样注入 kickoff（0.10.x 及以前的行为）。
 	 *
 	 * 为什么默认 `pointer`：brief 里写得越具体（待办一条条列出来），新会话越容易把交接当成任务清单直接开工，
@@ -42,7 +42,7 @@ export type HandoffConfig = {
 	 * 而全文仍在盘上（`briefFile`），一份不少。
 	 */
 	kickoffMode: (typeof KICKOFF_MODES)[number];
-	/** 收尾闸：`warn`（默认）= 自动采集的未收尾项写进 brief 不阻断；`block` = 有脏工作区/缺 acceptance 活跃任务/next marker 时拒收交接。 */
+	/** 收尾闸：`warn`（默认）= 不采集、不阻断；`block` = 有脏工作区/缺 acceptance 活跃任务/next marker 时拒收交接。 */
 	closingGate: (typeof CLOSING_GATES)[number];
 };
 

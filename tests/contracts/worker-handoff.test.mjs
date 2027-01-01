@@ -35,9 +35,9 @@ test("print worker: Auto threshold → session_handoff → fresh Pi -p → same 
 		if (!row.dispatch || n > 5) return reply(res, null, null, n);
 		const file = row.dispatch.brief_path;
 		const ref = /--worker (\S+)/.exec(readFileSync(file, "utf8"))[1];
-		const cmd = action => `${shellQuote(process.execPath)} ${shellQuote(BIN)} ${action} ${task.id} --worker ${ref}`;
+		const cmd = action => `${shellQuote(process.execPath)} ${shellQuote(BIN)} ${action} --worker ${ref}`;
 		if (n === 1 || n === 3) return reply(res, "read", { path: file }, n);
-		if (n === 2) return reply(res, "session_handoff", { brief: "HANDOVER_ONLY: resume the assigned fixture, verify the new binding before closing.", acceptance: "CHECK_NEXT" }, n);
+		if (n === 2) return reply(res, "session_handoff", { model: "", brief: "HANDOVER_ONLY: resume the assigned fixture, verify the new binding before closing.", acceptance: "CHECK_NEXT" }, n);
 		if (n === 4) return reply(res, "bash", { command: `${cmd("heartbeat")} && ${cmd("done")} --gate pass --summary success --evidence verified` }, n);
 		reply(res, null, null, n);
 	});

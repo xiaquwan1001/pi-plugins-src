@@ -31,7 +31,8 @@ test("registers the tool, the command and the session hooks", async () => {
 		}
 		assert.equal(typeof readConfigFile, "function", "内部模块 src/config.ts 仍可 import readConfig");
 		assert.equal(typeof isBootSession, "function", "内部模块 src/config.ts 仍可 import isBootSession");
-		assert.deepEqual(Object.keys(host.registrations.tools), ["session_handoff"]);
+		assert.deepEqual(Object.keys(host.registrations.tools).sort(), ["handoff_read", "session_handoff"]);
+		assert.equal(host.registrations.tools.handoff_read.defaultActive, false);
 		assert.ok(host.registrations.commands["handoff-new"]);
 		for (const event of ["agent_settled", "before_agent_start", "session_start"]) {
 			assert.equal(host.registrations.events[event]?.length, 1, `${event} handler`);
@@ -71,23 +72,40 @@ test("an explicit TUI model is activated by the replacement before its first pro
 	}
 });
 
-test("blank model: the agent sees a corrective retry, then one corrected call can dispatch in the same run", async () => {
+test("empty or whitespace model is omission, with no explicit TUI selection or phantom receipt", async t => {
+	for (const model of ["", " \t\n"]) {
+		const { agent, host } = await setup();
+		t.after(agent.cleanup);
+		const r = await host.tool({ brief: BRIEF, model, done: "", todo: "", human: "", acceptance: "", goal: "" });
+		assert.equal(r.terminate, true);
+		assert.ok(!("model" in r.details));
+		assert.deepEqual(readAudit(agent).map(e => [e.event, e.model]), [["dispatch", undefined]]);
+		await host.command("");
+		assert.deepEqual(host.selectedModels, []);
+		assert.equal(host.calls.sendUserMessage.length, 1);
+	}
+});
+
+test("malformed model: one short correction retains the brief and metadata", async () => {
 	const current = { provider: "fixture", id: "org/current" };
 	const { agent, host } = await setup({ initialModel: current, availableModels: [current] });
 	try {
-		const params = { brief: BRIEF, goal: "ship", acceptance: "npm test succeeds" };
-		const refused = await host.tool({ ...params, model: "" });
+		const params = { brief: BRIEF, goal: "ship", human: "approval required", acceptance: "npm test succeeds" };
+		const refused = await host.tool({ ...params, model: "model-only" });
 		assert.equal(refused.isError, true);
 		assert.notEqual(refused.terminate, true);
 		assert.equal(refused.details.reason, "invalid-model");
 		assert.equal(refused.details.retryAfterCorrection, "model");
 		assert.match(refused.content[0].text, /invalid-model.*未派发/s);
-		assert.match(refused.content[0].text, /省略 model.*fixture\/org\/current/);
+		assert.match(refused.content[0].text, /@retry.*fixture\/org\/current/);
 		assert.match(refused.content[0].text, /单独再次调用 session_handoff/);
 		assert.ok(!refused.content[0].text.includes(BRIEF));
 		assert.equal(host.sent.length, 0);
-		const corrected = await host.tool({ ...params, model: "fixture/org/current" });
+		const corrected = await host.tool({ brief: "@retry", model: "fixture/org/current", acceptance: "", goal: "", human: "", done: "", todo: "" });
 		assert.equal(corrected.terminate, true);
+		const saved = readFileSync(corrected.details.briefFile, "utf8");
+		for (const v of Object.values(params)) assert.ok(saved.includes(v));
+		assert.ok(!saved.includes("@retry"));
 		await host.emit("agent_settled");
 		assert.equal(host.sent.length, 1);
 		assert.deepEqual(readAudit(agent).map(e => e.event), ["refuse", "dispatch"]);
@@ -114,10 +132,30 @@ test("only the first refusal in a run can invite a correction; an actual retry s
 	}
 });
 
-test("blank, malformed and unavailable TUI models are rejected without consuming the handoff", async () => {
+test("@retry never uses a stale or ambiguous correction, and is single use", async t => {
+	for (const changed of ["new-run", "settled", "wrong-session", "wrong-cwd", "wrong-branch", "mixed", "changed-input", "blank", "no-refusal"]) {
+		const { agent, host } = await setup({ availableModels: [{ provider: "fixture", id: "current" }] });
+		t.after(agent.cleanup);
+		if (changed !== "no-refusal") await host.tool({ brief: BRIEF, model: "bad" });
+		const retry = { brief: "@retry", model: "fixture/current" };
+		if (changed === "new-run") await host.emit("before_agent_start");
+		if (changed === "settled") await host.emit("agent_settled");
+		if (changed === "wrong-session") host.ctx.sessionManager.getSessionId = () => "other";
+		if (changed === "wrong-cwd") host.ctx.cwd += "-elsewhere";
+		if (changed === "wrong-branch") host.ctx.sessionManager.getBranch = () => [];
+		if (changed === "mixed") retry.goal = "another task";
+		if (changed === "changed-input") host.branch.push({ type: "message", message: { role: "user", content: "stop" } });
+		if (changed === "blank") retry.model = "";
+		assert.equal((await host.tool(retry)).details.reason, "invalid-correction", changed);
+		assert.equal((await host.tool({ brief: "@retry", model: "fixture/current" })).details.reason, "invalid-correction");
+		assert.equal(readAudit(agent).some(e => e.event === "dispatch"), false);
+	}
+});
+
+test("malformed and unavailable TUI models are rejected without consuming the handoff", async () => {
 	const { agent, host } = await setup();
 	try {
-		for (const model of ["", "model-only", "proxy/unknown"]) {
+		for (const model of ["model-only", "proxy/unknown"]) {
 			const result = await host.tool({ brief: BRIEF, model });
 			assert.equal(result.isError, true, model);
 			assert.match(result.content[0].text, /provider\/model|not available/);

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -88,6 +88,9 @@ for (const transport of ["headless", "subagent", "peer"]) {
 		if (transport === "peer") {
 			assert.ok(saved.includes(readFileSync(entry.brief_path, "utf8")), "peer must archive the actual worker brief");
 		}
-		assert.ok(saved.includes(`${task.id} --worker `));
+		assert.ok(saved.includes(`id=${task.id}`));
+		const refs = [...saved.matchAll(/<动作> --worker (\S+)/g)];
+		assert.equal(refs.length, 1, "one worker binding, no task ID to transcribe in the command");
+		assert.equal(basename(entry.brief_path), `${task.id}-${refs[0][1]}.md`, "report binding matches the dispatch receipt");
 	});
 }

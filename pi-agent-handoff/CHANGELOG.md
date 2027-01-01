@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `session_handoff` 把空白模型字段视为省略。非空模型明确拒收且未派发时，同轮可用 `brief:"@retry"` 单次纠错，无需重写简报。
+- 本地 Hub/TUI 接班会话可用 `handoff_read({})` 核对回执后直接读取简报；保留单跳路径。修正工具与技能中的任务板快照说明。
+
 ## 0.19.0 — 2026-12-31
 
 - 采用 Auto Core 1.x 与 Hub sessions 接口；交接审计降为历史上下文，批内单遍读取。

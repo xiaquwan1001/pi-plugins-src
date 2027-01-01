@@ -222,6 +222,34 @@ function* auditRecords(stateDir, needle) {
 	}
 }
 
+// Resolve a local pointer only for its recorded recipient. Never guess from the
+// newest file in a workspace, a session_start observation, or text in a prompt.
+export function readHandoffPointer({ sessionId, cwd } = {}, opts = {}) {
+	if (!textOrNull(sessionId) || sessionId === "unknown" || !textOrNull(cwd) || !path.isAbsolute(cwd)) return null;
+	const stateDir = auditRoot(opts);
+	const workspace = canonPath(cwd, opts.env);
+	let pointer = null;
+	for (const row of auditRecords(stateDir, JSON.stringify(sessionId))) {
+		const to = row?.event === "dispatch" && row.provider === "hub" ? row.toSessionId
+			: row?.event === "swapped" && !row.provider ? row.replacementSessionId : null;
+		if (to !== sessionId || row.reason || row.promptFailed || row.ok === false) continue;
+		if (row.kickoffMode !== "pointer" || (row.relation !== undefined && row.relation !== "handoff") ||
+			!textOrNull(row.cwd) || !path.isAbsolute(row.cwd) || canonPath(row.cwd, opts.env) !== workspace ||
+			!textOrNull(row.sessionId) || row.sessionId === sessionId || row.sessionId === "unknown") return null;
+		const dir = path.join(stateDir, "briefs");
+		const file = safeBriefFile(row.briefFile, dir);
+		if (!file || (pointer && pointer !== file)) return null;
+		// Only the archive itself, not a link to a different brief or a nested directory.
+		try {
+			if (path.dirname(row.briefFile) !== dir || !fs.lstatSync(row.briefFile).isFile()) return null;
+		} catch {
+			return null;
+		}
+		pointer = file;
+	}
+	return pointer;
+}
+
 // TUI session_start can precede model refusal; require the command's actual swap.
 // Never infer a target from a PID, workspace recency, a brief or last-handoff.json.
 function* confirmedDepartures({ sessionId, cwd, since } = {}, opts, chain = false) {

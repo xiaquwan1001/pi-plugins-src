@@ -105,7 +105,9 @@ export function createHost(extension, options = {}) {
 		},
 	};
 
+	const branch = [];
 	const sessionManager = {
+		getBranch: () => branch,
 		getSessionId: () => options.sessionId ?? "01234567-89ab-cdef-0123-456789abcdef",
 		getSessionFile: () => options.sessionFile ?? "/tmp/parent-session.jsonl",
 	};
@@ -221,7 +223,14 @@ export function createHost(extension, options = {}) {
 		emit,
 		makeStale,
 		newCtx: makeCtx,
-		tool: (args, context = ctx) => registrations.tools.session_handoff.execute("call-1", args, undefined, undefined, context),
+		branch,
+		async tool(args, context = ctx) {
+			const id = "call-" + (branch.length + 1);
+			branch.push({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id, name: "session_handoff", arguments: args }] } });
+			const result = await registrations.tools.session_handoff.execute(id, args, undefined, undefined, context);
+			branch.push({ type: "message", message: { role: "toolResult", toolName: "session_handoff", toolCallId: id, ...result } });
+			return result;
+		},
 		command: (args, context = ctx) => registrations.commands["handoff-new"].handler(args, context),
 	};
 }

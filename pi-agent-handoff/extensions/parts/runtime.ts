@@ -7,7 +7,7 @@
 import type { HandoffConfig } from "../../src/config.ts";
 import { inChildProcess, readConfig as readConfigFile, unattended } from "../../src/config.ts";
 import { createLastHandoffStore, type LastHandoffSnapshot, type LastHandoffStore } from "../../src/last-handoff.ts";
-import { createHandoffProvider, type HandoffProvider } from "../../src/provider.ts";
+import { createHandoffProvider, type HandoffProvider, type HandoffSubmitInput } from "../../src/provider.ts";
 import { notifySwitchBridge as notifyBridge } from "../../src/switch-bridge.ts";
 import { detectSubagentsSupport, type SubagentsSupport } from "../pi-subagents-support.ts";
 
@@ -52,6 +52,13 @@ export type HandoffRuntime = {
 	usedThisRun: boolean;
 	/** 只在首次尝试时给纠错建议，避免模型反复照错误提示重交。失败不占成功名额。 */
 	attemptedThisRun: boolean;
+	/** One model-only correction. Never retain worker capabilities, signals or model choices. */
+	modelCorrection?: {
+		callId: string;
+		sessionId: string;
+		cwd: string;
+		fields: Pick<HandoffSubmitInput, "brief" | "goal" | "done" | "todo" | "human" | "acceptance">;
+	};
 	readConfig(): HandoffConfig;
 	/** Tool-path hub handoff waiting for its old turn's agent_settled audit. */
 	toolSettlement?: ToolSettlement;

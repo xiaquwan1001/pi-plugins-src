@@ -7,7 +7,7 @@
  * 归档只是**审计/复现**用的：交接真正依赖的是内存里的 brief（`Pending`），所以这里写不进去只返回
  * `undefined`，不阻断交接。
  */
-import { kickoffBodyFor, kickoffPointerBody, notifyTag, saveKickoffBrief } from "pi-plugin-kit";
+import { KICKOFF_POINTER_PREFIX, kickoffBodyFor, kickoffPointerBody, notifyTag, saveKickoffBrief } from "pi-plugin-kit";
 
 /**
  * brief 长度下限的唯一判据：`session_handoff`（tool）与 `/handoff-new`（命令，pi-auto 也会直接派发）都调它。
@@ -47,8 +47,19 @@ const POINTER_HINT =
  * 刻意不抄 brief 里的具体待办：这份文字的唯一职责是「告诉新会话文件在哪、什么时候读」，
  * 一旦把目标也列出来，新会话就会跳过规划直接照着干（`kickoffMode:"pointer"` 要解决的正是这个）。
  */
+const READ_HINT = "\n先用 handoff_read({}) 读取；不可用时用 read 读上面的路径。";
+
+/** For discovery and matching only. Never use a path parsed from a message for I/O. */
+export function kickoffPointerIn(prompt: string): string | undefined {
+	if (!prompt.startsWith(notifyTag("handoff", "kickoff"))) return;
+	const parts = prompt.split(KICKOFF_POINTER_PREFIX);
+	if (parts.length !== 2) return;
+	const lines = parts[1].split("\n", 3);
+	if (lines[1]?.startsWith("  ") && lines[2] === READ_HINT.trim()) return lines[1].slice(2);
+}
+
 export function pointerBody(briefFile: string, briefBytes?: number): string {
-	return kickoffPointerBody(briefFile, briefBytes);
+	return kickoffPointerBody(briefFile, briefBytes) + READ_HINT;
 }
 
 /** 指针模式的 kickoff 消息：来源标签 + `# goal` 标题 + `pointerBody` + 尾巴。 */
@@ -70,7 +81,7 @@ export function kickoffFor(input: {
 }): { text: string; mode: "pointer" | "full" } {
 	const planned = kickoffBodyFor({ mode: input.mode, brief: input.brief, briefFile: input.briefFile });
 	if (planned.mode === "pointer") {
-		return { text: buildPointerKickoff(planned.body, input.goal), mode: "pointer" };
+		return { text: buildPointerKickoff(planned.body + READ_HINT, input.goal), mode: "pointer" };
 	}
 	return { text: buildKickoff(input.brief, input.goal), mode: "full" };
 }

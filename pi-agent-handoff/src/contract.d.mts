@@ -59,6 +59,10 @@ export function readHandoffRoute(
 	opts?: HandoffContractReadOpts,
 ): { sessionId: string; departures: HandoffDeparture[] }
 	| { sessionId: null; departures: HandoffDeparture[]; reason: "handoff-cycle" } | null;
+/** Unambiguous local TUI/Hub pointer for a recipient, not an active claim. */
+export function readHandoffPointer(
+	target: { sessionId: string; cwd: string }, opts?: HandoffContractReadOpts,
+): string | null;
 export function readHandoffContext(
 	target: { sessionId?: string },
 	opts?: HandoffContractReadOpts,

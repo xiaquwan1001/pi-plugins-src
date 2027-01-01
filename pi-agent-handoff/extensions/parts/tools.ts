@@ -1,7 +1,10 @@
 /** `session_handoff` 工具注册面（schema / 文案 / execute）。 */
+import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import { kickoffPointerIn } from "../../src/brief.ts";
+import { readHandoffPointer } from "../../src/contract.mjs";
 import type { HandoffSubmitResult, WorkerTransfer } from "../../src/provider.ts";
 import type { HandoffRuntime } from "./runtime.ts";
 
@@ -17,10 +20,11 @@ function refusal(result: Extract<HandoffSubmitResult, { ok: false }>, first: boo
 	if (retryAfterCorrection) {
 		lines.push("本次任务未派发，仍由当前会话负责。");
 		if (retryAfterCorrection === "model") {
-			const example = currentModel && reason === "invalid-model" ? `（沿用当前模型可填 ${JSON.stringify(currentModel)}）` : "";
-			lines.push(`若未指定目标，省略 model；否则填写完整的 provider/model${example}。不要传空字符串或擅自换模型。`);
+			const target = currentModel && reason === "invalid-model" ? JSON.stringify(currentModel) : '"provider/model-id"';
+			lines.push(`若授权与预算允许，填正确的完整模型名，立即单独再次调用 session_handoff({brief:"@retry", model:${target}}) 一次。示例仅供格式参考，不擅自换模型。其他字段留空，自动复用简报和验收。`);
+		} else {
+			lines.push("若仍有授权且预算允许，修正 brief，保留其余参数，立即单独再次调用 session_handoff 一次，无需等用户催促。");
 		}
-		lines.push(`若仍有授权且预算允许，修正 ${retryAfterCorrection}，保留其余参数，立即单独再次调用 session_handoff 一次，无需等用户催促。`);
 	} else if (reason === "not-tui" || reason === "child-process") {
 		lines.push('Write the brief into the project and stop with `auto_switch({action:"off"})`; pick it up in a TUI session or a hub-managed RPC session with a reachable hub provider.');
 	} else {
@@ -57,7 +61,40 @@ function standalone(ctx: ExtensionContext, id: string) {
 	return calls.length === 1 && calls[0].id === id && calls[0].name === "session_handoff";
 }
 
+function canReuse(ctx: ExtensionContext, id: string, correction: NonNullable<HandoffRuntime["modelCorrection"]>) {
+	if (correction.sessionId !== ctx.sessionManager.getSessionId() || correction.cwd !== ctx.cwd || !standalone(ctx, id)) return false;
+	const last = ctx.sessionManager.getBranch().findLast(e => e.type === "message" && (e.message.role === "toolResult" || e.message.role === "user"));
+	if (last?.type !== "message" || last.message.role !== "toolResult") return false;
+	const m = last.message;
+	return m.toolName === "session_handoff" && m.toolCallId === correction.callId && m.isError &&
+		(m.details as { retryAfterCorrection?: string } | undefined)?.retryAfterCorrection === "model";
+}
+
 export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): void {
+	pi.registerTool({
+		name: "handoff_read",
+		label: "Read Handoff",
+		defaultActive: false,
+		exposure: "model-only",
+		annotations: { readOnlyHint: true },
+		reachesTools: () => ["read"],
+		description: "Read this session's local handoff brief via read. No path or ID needed. Not a task claim.",
+		parameters: Type.Object({}, { additionalProperties: false }),
+		async execute(_id, _params, signal, _onUpdate, ctx) {
+			const sessionId = ctx.sessionManager.getSessionId();
+			const file = readHandoffPointer({ sessionId, cwd: ctx.cwd }, { stateDir: runtime.stateDir });
+			const first = ctx.sessionManager.getBranch().find(e => e.type === "message" && e.message.role === "user");
+			const content = first?.type === "message" && first.message.role === "user" ? first.message.content : "";
+			const prompt = typeof content === "string" ? content : content.find(b => b.type === "text")?.text;
+			// Check the active branch against the receipt, never execute a prompt-supplied path.
+			if (!file || !prompt || kickoffPointerIn(prompt) !== path.join(runtime.briefDir, path.basename(file))) {
+				return { isError: true, details: { reason: "no-bound-pointer" },
+					content: [{ type: "text", text: "无法确认本会话的交接指针。核对首条消息，用 read 读取其中的交接文件；不要猜最新文件。" }] };
+			}
+			const { result, isError } = await ctx.executeTool("read", { path: file }, { signal });
+			return { content: result.content, details: result.details, isError };
+		},
+	});
 	if (process.env.PI_TASKBOARD_WORKER === "1") {
 		pi.events?.on?.("pi-agent-handoff:worker:v1", data => {
 			if (data && typeof data === "object" && "ctx" in data && data.ctx && workerTransfer(pi, data.ctx as ExtensionContext)) {
@@ -67,27 +104,25 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 	}
 	pi.registerTool({
 		name: "session_handoff",
+		executionMode: "sequential",
 		label: "Session Handoff",
 		description:
-			"Hand the work to a brand-new session: pass a self-contained brief (or the batch facts done/todo/human), " +
-			"this run ends and a /new-equivalent session starts from it, so work continues without a human. The brief is " +
-			"persisted in full; by default the new session's first message is a pointer to that file (read it first, then plan), " +
-			"not the text itself. Use when the context is nearly full, the remaining work is scattered " +
-			"enough to want a clean context (e.g. to fan out subagents), or a batch is finished and the next batch should " +
-			"continue now in a fresh session. Do not just end the turn idle with non-human work left. " +
-			"Irreversible: the current session is not resumed automatically.",
+			"Call session_handoff alone to continue authorized unfinished work in a fresh session. " +
+			"Usually pass just {goal, brief, acceptance}; OR use done/todo/human instead of brief. Leave unused strings empty. " +
+			"The replacement gets a file pointer by default (read it first, then plan). On acceptance stop; " +
+			"this session is not resumed automatically. Never resubmit if delivery is uncertain.",
 		parameters: Type.Object({
 			brief: Type.Optional(
 				Type.String({
 					description:
 						"Self-contained brief for the new session: background and decisions already made, absolute file/dir " +
 						"paths, the to-do list, and how each item is verified. The new session does not see this conversation. " +
-						"Wins over done/todo/human when both are given.",
+						"Replaces done/todo. Any separate human and acceptance are included. No automatic taskboard snapshot.",
 				}),
 			),
 			goal: Type.Optional(Type.String({ description: "One-line goal, stored in the brief header and shown as the kickoff title." })),
 			model: Type.Optional(Type.String({
-				description: "Exact provider/model ID for the new session (e.g. anthropic/claude-sonnet-4-5). Omit the field (never pass an empty string) to keep the usual model selection (Hub inherits the current session model and reports an explicit fallback if it cannot be applied). Does not change the default.",
+				description: 'Omit or use "" for normal selection (Hub and workers inherit). Only set an exact provider/model for an authorized override.',
 			})),
 			done: Type.Optional(
 				Type.String({ description: "Batch facts instead of a written brief: what this session finished (1-3 lines, the new session's do-not-redo list)." }),
@@ -103,19 +138,31 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			acceptance: Type.Optional(
 				Type.String({
 					description:
-						"验收标准（可执行命令 + 期望结果，或可核实的文件/任务板指针）；写进 brief 的验收章节，并与 taskboard 快照/未收尾项一起自动附带。",
+						"验收命令和预期结果，或可核实的文件/任务板指针。正文已有则留空。",
 				}),
 			),
 		}),
 		async execute(id, params, signal, _onUpdate, ctx) {
-			const brief = String(params.brief ?? "").trim();
-			const done = String(params.done ?? "").trim();
-			const todo = String(params.todo ?? "").trim();
-			const human = String(params.human ?? "").trim();
-			const goal = params.goal ? String(params.goal).trim() : undefined;
-			const acceptance = params.acceptance ? String(params.acceptance).trim() : undefined;
 			const first = !runtime.attemptedThisRun;
 			runtime.attemptedThisRun = true;
+			// Some clients fill every optional string. Blank is not an explicit model request.
+			const model = params.model?.trim() || undefined;
+			const correction = runtime.modelCorrection;
+			runtime.modelCorrection = undefined;
+			const reuse = params.brief?.trim() === "@retry";
+			if (reuse && (!model || !correction || !canReuse(ctx, id, correction) ||
+				[params.goal, params.done, params.todo, params.human, params.acceptance].some(v => v?.trim()))) {
+				return refusal({ ok: false, reason: "invalid-correction",
+					message: "@retry 仅供本轮明确未派发的模型纠错，须单独指定完整 model，其他字段留空。" }, false);
+			}
+			const input = reuse && correction ? correction.fields : params;
+			const brief = input.brief?.trim() ?? "";
+			const done = input.done?.trim() ?? "";
+			const todo = input.todo?.trim() ?? "";
+			const human = input.human?.trim() ?? "";
+			const goal = input.goal?.trim() || undefined;
+			const acceptance = input.acceptance?.trim() || undefined;
+			const fields = { brief, goal, done, todo, human, acceptance };
 
 			// 门槛、brief 上限、能力、去抖、同会话窗与「本轮已交过」都是 `src/provider.ts` 的判据（两条通道共用一份）。
 			// tool 路径额外带 `usedThisRun`：同一轮不许交两次（否则刚置位的 pending 会被自己冲掉）。
@@ -132,18 +179,17 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 			const result = await runtime.provider.submit(ctx, {
 				...(transfer ? { worker: { transfer, signal } } : {}),
 				kind,
-				brief,
-				goal,
-				model: params.model,
-				done,
-				todo,
-				human,
-				acceptance,
+				...fields,
+				model,
 				usedThisRun: runtime.usedThisRun,
 				via: "tool",
 			});
 			if (!result.ok) {
-				return refusal(result, first, ctx.model && `${ctx.model.provider}/${ctx.model.id}`);
+				if (first && result.retryAfterCorrection === "model" && standalone(ctx, id)) {
+					runtime.modelCorrection = { callId: id, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, fields };
+				}
+				return refusal(result, first && (result.retryAfterCorrection !== "model" || !!runtime.modelCorrection),
+					ctx.model && `${ctx.model.provider}/${ctx.model.id}`);
 			}
 			runtime.usedThisRun = true;
 			if (result.provider === "taskboard") {
@@ -187,7 +233,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 						provider: "hub",
 						toSessionId: target,
 						sessionId: target,
-						...(result.model ? { model: result.model } : params.model === undefined ? {} : { model: params.model.trim() }),
+						...(result.model ? { model: result.model } : model ? { model } : {}),
 						...(result.modelSource ? { modelSource: result.modelSource } : {}),
 						...(result.modelFallback ? { modelFallback: result.modelFallback } : {}),
 						...(result.oldStop ? { oldStop: result.oldStop } : {}),
@@ -208,7 +254,7 @@ export function registerHandoffTool(pi: ExtensionAPI, runtime: HandoffRuntime): 
 				details: {
 					briefFile: result.briefFile,
 					goal,
-					...(params.model === undefined ? {} : { model: params.model.trim() }),
+					...(model ? { model } : {}),
 					composedFromBatchFacts: kind === "renew",
 				},
 				terminate: true,

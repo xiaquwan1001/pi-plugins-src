@@ -148,7 +148,7 @@ async function rpcFixture(t, { model, onCreate, onPrompt, onAbort } = {}) {
 }
 
 const parentModel = { provider: "fixture", id: "gpt-test" };
-for (const params of [{ brief: BRIEF }, { done: "finished reviewing", todo: "verify offline" }]) {
+for (const params of [{ brief: BRIEF, model: "" }, { done: "finished reviewing", todo: "verify offline" }]) {
 	test(`RPC tool (${params.brief ? "written" : "renew"}) returns before idle; one kickoff, no HTTP self-abort`, async (t) => {
 		const idle = Promise.withResolvers();
 		const blocked = Promise.withResolvers();
@@ -541,7 +541,8 @@ test("Hub handoff forwards the requested model, verifies it, and keys retries by
 		assert.equal(rejected.details.retryAfterCorrection, "model");
 		assert.deepEqual(hub.seen.filter((r) => r.method === "POST").map((r) => r.url), ["/v1/sessions"]);
 		hub.seen.length = 0;
-		const result = await host.tool({ brief: input.brief, model: input.model });
+		const result = await host.tool({ brief: "@retry", model: input.model });
+		assert.equal(rejected.details.briefFile, result.details.briefFile);
 		assert.equal(result.terminate, true);
 		assert.deepEqual(hub.seen.filter((r) => r.method === "POST").map((r) => r.url), [
 			"/v1/sessions", "/v1/sessions/new-id/prompt",
@@ -589,7 +590,8 @@ test("a prompt failure cannot invite a new handoff, even if its code looks like 
 		assert.equal(result.details.promptFailed, true);
 		assert.equal(result.details.retryAfterCorrection, undefined);
 		assert.match(result.content[0].text, /核查.*不要重复提交/);
-		assert.doesNotMatch(result.content[0].text, /未派发|单独再次调用/);
+		assert.doesNotMatch(result.content[0].text, /未派发|单独再次调用|@retry/);
+		assert.equal((await host.tool({ brief: "@retry", model: "fixture/default" })).details.reason, "invalid-correction");
 		assert.deepEqual(hub.seen.filter(r => r.method === "POST").map(r => r.url), ["/v1/sessions", "/v1/sessions/created/prompt"]);
 	} finally {
 		delete process.env.PI_HUB;

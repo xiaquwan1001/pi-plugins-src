@@ -71,10 +71,12 @@ test("kickoffFor：pointer 需要文件真的在盘上；没有文件就退回�
 	const pointer = kickoffFor({ mode: "pointer", brief: BRIEF, goal: "g", briefFile: "/tmp/x.md" });
 	assert.equal(pointer.mode, "pointer");
 	assert.ok(pointer.text.includes("/tmp/x.md"));
+	assert.ok(pointer.text.includes("handoff_read({})"));
 
 	const noFile = kickoffFor({ mode: "pointer", brief: BRIEF, goal: "g" });
 	assert.equal(noFile.mode, "full", "读不到文件的指针等于丢交接 ⇒ 退回全文");
 	assert.ok(noFile.text.includes(BRIEF));
+	assert.doesNotMatch(noFile.text, /handoff_read/);
 
 	const full = kickoffFor({ mode: "full", brief: BRIEF, goal: "g", briefFile: "/tmp/x.md" });
 	assert.equal(full.mode, "full");
@@ -111,6 +113,32 @@ test("归档文件名是内容寻址：同一份 brief ⇒ 同一个文件（hub
 });
 
 // ---------------------------------------------------------------- provider / 通道
+
+test("handoff_read checks the branch pointer and honors the host read gate", async t => {
+	const { agent, host } = await setup({ initialModel: { provider: "test", id: "model" }, availableModels: [{ provider: "test", id: "model" }] });
+	t.after(agent.cleanup);
+	// The fake TUI provides a replacement SessionManager when there is a model setup hook.
+	const submitted = await host.tool({ brief: BRIEF, model: "test/model" });
+	await host.command("");
+	const prompt = host.calls.sendUserMessage[0].text;
+	const message = { role: "user", content: prompt.replace(submitted.details.briefFile, "/other.md") };
+	const ctx = host.newCtx();
+	ctx.sessionManager.getSessionId = () => "replacement-id";
+	ctx.sessionManager.getBranch = () => [{ type: "message", message }];
+	const reads = [];
+	ctx.executeTool = async (name, args) => {
+		reads.push([name, args]);
+		return { isError: true, result: { content: [{ type: "text", text: "blocked" }], details: {} } };
+	};
+	const read = () => host.registrations.tools.handoff_read.execute("read-1", {}, undefined, undefined, ctx);
+	assert.equal((await read()).details.reason, "no-bound-pointer");
+	assert.deepEqual(reads, []);
+	message.content = prompt;
+	const result = await read();
+	assert.equal(result.isError, true);
+	assert.equal(result.content[0].text, "blocked");
+	assert.deepEqual(reads, [["read", { path: submitted.details.briefFile }]]);
+});
 
 test("默认 pointer：pending.kickoff 只带指针，全文在 archive 里；换手后送的就是这一条", async () => {
 	const { agent, host, mod, provider } = await setup({ sessionId: "session-old-1" });

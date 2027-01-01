@@ -193,7 +193,8 @@ export function registerHandoffCommand(pi: ExtensionAPI, runtime: HandoffRuntime
 					// kickoff 已入队或已因模型未就绪而留在编辑器）。不要回滚已换掉的会话；只在 kickoff
 					// 没被拦下时补记 swapped。
 					if (withSessionRan) {
-						if (!kickoffHeld) log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal), lateConfirm: true });
+						if (!kickoffHeld) log({ event: "swapped", briefBytes, replacementSessionId, goal: clampGoal(goal),
+							briefFile: typedBriefFile, kickoffMode: planned.mode, kickoffBytes, lateConfirm: true });
 						return;
 					}
 					refuseTimeout(error.label);

@@ -17,6 +17,7 @@ import {
 	isActiveHandoffClaim,
 	readHandoffClaim,
 	readHandoffDeparture,
+	readHandoffPointer,
 	readHandoffRoute,
 	readHandoffContext,
 	readHandoffContexts,
@@ -37,6 +38,37 @@ function fixture(t) {
 	});
 	return { root, env, stateDir, briefsDir, audit, append, outside };
 }
+
+test("local kickoff pointers require a unique receipt for this recipient and workspace", t => {
+	const { root: cwd, env, briefsDir, audit, append, outside } = fixture(t);
+	const file = path.join(briefsDir, "mine.md");
+	const other = path.join(briefsDir, "other.md");
+	const link = path.join(briefsDir, "link.md");
+	const external = path.join(outside, "external.md");
+	for (const f of [file, other, external]) fs.writeFileSync(f, "fixture");
+	fs.symlinkSync(external, link);
+	const internal = path.join(briefsDir, "also-mine.md");
+	fs.symlinkSync(other, internal);
+	const base = { sessionId: "source", cwd, briefFile: file, kickoffMode: "pointer" };
+	const hub = { ...base, event: "dispatch", provider: "hub", toSessionId: "recipient", relation: "handoff" };
+	const read = sessionId => readHandoffPointer({ sessionId, cwd }, { env });
+	for (const [i, patch] of [
+		{ event: "refuse" }, { event: "settled" }, { promptFailed: true }, { ok: false }, { reason: "undelivered" },
+		{ relation: "spawn" }, { cwd: outside }, { kickoffMode: "full" }, { briefFile: external }, { briefFile: link },
+		{ briefFile: "missing" }, { briefFile: internal }, { sessionId: "unknown" }, { provider: "taskboard" },
+	].entries()) {
+		const toSessionId = "invalid-" + i;
+		append({ ...hub, toSessionId, ...patch });
+		assert.equal(read(toSessionId), null);
+	}
+	append(hub, audit + ".1");
+	append({ ...base, event: "swapped", replacementSessionId: "tui", briefFile: other });
+	assert.equal(read("source"), null);
+	assert.equal(read("tui"), fs.realpathSync(other));
+	assert.equal(read("recipient"), fs.realpathSync(file));
+	append({ ...hub, briefFile: other });
+	assert.equal(read("recipient"), null, "do not choose the newest of two different pointers");
+});
 
 test("departure requires successful outgoing delivery, exact workspace, source and subscription window", t => {
 	const { root, env, audit, append, outside } = fixture(t);

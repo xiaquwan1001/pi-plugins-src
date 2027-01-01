@@ -4,6 +4,7 @@ import { claimSettleDispatch } from "pi-plugin-kit";
 import { injectCommand } from "pi-session-inject";
 
 import { appendHandoffAudit } from "../../src/audit-log.ts";
+import { kickoffPointerIn } from "../../src/brief.ts";
 import { recordSwapOnStart } from "../../src/confirm.ts";
 import { findHandoffModel, HANDOFF_MODEL_ENTRY, matchesHandoffModel } from "../../src/model.ts";
 import { lookupHandoffProvider, registerHandoffProvider } from "../../src/provider.ts";
@@ -15,6 +16,7 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 	// 同一 settle 周期只许一个派发者（kit `claimSettleDispatch`），与旧扩展共享仲裁。
 	// 拿不到仲裁**不清 pending、不发**：下一个 settle 周期会重试（pending 与 brief 都在盘上）。
 	pi.on("agent_settled", (event, ctx) => {
+		runtime.modelCorrection = undefined;
 		// 工具内 hub 交接：投递已成功、旧轮在本地请求 abort 后落到 settle。只记一次旧轮终止结果
 		// （兜底/独立于新会话投递成功），消费掉即不再重复记。
 		const settlement = runtime.toolSettlement;
@@ -52,7 +54,15 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 
 	// A new user turn re-arms the one-handoff-per-run budget; a handoff queued in a previous run
 	// (dispatch refused / host never settled) must not survive into it.
-	pi.on("before_agent_start", (_event, ctx) => {
+	pi.on("before_agent_start", (event, ctx) => {
+		// A pointer is a discovery hint only. The reader verifies the session's receipt on use.
+		if (event.messageType === "user" && kickoffPointerIn(event.prompt)) {
+			const selected = event.systemPromptOptions.selectedTools;
+			if (selected.includes("read") && selected.includes("session_handoff") && !selected.includes("handoff_read")) {
+				selected.push("handoff_read");
+			}
+		}
+		runtime.modelCorrection = undefined;
 		runtime.usedThisRun = false;
 		runtime.attemptedThisRun = false;
 		runtime.toolSettlement = undefined;
@@ -62,6 +72,7 @@ export function registerHandoffEvents(pi: ExtensionAPI, runtime: HandoffRuntime)
 	// 会话结束（含换会话、进程退出）：pending 与兜底计时器一起撤，并把全局 provider 摘掉，
 	// 免得下一个实例（或测试）拿到指向死 store 的服务。
 	pi.on("session_shutdown", () => {
+		runtime.modelCorrection = undefined;
 		runtime.toolSettlement = undefined;
 		runtime.provider.clear("session-shutdown");
 		if (lookupHandoffProvider() === runtime.provider) registerHandoffProvider(undefined);

@@ -133,7 +133,7 @@ export async function submitHandoff(
 			briefBytes: Buffer.byteLength(pending.brief, "utf8"),
 		});
 	}
-	// 可选收尾闸（`closingGate:"block"`）：未收尾项非空就拒收，逼收尾或显式改配置；默认 `warn` 只写进 brief。
+	// 可选收尾闸（`closingGate:"block"`）：未收尾项非空就拒收，逼收尾或显式改配置；默认 `warn` 不采集、不阻断。
 	if (deps.config().closingGate === "block" && input.kind !== "auto") {
 		const unclosed = unclosedItems(ctx.cwd, deps.factsExec);
 		if (unclosed.length) {

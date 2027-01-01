@@ -38,6 +38,7 @@ Hub-managed RPC sessions require **pi-hub 0.87.0 or newer**. Local TUI handoffs 
 
 - `readHandoffDeparture({ sessionId, cwd, since }, { env, now })`：查原工作区从 `since`（ISO 时间）至观察时刻的交出记录，返回 `{ fromSessionId, toSessionId, event, at }` 或 `null`。只认 Hub 成功投递的交接（旧日志未标关系时按原交接语义）或 TUI 命令确认的换手，不认建会话、拒收、仅结束旧轮、显式 fork/spawn/relay。不证明新会话仍在工作，不授予任何任务租约。
 - `readHandoffRoute({ sessionId, cwd, since }, { env, now })`：给 [Peer 完成通知](../pi-peer-agent/README.md) 和 [任务板](../pi-taskboard/README.md#核心语义) 查询自订阅的接收者。按时间顺序，从订阅后首次确认的换手开始，逐次核对当前会话和原工作区；旧会话后来另开一条交接线不分走此前的通知。返回 `{ sessionId, departures }`，无交接返回 `null`，成环时 `sessionId: null, reason: "handoff-cycle"`，不回投。只读发送前已有的审计，不重定向已排队的邮件。
+- `readHandoffPointer({ sessionId, cwd }, { env })`：只返回该接手会话、该工作区唯一确认的本地交接文件；缺失、冲突、越界、非交接关系返回 `null`。不授予任务权限。
 - `readHandoffContext({ sessionId }, { env })`：返回带 `at`、事件类型（`event`）、来源标识（`source:"handoff"`、`fromSessionId`、`via`）的历史上下文，
   结构上固定 `kind:"handoff-history"`、`historical:true`、`active:false`、`activeClaim:false`、`claimStatus:"historical"`；
   只读 `state/briefs/` 子树内 brief，越界/拒收/坏数据/缺文件/无 sessionId 返回 `null`（fail-open）。
@@ -77,7 +78,7 @@ session_handoff({
 })
 ```
 
-Omit `model` (do not pass an empty string) to keep the existing selection behavior: TUI keeps normal selection, and the
+Omit `model` to keep the existing selection behavior. The tool treats empty and whitespace-only model fields as omitted, including when a client fills every optional string. TUI keeps normal selection, and the
 Hub provider inherits the current session model for the replacement session (if the Hub cannot apply it, the tool receipt
 and audit row report an explicit model fallback instead of silently pretending it inherited). This does not change the
 current session’s model or Pi’s default. The model must be configured where the new session runs. If TUI cannot
@@ -87,29 +88,26 @@ On refusal, the tool returns `isError: true` without terminating the run. Its te
 and next step; `details.reason` matches the audit. Only the first attempt per run can set
 `details.retryAfterCorrection` (`model` or `brief`). This means no kickoff was sent and the agent can
 correct that field and call the tool again immediately, not that the transport should replay it.
+For a model correction, call `session_handoff({brief:"@retry", model:"provider/model-id"})` with the
+correct authorized model **instead of rewriting the brief**. This one-use shorthand reuses the other
+fields in memory only within the same run and session, immediately after a confirmed model refusal.
+Use it alone, leave all other fields empty and do not change the target without authorization.
 A Hub model mismatch can leave an idle session. A prompt failure, ambiguous delivery, or a duplicate
 submission never carries this invitation. See the [retry instructions](skills/agent-handoff/SKILL.md#if-the-tool-refuses-the-handoff).
 
 Brief source, in order:
 
-- `brief` — a self-contained brief the model wrote (wins over the three facts below).
+- `brief` — a self-contained brief (replaces `done` and `todo`; do not write both forms).
 - `done` + optional `todo` / `human` — the batch facts for a finished batch whose project still has
   non-human work: the brief is composed here (`renewBrief`: what not to redo, what remains, what is
-  blocked on a human, plus git log/status and file pointers). `done` alone is enough.
+  blocked on a human). `done` alone is enough.
 - `acceptance` — 可执行验收标准（命令 + 期望结果，或可核实指针）：写进 brief 的验收章节。
 - `human` contract: only empirically verified blockers that physically/permission-wise require a human
   (`禁写推测`: a single failed probe such as “device unplugged/needs power” is not a human gate; put it in
   `todo`/`next` marked 待核实). Include the evidence and exact human action.
-- written `brief` + `human` — `human` is merged into `## 卡人的项（不要再试，等用户）`
-  (skipped if the brief already has that section).
-- every composed/written brief (once it passes the minimum length) automatically appends a closing section:
-  taskboard snapshot (`taskboard brief --cwd <cwd> --json`: active tasks + acceptance + compact
-  progress/checkpoint summary + pi-auto next marker, whose full text appears exactly once and whose
-  `checkpoints` get a compact unverified-first summary), explicit `acceptance` if given, and
-  「未收尾项（自动采集）」 (dirty worktree with an explicit 「另有 N 项未列出」 when >10 entries, active
-  tasks missing acceptance, dangling next marker as a pointer only). If `acceptance` is empty but the
-  brief body already carries an acceptance section (`## 验收` / `验收（` / `acceptance` heading), the
-  「未显式给出 acceptance」 prompt is omitted.
+- A separate `human` is merged into the written brief unless already included. The tool appends explicit
+  `acceptance` and the previous session reference. **No automatic taskboard snapshot, Git status,
+  checkpoint summary or list of unfinished work.** Include any required evidence or pointers yourself.
 - all empty ⇒ the call is refused (`no-brief`) and nothing is archived or dispatched.
 
 The audit log records both `via:"tool"` and `briefSource:"written" | "renew"`, so a composed brief is
@@ -130,12 +128,19 @@ A brief describes the state of the work. The replacement session should verify t
 active writers and inspect the current tree before deciding what remains to be done.
 
 - `kickoffMode:"pointer"` (default) — the brief is persisted in full, and the kickoff message carries
-  its absolute path only (no planning lecture). The archive/pointer primitives live in `pi-plugin-kit`
+  the path and a short read hint, not the task list. The archive/pointer primitives live in `pi-plugin-kit`
   (`prepareKickoff` / `kickoffPointerBody`), shared with `pi-peer-agent` so both entry points deliver the
   same file-pointer first message instead of pre-injecting the brief.
   The audit row records `kickoffMode`, `briefFile`, `kickoffBytes` vs `briefBytes`: "how much was held
   back from the planning step" is a measurement, not a claim.
 - `kickoffMode:"full"` — the whole brief is injected as the first message (the 0.10.x behaviour).
+
+On a local handoff kickoff, use **`handoff_read({})`** to read the brief without copying a path.
+This normally inactive tool is offered on pointer kickoffs when `read` and `session_handoff` are active.
+It checks the receiving session, workspace and active branch against the audit and delegates to Pi's
+`read` (same policy and truncation). If unavailable or the receipt is missing, check the kickoff and
+use its exact path with `read`; never choose a file by recency. Peer and Taskboard launches keep their
+own pointers. A brief is historical context, not a task lease.
 
 The pointer is only used when the file actually exists (a failed archive write falls back to the full
 brief) and, on the hub path, only when the endpoint is local (a file path is meaningless to a pi process
@@ -187,7 +192,7 @@ to `pi-auto` (`renew-handoff-done`); each side writes its own audit entry and ne
 |---|---|---|
 | `minBriefChars` | `40` | Lower bound for a brief; the upper bound is 32 KiB. |
 | `kickoffMode` | `"pointer"` | What the replacement session receives: `pointer` = the brief's file path only; `full` = the brief itself as the first message. `pointer` degrades to `full` if the brief could not be written to disk (and on the hub path when the hub endpoint is not local). |
-| `closingGate` | `"warn"` | `warn` = include auto-collected unclosed items in the brief; `block` = refuse the handoff (`unclosed-work`) when the worktree is dirty, an active task has no `acceptance`, or a pi-auto next marker is still present. |
+| `closingGate` | `"warn"` | `warn` = no automatic closing check; `block` = refuse a non-auto submission (`unclosed-work`) when the worktree is dirty, an active task has no `acceptance`, or a pi-auto next marker is still present. |
 
 Legacy `switchPolicy`, `switchPromptTimeoutMs` and `switchTimeoutAnswer` do not control switching.
 The last two only affect the configuration snippet suggested by the probe.
@@ -339,10 +344,9 @@ version and route configuration. None of these statuses causes a second request 
 | 换了会话但新会话没跑 brief | 同一份 `audit.log` 的 `swapped` 行 + `<agentDir>/state/agent-handoff/last-handoff.json`（`fromPid` / `fromSessionId` / `cwd` / `at`，只留最后一次） |
 | 命令挂住不返回 | `audit.log` 里 `reason:"timeout"`；上界由 `PI_AGENT_HANDOFF_WAIT_MS`（默认 90 s）定 |
 | 收到 pi-subagents 换会话提示 | `<agentDir>/state/agent-handoff/pi-subagents-bridge.log`（一次一条建议，不是闸门） |
-| 想找回被拒收的 brief | `<agentDir>/state/agent-handoff/briefs/`（拒收不丢件，先归档再报错） |
+| 想找回被拒收的 brief | 以回执的 `briefFile` 为准。参数校验失败不保证归档；明确允许模型纠错时可在本轮用 `@retry`。 |
 
-`audit.log` 里什么都没有 ⇒ 交接链路根本没被调到（工具没注册：子代理进程、或 `pi -p`/`json` 模式），
-先确认会话 `mode` 与 `PI_SUBAGENT_*` 是否命中。
+审计缺行不证明投递成败。先核对工具结果、参数是否截断（`length` / `argumentsError`）、会话模式和接班会话。
 
 ## Development
 
