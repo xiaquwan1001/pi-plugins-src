@@ -680,8 +680,8 @@ export function validateRecord(record, { expectedKind } = {}) {
   return clone;
 }
 
-// 原始 JSON 中同名字段（尤其 packages 下的同包键）在 JSON.parse 时会静默覆盖，这里显式扫描拒绝。
-function assertNoDuplicateKeys(text) {
+// 仅在 JSON.parse 校验语法后调用。发布记录与 npm pack 的按名输出都不能静默覆盖同名键。
+export function assertNoDuplicateKeys(text) {
   let i = 0;
   const n = text.length;
   const skipWs = () => {

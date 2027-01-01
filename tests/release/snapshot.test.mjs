@@ -5,6 +5,7 @@
 //     快照缓存目录放在临时目录的仓外位置；真实 npm pack 全部 --ignore-scripts --offline，
 //     独立 HOME/npm 配置，不下载或安装依赖，不写源码树。
 //   - 断言覆盖：npm 11 数组 / npm 12 对象 pack 输出兼容；嵌套 workspace 按 npm 名定位；
+//     预览一次、实包两次，批次乱序可接受，包清单或实际归档错漏须拒绝；
 //     同提交重复构建 SRI 一致；同版本改内容快照可区分；漏文件、篡改压缩包、dirty 转正式、
 //     实际包内容命中隐私规则、缓存写进仓内或软链逃逸均失败。
 
@@ -67,6 +68,18 @@ function commitFixture(repo, message, ...files) {
 	runGit(repo, ["add", "--", ...files]);
 	runGit(repo, ["commit", "-q", "-m", message]);
 	return runGit(repo, ["rev-parse", "HEAD"]).trim();
+}
+
+function addChildWorkspace(repo) {
+	const nestedPkgFile = path.join(repo, "group/nested-b/package.json");
+	const nestedPkg = JSON.parse(fs.readFileSync(nestedPkgFile, "utf8"));
+	nestedPkg.workspaces = ["child"];
+	fs.writeFileSync(nestedPkgFile, `${JSON.stringify(nestedPkg, null, 2)}\n`);
+	fs.mkdirSync(path.join(repo, "group/nested-b/child"), { recursive: true });
+	fs.writeFileSync(
+		path.join(repo, "group/nested-b/child/package.json"),
+		`${JSON.stringify({ name: "@acme/child", version: "0.1.0" }, null, 2)}\n`,
+	);
 }
 
 function listTree(dir, rel = "", out = []) {
@@ -150,15 +163,7 @@ test("嵌套 workspace 按 npm 名定位，重复包名与软链逃逸被拒绝"
 	assert.equal(discovery.byName.get("@acme/nested-b").version, "2.3.4");
 
 	// 递归声明 workspaces：嵌套包自己的 child 也能定位。
-	const nestedPkgFile = path.join(repo, "group/nested-b/package.json");
-	const nestedPkg = JSON.parse(fs.readFileSync(nestedPkgFile, "utf8"));
-	nestedPkg.workspaces = ["child"];
-	fs.writeFileSync(nestedPkgFile, `${JSON.stringify(nestedPkg, null, 2)}\n`);
-	fs.mkdirSync(path.join(repo, "group/nested-b/child"), { recursive: true });
-	fs.writeFileSync(
-		path.join(repo, "group/nested-b/child/package.json"),
-		`${JSON.stringify({ name: "@acme/child", version: "0.1.0" }, null, 2)}\n`,
-	);
+	addChildWorkspace(repo);
 	const recursive = discoverWorkspaces(repo);
 	assert.equal(recursive.byName.get("@acme/child").path, "group/nested-b/child");
 
@@ -180,6 +185,150 @@ test("嵌套 workspace 按 npm 名定位，重复包名与软链逃逸被拒绝"
 	rootPkg.workspaces = ["packages/leaf-a", "group/nested-b", "group/escape"];
 	fs.writeFileSync(rootPkgFile, `${JSON.stringify(rootPkg, null, 2)}\n`);
 	expectSnapshotError(() => discoverWorkspaces(repo), "SYMLINK_ESCAPE");
+});
+
+// 只在构建子进程的 PATH 插入 npm。无回放计划时透传真实 npm，保留三轮 JSON 和实物，
+// 后续按轮回放，避免为每个错包样例重新启动真实 npm。
+function batchRunner(base, repo) {
+	const plan = path.join(base, "plan.json");
+	const log = path.join(base, "calls.json");
+	fs.writeFileSync(path.join(base, "npm"), String.raw`#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+const dir = import.meta.dirname;
+const args = process.argv.slice(2);
+const { version, batches, fault } = JSON.parse(fs.readFileSync(path.join(dir, "plan.json")));
+const env = { ...process.env, PATH: process.env.PATH.split(path.delimiter).slice(1).join(path.delimiter) };
+const real = () => execFileSync("npm", args, { env, encoding: "utf8" });
+if (args[0] === "--version") {
+	console.log(version ?? real().trim());
+} else {
+	assert.equal(args[0], "pack");
+	for (const flag of ["--workspaces", "--json", "--offline", "--ignore-scripts"]) assert.ok(args.includes(flag), flag);
+	const log = path.join(dir, "calls.json");
+	const calls = JSON.parse(fs.readFileSync(log));
+	const dry = args.includes("--dry-run");
+	const flag = "--pack-destination";
+	const arg = args.find((a) => a.startsWith(flag + "="))?.slice(flag.length + 1);
+	assert.ok(arg || args.includes(flag), flag);
+	const dest = path.resolve(arg ?? args[args.indexOf(flag) + 1]);
+	const output = batches ? batches[calls.length] : JSON.parse(real());
+	if (!dry) {
+		for (const { filename } of Object.values(output)) {
+			const saved = path.join(dir, filename);
+			const file = path.join(dest, filename);
+			if (batches) fs.copyFileSync(saved, file);
+			else fs.copyFileSync(file, saved);
+		}
+		if (fault === "extra" && calls.length === 1) fs.writeFileSync(path.join(dest, "extra.tgz"), "extra");
+		const first = path.join(dest, Object.values(output)[0].filename);
+		if (fault === "missing" && calls.length === 2) fs.unlinkSync(first);
+		if (fault === "changed" && calls.length === 2) fs.appendFileSync(first, "changed");
+	}
+	calls.push({ dry, dest, output });
+	fs.writeFileSync(log, JSON.stringify(calls));
+	let json = JSON.stringify(output);
+	if (fault === "duplicate" && dry) json = json.slice(0, -1) + "," + json.slice(1);
+	console.log(json);
+}
+`, { mode: 0o755 });
+	const snapshot = new URL("../../scripts/release/snapshot.mjs", import.meta.url);
+	const script = `
+		import { buildSnapshot, SnapshotError } from ${JSON.stringify(snapshot.href)};
+		try {
+			const result = await buildSnapshot({ root: process.argv[1], snapshotRoot: process.argv[2] });
+			console.log(JSON.stringify({ dir: result.snapshotDir }));
+		} catch (error) {
+			if (!(error instanceof SnapshotError) || error.code === "NPM_FAILED") throw error;
+			console.log(JSON.stringify({ rejected: error.message }));
+		}
+	`;
+	return (options = {}) => {
+		const cache = fs.mkdtempSync(path.join(base, "cache-"));
+		fs.writeFileSync(plan, JSON.stringify(options));
+		fs.writeFileSync(log, "[]");
+		const result = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, repo, cache], {
+			cwd: base, env: { HOME: base, TMPDIR: base, PATH: base + path.delimiter + process.env.PATH },
+		}));
+		const calls = JSON.parse(fs.readFileSync(log));
+		if (result.rejected) assert.deepEqual(fs.readdirSync(cache), [], "拒绝后不得留下快照");
+		return { ...result, calls };
+	};
+}
+
+test("批量 pack：根须显式列出嵌套包；双格式乱序、错包和实物不符", async (t) => {
+	const base = makeTemp(t, "pi-release-snapshot-batch-");
+	const { repo } = makeRepo(t, base);
+	addChildWorkspace(repo);
+	commitFixture(repo, "parent only", "group/nested-b");
+	const run = batchRunner(base, repo);
+	const omitted = run();
+	assert.ok(omitted.rejected, "不能漏掉仅由父包声明的 child");
+	assert.deepEqual(Object.values(omitted.calls[0].output).map((e) => e.name).sort(), ["@acme/leaf-a", "@acme/nested-b"]);
+
+	const root = path.join(repo, "package.json");
+	const pkg = JSON.parse(fs.readFileSync(root));
+	pkg.workspaces.push("group/nested-b/child");
+	fs.writeFileSync(root, JSON.stringify(pkg));
+	commitFixture(repo, "root lists child", "package.json");
+	const real = run();
+	assert.ok(real.dir, real.rejected);
+	assert.deepEqual(real.calls.map((c) => c.dry), [true, false, false]);
+	assert.equal(new Set(real.calls.map((c) => c.dest)).size, 3);
+	const { manifest } = verifySnapshot(real.dir);
+	assert.deepEqual(Object.keys(manifest.packages).sort(), ["@acme/child", "@acme/leaf-a", "@acme/nested-b"]);
+	assert.equal(manifest.packages["@acme/child"].path, "group/nested-b/child");
+
+	// 让预览、第二次实包与第一次实包的顺序相反，不允许按下标配对。
+	function replay(format) {
+		const batches = real.calls.map(({ output }, i) => {
+			const entries = Object.values(output);
+			if (i !== 1) entries.reverse();
+			return format === 11 ? entries : Object.fromEntries(entries.map((e) => [e.name, e]));
+		});
+		return { version: format + ".0.0", batches };
+	}
+	for (const format of [11, 12]) {
+		const good = run(replay(format));
+		assert.ok(good.dir, good.rejected);
+		assert.deepEqual(verifySnapshot(good.dir).manifest.packages, manifest.packages);
+	}
+
+	for (const [label, format, round, mutate] of [
+		["缺包", 11, 0, (a) => a.pop()],
+		["多包", 11, 0, (a) => a.push({ ...a[0], name: "other", filename: "other.tgz" })],
+		["重名", 11, 0, (a) => a.push(a[0])],
+		["第二次实包版本错", 11, 2, (a) => { a[0] = { ...a[0], version: "9.9.9" }; }],
+		["对象键与包名错位", 12, 1, (obj) => {
+			const [a, b] = Object.keys(obj);
+			[obj[a], obj[b]] = [obj[b], obj[a]];
+		}],
+		["对象重复键", 12, 0, "duplicate"],
+		["第一次实包多出文件", 12, 1, "extra"],
+		["第二次实包缺少文件", 12, 2, "missing"],
+		["第二次实包字节变化", 12, 2, "changed"],
+	]) {
+		await t.test(label, () => {
+			const plan = replay(format);
+			if (typeof mutate === "function") mutate(plan.batches[round]);
+			else plan.fault = mutate;
+			const bad = run(plan);
+			assert.ok(bad.calls.length > round, "应成功注入错包后才被拒绝");
+			assert.ok(bad.rejected, "错误批次不应生成快照");
+		});
+	}
+
+	await t.test("合法包名 @acme/leaf-a 与 acme-leaf-a 产生同名归档", () => {
+		const child = "group/nested-b/child/package.json";
+		fs.writeFileSync(path.join(repo, child), JSON.stringify({ name: "acme-leaf-a", version: "1.0.0" }));
+		commitFixture(repo, "colliding filenames", child);
+		const conflict = run();
+		assert.ok(conflict.rejected, "同名归档不得相互覆盖");
+		const entries = Object.values(conflict.calls[0].output);
+		assert.equal(entries.filter((e) => e.filename === "acme-leaf-a-1.0.0.tgz").length, 2);
+	});
 });
 
 test("干净提交真实打包：同提交重复构建 SRI 一致、只读 manifest、不写源码树", async (t) => {

@@ -11,8 +11,8 @@
 //      路径含软链一律拒绝。
 //   3. 打包只在仓外缓存目录（默认 baselinePaths(root).cacheDir 下的 snapshots/，或显式注入的
 //      仓外目录）中的隔离导出目录执行：独立 HOME、独立 npm 配置/缓存、--offline、--ignore-scripts；
-//      不安装依赖、不访问公网 registry、不写源码树或生产目录。每次构建对每个包真实 npm pack
-//      两次比对 SRI，证明同一份树产出同一份压缩包。
+//      不安装依赖、不访问公网 registry、不写源码树或生产目录。每次构建在根批量预览一次、真实打包两次，
+//      每轮核对工作区全集，逐包比对两份原件的 SRI。
 //   4. 产物：<snapshotRoot>/<snapshotId>/manifest.json（只读，A0 严格 snapshot 记录）与
 //      packages/<包>/<name>-<version>.tgz。snapshotId 由 source + toolchain + baselineId + packages
 //      （含每包 SRI）推导：同一提交重复构建得到相同 snapshotId/SRI；同版本改内容得到不同 SRI 与
@@ -37,6 +37,7 @@ import {
 	FORMAT_VERSION,
 	RECORD_FORMAT,
 	assertArtifactPath,
+	assertNoDuplicateKeys,
 	assertNpmPackageName,
 	parseRecord,
 	serializeRecord,
@@ -414,27 +415,69 @@ function npmRun(args, { cwd, env, timeoutMs }) {
 	}
 }
 
-function parsePackJson(out, workspace, context) {
+function parsePackJson(out, context) {
 	let parsed;
 	try {
 		parsed = JSON.parse(out);
+		assertNoDuplicateKeys(out);
 	} catch (error) {
-		throw new SnapshotError("PACK_OUTPUT_INVALID", `${context} 输出不是合法 JSON：${error.message}`);
+		throw new SnapshotError("PACK_OUTPUT_INVALID", `${context} JSON 输出无效：${error.message}`);
 	}
-	const entry = packEntry(parsed);
-	if (!entry || typeof entry !== "object") {
-		throw new SnapshotError("PACK_OUTPUT_INVALID", `${context} 输出缺少包条目`);
+	if (!parsed || typeof parsed !== "object") {
+		throw new SnapshotError("PACK_OUTPUT_INVALID", `${context} 输出不是数组或对象`);
 	}
-	if (entry.name !== workspace.name || entry.version !== workspace.version) {
-		throw new SnapshotError(
-			"PACK_OUTPUT_INVALID",
-			`${context} 名称/版本与源码不一致：期望 ${workspace.name}@${workspace.version}，收到 ${entry.name}@${entry.version}`,
-		);
+	return parsed;
+}
+
+function packWorkspaces(discovery, { packRoot, env, timeoutMs }, pass) {
+	const dryRun = pass === 0;
+	const context = dryRun ? "npm pack --workspaces --dry-run" : `npm pack --workspaces #${pass}`;
+	const invalid = (message) => {
+		throw new SnapshotError("PACK_OUTPUT_INVALID", `${context}：${message}`);
+	};
+	const dest = path.join(packRoot, String(pass));
+	fs.mkdirSync(dest);
+	const args = ["pack", "--workspaces", "--pack-destination", dest, "--json", "--ignore-scripts", "--offline"];
+	if (dryRun) args.push("--dry-run");
+	const out = npmRun(args, { cwd: discovery.root, env, timeoutMs });
+	const parsed = parsePackJson(out, context);
+
+	// 不用单包调用方的容错提取：数组与按名对象均须完整覆盖递归发现的工作区。
+	const entries = new Map();
+	const filenames = new Set();
+	for (const [key, entry] of Object.entries(parsed)) {
+		const workspace = discovery.byName.get(entry?.name);
+		if (!workspace) invalid(`未知包条目：${key}`);
+		const { name, version } = workspace;
+		if (!Array.isArray(parsed) && key !== name) invalid(`键 ${key} 与包名 ${name} 不一致`);
+		if (entries.has(name)) invalid(`重复包名 ${name}`);
+		if (typeof version !== "string" || !/^[A-Za-z0-9.+-]+$/.test(version) || entry.version !== version) {
+			invalid(`${name} 的版本非法或与源码不一致`);
+		}
+		const expected = `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`;
+		if (entry.filename !== expected) invalid(`${name} 的压缩包文件名非法`);
+		if (filenames.has(expected)) invalid(`压缩包文件名冲突：${expected}`);
+		filenames.add(expected);
+		if (!Array.isArray(entry.files)) invalid(`${name} 缺少 files 文件表`);
+		const files = entry.files.map((file) => {
+			if (typeof file?.path !== "string" || !file.path) invalid(`${name} 文件表中的路径非法`);
+			return file.path.split(path.sep).join("/");
+		});
+		if (dryRun) {
+			checkDeclaredTargets(workspace, files, "dry-run 文件表");
+			if (!files.length) throw new SnapshotError("MISSING_PACKED_FILE", `包 ${name} 的文件表为空`);
+		}
+		entries.set(name, { filename: expected, file: path.join(dest, expected), files });
 	}
-	if (!Array.isArray(entry.files)) {
-		throw new SnapshotError("PACK_OUTPUT_INVALID", `${context} 输出缺少 files 文件表`);
+	for (const { name } of discovery.packages) {
+		if (!entries.has(name)) invalid(`缺少工作区 ${name}`);
 	}
-	return entry;
+	if (realpathSafe(dest) !== dest || !fs.lstatSync(dest).isDirectory()) invalid("输出目录被替换");
+	const output = fs.readdirSync(dest, { withFileTypes: true });
+	if (output.length !== (dryRun ? 0 : filenames.size) || output.some((item) => !item.isFile() || !filenames.has(item.name))) {
+		invalid("输出目录含多余、缺失或非普通文件的产物");
+	}
+	return entries;
 }
 
 function checkDeclaredTargets(workspace, files, context) {
@@ -676,70 +719,53 @@ export async function buildSnapshot(options = {}) {
 		const scans = [];
 		const blockHits = [];
 		const advisoryHits = [];
+		const packOptions = { packRoot, env, timeoutMs };
+		const preview = packWorkspaces(discovery, packOptions, 0);
+		const first = packWorkspaces(discovery, packOptions, 1);
+		const second = packWorkspaces(discovery, packOptions, 2);
 		for (const workspace of discovery.packages) {
-			const dryOut = npmRun(
-				["pack", "-w", workspace.path, "--dry-run", "--json", "--ignore-scripts", "--offline"],
-				{ cwd: exportDir, env, timeoutMs },
-			);
-			const dryEntry = parsePackJson(dryOut, workspace, `npm pack --dry-run -w ${workspace.path}`);
-			const dryFiles = dryEntry.files.map((file) => String(file.path).split(path.sep).join("/"));
-			checkDeclaredTargets(workspace, dryFiles, "dry-run 文件表");
-			if (dryFiles.length === 0) {
-				throw new SnapshotError("MISSING_PACKED_FILE", `包 ${workspace.name} 的文件表为空`);
-			}
-
-			const tgzFiles = [];
-			for (let attempt = 0; attempt < 2; attempt += 1) {
-				const dest = path.join(packRoot, `${safeArtifactName(workspace.name)}-${attempt}`);
-				fs.mkdirSync(dest, { recursive: true });
-				const out = npmRun(
-					["pack", "-w", workspace.path, "--pack-destination", dest, "--json", "--ignore-scripts", "--offline"],
-					{cwd: exportDir, env, timeoutMs},
-				);
-				const entry = parsePackJson(out, workspace, `npm pack -w ${workspace.path} #${attempt + 1}`);
-				const filename = path.basename(String(entry.filename ?? ""));
-				if (!filename || filename === "." || filename === ".." || !filename.endsWith(".tgz")) {
-					throw new SnapshotError("PACK_OUTPUT_INVALID", `包 ${workspace.name} 的压缩包文件名非法：${entry.filename}`);
-				}
-				const tgz = path.join(dest, filename);
-				if (!fs.existsSync(tgz)) {
-					throw new SnapshotError("PACK_OUTPUT_INVALID", `npm pack 未产出预期文件：${tgz}`);
-				}
-				tgzFiles.push({ file: tgz, filename });
-			}
-			const bytes0 = fs.readFileSync(tgzFiles[0].file);
-			const bytes1 = fs.readFileSync(tgzFiles[1].file);
-			const sri = sriOfBuffer(bytes0);
-			if (sri !== sriOfBuffer(bytes1)) {
+			const original = first.get(workspace.name);
+			const repeat = second.get(workspace.name);
+			const sri = sriOfFile(original.file);
+			const secondSri = sriOfFile(repeat.file);
+			if (sri !== secondSri) {
 				throw new SnapshotError(
 					"TARBALL_NOT_REPRODUCIBLE",
 					`包 ${workspace.name} 两次 npm pack 的 SRI 不一致`,
-					{ package: workspace.name, first: sri, second: sriOfBuffer(bytes1) },
+					{ package: workspace.name, first: sri, second: secondSri },
 				);
 			}
 
-			const actualFiles = listTarballFiles(tgzFiles[0].file, workspace.name);
-			comparePackedFiles(workspace, dryFiles, actualFiles);
+			const actualFiles = listTarballFiles(original.file, workspace.name);
+			for (const report of [preview.get(workspace.name), original, repeat]) {
+				comparePackedFiles(workspace, report.files, actualFiles);
+			}
 			checkDeclaredTargets(workspace, actualFiles, "实际压缩包");
 
 			const scanDir = path.join(scanRoot, safeArtifactName(workspace.name));
 			fs.mkdirSync(scanDir, { recursive: true });
+			const packageDir = path.join(scanDir, "package");
 			try {
-				execFileSync("tar", ["-xf", tgzFiles[0].file, "-C", scanDir], { stdio: ["ignore", "ignore", "pipe"] });
+				execFileSync("tar", ["-xf", original.file, "-C", scanDir], { stdio: ["ignore", "ignore", "pipe"] });
+				// 同文件表的两个包即使两轮都被调换，仍须按原件中的清单识别。
+				const packed = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8"));
+				if (packed?.name !== workspace.name || packed.version !== workspace.version) {
+					throw new Error("包内 package.json 的名称/版本与工作区不符");
+				}
 			} catch (error) {
 				throw new SnapshotError("TARBALL_INVALID", `解包 ${workspace.name} 压缩包失败：${error.message}`);
 			}
-			const scan = scanExtracted(path.join(scanDir, "package"), rules, workspace.name);
+			const scan = scanExtracted(packageDir, rules, workspace.name);
 			for (const hit of scan.hits) {
 				if (hit.tier === "block") blockHits.push(hit);
 				else advisoryHits.push(hit);
 			}
 			scans.push({ name: workspace.name, files: scan.files, hits: scan.hits });
 
-			const artifactRel = `packages/${safeArtifactName(workspace.name)}/${tgzFiles[0].filename}`;
+			const artifactRel = `packages/${safeArtifactName(workspace.name)}/${original.filename}`;
 			const artifactAbs = path.join(stageDir, ...artifactRel.split("/"));
 			fs.mkdirSync(path.dirname(artifactAbs), { recursive: true });
-			fs.copyFileSync(tgzFiles[0].file, artifactAbs);
+			fs.copyFileSync(original.file, artifactAbs);
 			fs.chmodSync(artifactAbs, 0o444);
 
 			packages[workspace.name] = {
