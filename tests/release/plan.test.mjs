@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { importBaseline } from "../../scripts/release/baseline.mjs";
-import { buildSnapshot, deriveSnapshotId, sriOfFile, verifySnapshot } from "../../scripts/release/snapshot.mjs";
+import { buildSnapshot, deriveSnapshotId, snapshotPaths, sriOfFile, verifySnapshot } from "../../scripts/release/snapshot.mjs";
 import { buildPlan, digest } from "../../scripts/release/plan.mjs";
 import { FINAL_CHECKS, freezeBatch, prepareCandidate, reviewBatch, verifyCandidate, verifyFrozenBatch } from "../../scripts/release/freeze.mjs";
 
@@ -81,6 +81,13 @@ test("D1: real fixed Git trees, offline B1 packs and A2 selection", async t => {
   const options = { ...input, ref, snapshotDir: dev.snapshotDir };
   const plan = buildPlan({ ...options, intents });
   const request = { ...options, intents, ...target, planId: plan.planId };
+  await t.test("discovering the same verified history produces the same pinned plan", () => {
+    const dir = path.join(snapshotPaths(root).snapshotsDir, base.snapshotId);
+    fs.cpSync(base.snapshotDir, dir, { recursive: true });
+    const cached = buildPlan({ root, baseline, snapshotDir: dev.snapshotDir, intents });
+    assert.equal(cached.planId, plan.planId);
+    assert.deepEqual(cached.order, ["kit", "app"]);
+  });
   await t.test("three patches → one version; highest bump wins, consumer only, not catalog", () => {
     const auto = buildPlan(options);
     assert.equal(auto.packages.kit.version, "1.2.4");

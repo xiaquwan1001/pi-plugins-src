@@ -3,7 +3,7 @@
 // 口径：
 //   1. 从每包已核实公开基线算到指定提交（开发快照），分别给出「测试集 / 试装集 / 发布集」及原因。
 //   2. 只读、离线：不联网、不调用 npm view / npm pack / 安装，不写任何文件，不改版本文件。
-//      未指定基线/快照时安全降级为 blocked（绝不推断首次发布，也不自动选发）。
+//      缺少可核实的基线/快照时降级为 blocked（绝不推断首次发布，也不自动选发）。
 //   3. 测试集复用 scripts/ci-changed.mjs 的 select/loadDependencyGraph（不改 CI 选择语义）；
 //      测试集 fail-open 到全仓也不扩大发布集。
 //   4. 发布集判定不能只看 SRI：
@@ -324,28 +324,35 @@ function resolveSnapshotDir(root, snapshotArg, requestedCommit) {
     return { dir: null, origin: "explicit-path", note: `快照路径不存在：${snapshotArg}` };
   }
   // 未显式指定：只在项目专属仓外快照缓存中寻找与目标提交唯一对应的干净快照（只读）。
-  const snapshotsDir = snapshotPaths(root).snapshotsDir;
-  if (!fs.existsSync(snapshotsDir)) return { dir: null, origin: "default", note: "未提供快照且默认缓存目录不存在" };
   const matches = [];
-  for (const entry of fs.readdirSync(snapshotsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !entry.name.startsWith("snapshot-")) continue;
-    const manifestFile = path.join(snapshotsDir, entry.name, "manifest.json");
-    try {
-      if (!fs.lstatSync(manifestFile).isFile() || fs.realpathSync(manifestFile) !== manifestFile) continue;
-      const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
-      if (manifest?.source?.dirty === true) continue;
-      if (requestedCommit && sameCommit(manifest?.source?.commit, requestedCommit)) {
-        matches.push(path.join(snapshotsDir, entry.name));
-      }
-    } catch {
-      // 损坏的默认缓存快照不作为候选。
-    }
+  for (const { dir, manifest } of cachedSnapshots(root)) {
+    if (requestedCommit && sameCommit(manifest.source.commit, requestedCommit)) matches.push(dir);
   }
   if (matches.length === 1) return { dir: matches[0], origin: "default" };
   if (matches.length > 1) {
     return { dir: null, origin: "default", note: `默认缓存中有 ${matches.length} 个同提交快照，需显式指定` };
   }
   return { dir: null, origin: "default", note: "未提供快照且默认缓存中没有该提交的干净快照" };
+}
+
+// 清单只用于定位。候选与历史实包都必须另过 verifySnapshot，不能信目录名或清单自报的 SRI。
+function* cachedSnapshots(root) {
+  const { snapshotsDir } = snapshotPaths(root);
+  if (!fs.existsSync(snapshotsDir)) return;
+  const entries = fs.readdirSync(snapshotsDir, { withFileTypes: true });
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || !entry.name.startsWith("snapshot-")) continue;
+    const dir = path.join(snapshotsDir, entry.name);
+    const file = path.join(dir, "manifest.json");
+    let manifest;
+    try {
+      if (!fs.lstatSync(file).isFile() || fs.realpathSync(file) !== file) continue;
+      manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    if (manifest?.source?.dirty === false && typeof manifest.source.commit === "string") yield { dir, manifest };
+  }
 }
 
 function emptyEntry(name, status, diffBasis, extra = {}) {
@@ -573,7 +580,7 @@ function trialSelection(index, release, requested) {
  * @param {string} [options.baselineFile] 基线文件；缺省读 baselinePaths(root).baselineFile
  * @param {object|string} [options.baseline] 直接注入基线记录（不写盘）
  * @param {string} [options.snapshotDir] 目标提交的开发快照目录或快照 ID
- * @param {string|string[]} [options.baselineSnapshotDir] 旧实包快照，按每包已核实 SRI 匹配
+ * @param {string|string[]} [options.baselineSnapshotDir] 显式旧快照（[] 禁用）；省略时按每包来源提交、版本和 SRI 查本地缓存
  * @param {string[]} [options.tryEntries] 指定试装入口（npm 包名）
  * @param {string} [options.testBase] 测试集 git diff 基线提交
  * @param {string[]} [options.changedFiles] 直接注入变更文件列表（测试/夹具）
@@ -655,23 +662,38 @@ export function buildPending(options = {}) {
   // 旧实包快照（可选；只用于逐文件比较，只读取 SRI 与基线一致的包的 tgz）。
   const oldPackages = new Map();
   meta.baselineSnapshots = [];
-  for (const dir of [options.baselineSnapshotDir ?? []].flat()) {
+  const snapshotUsable = Boolean(snapshot && !meta.snapshot.error);
+  const candidatePackages = snapshotUsable ? snapshot.manifest.packages : null;
+  const automatic = options.baselineSnapshotDir === undefined;
+  const needed = Object.keys(candidatePackages ?? {}).filter(name => {
+    const pin = baseline?.packages[name];
+    return pin && pin.sri !== candidatePackages[name].sri && /^[0-9a-f]{40}$/.test(pin.sourceCommit);
+  });
+  const matches = (manifest, name) => {
+    const pin = baseline?.packages[name], pkg = manifest.packages?.[name];
+    return pin && pkg && pin.sri === pkg.sri && pin.version === pkg.version &&
+      (!automatic || pin.sourceCommit === manifest.source.commit);
+  };
+  const history = automatic
+    ? (needed.length ? cachedSnapshots(root) : [])
+    : [options.baselineSnapshotDir ?? []].flat().map(dir => ({ dir }));
+  for (const { dir, manifest } of history) {
+    if (automatic && needed.every(name => oldPackages.has(name))) break;
+    if (automatic && !needed.some(name => !oldPackages.has(name) && matches(manifest, name))) continue;
     const detail = { id: null, dir: path.resolve(dir), error: null };
     try {
       const old = verifySnapshot(detail.dir, { formal: true });
       detail.id = old.snapshotId;
-      for (const [name, pkg] of Object.entries(old.manifest.packages)) {
-        const expected = baseline?.packages[name];
-        if (expected?.sri === pkg.sri && expected.version === pkg.version) oldPackages.set(name, old);
+      for (const name of automatic ? needed : Object.keys(old.manifest.packages)) {
+        if (matches(old.manifest, name) && !oldPackages.has(name)) oldPackages.set(name, old);
       }
     } catch (error) {
+      if (automatic) continue; // 损坏的缓存不作证据；找不到合格旧包的项仍逐包阻断。
       detail.error = error.message;
     }
     meta.baselineSnapshots.push(detail);
   }
   meta.baselineSnapshot = meta.baselineSnapshots[0] ?? meta.baselineSnapshot;
-  const snapshotUsable = Boolean(snapshot && !meta.snapshot.error);
-  const candidatePackages = snapshotUsable ? snapshot.manifest.packages : null;
   const byName = packageIndex(root, snapshotUsable ? snapshot : null);
   if (!byName.size) throw new PendingError("EMPTY_SNAPSHOT", "候选快照没有任何工作区包");
   const workspaces = [...byName.values()].map((info) => info.workspace);
@@ -988,7 +1010,7 @@ function main(argv) {
       "用法: python3 bin/pi-plugins pending [--json] [--ref <ref>] [--baseline <file>] " +
         "[--snapshot <dir-or-id>] [--baseline-snapshot <dir>]... [--base <ref>] [--try <npm-name>]... [--intents <file.json>]\n" +
         "默认查看 HEAD 与本地基线；未备齐材料显示 blocked，不联网、不构建、不安装。\n" +
-        "--base 只限定测试差异；--try 指定试装功能入口。旧快照可重复给出，按各包的基线 SRI 取件。\n" +
+        "--base 只限定测试差异；--try 指定试装功能入口。默认按基线来源提交、版本和 SRI 查旧包缓存；指定旧快照（可重复）则仅用指定目录。\n" +
         '意图 JSON 示例：{"pi-agent-handoff":{"requiresNewApi":{"pi-plugin-kit":"0.6.22"}}}',
     );
     return 0;

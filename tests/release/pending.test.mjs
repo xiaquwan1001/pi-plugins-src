@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { buildPending, PendingError } from "../../scripts/release/pending.mjs";
 import { baselinePaths } from "../../scripts/release/baseline.mjs";
 import { parseRecord, validateRecord } from "../../scripts/release/records.mjs";
-import { deriveSnapshotId, sriOfBuffer, verifySnapshot } from "../../scripts/release/snapshot.mjs";
+import { deriveSnapshotId, snapshotPaths, sriOfBuffer, verifySnapshot } from "../../scripts/release/snapshot.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, "..", "..");
@@ -326,6 +326,38 @@ test("§3.2：第四次 handoff 依赖 kit 新接口 → 增加 handoff 与最�
 });
 
 // ───────────────────────────── 未知差异 / 工具链 / 文档 / 依赖下限 ─────────────────────────────
+
+test("默认按包发现不同提交的旧实包；不借用其他提交、dirty、篡改或显式排除的缓存", () => {
+  withTempDir(base => {
+    const f = makeFixture(base);
+    const cache = snapshotPaths(f.root).snapshotsDir;
+    const other = "3".repeat(40);
+    const kit = "pi-plugin-kit", app = "pi-agent-handoff";
+    const pins = f.baseline.packages;
+    pins[kit].sourceCommit = BASE_COMMIT;
+    pins[app].sourceCommit = other;
+    const packs = snapshotPackages(baseState());
+    const first = writeSnapshot(cache, { commit: BASE_COMMIT, packages: packs });
+    // 同版、同摘要但来自别的提交，或相同提交的 dirty 快照，都不能自动作证。
+    writeSnapshot(cache, { commit: other, packages: packs, dirty: true });
+    writeSnapshot(cache, { commit: other, packages: snapshotPackages({ ...baseState(), handoff: "wrong bytes" }) });
+    const cand = f.candidate({ kit: "updated", handoff: "updated", extra: "updated" });
+    const report = baselineSnapshotDir => runPending(f, cand, { baselineSnapshotDir });
+    assert.equal(report().reasons[app].status, "blocked");
+    assert.equal(report().reasons[kit].status, "pending");
+    const second = writeSnapshot(cache, { commit: other, packages: packs, baselineId: "baseline-earlier" });
+    const both = report();
+    assert.deepEqual(both.sets.release.order, [kit, app]);
+    assert.equal(both.meta.baselineSnapshots.length, 2);
+    assert.equal(both.reasons["pi-extra"].status, "blocked", "未知提交不猜测");
+    assert.deepEqual(report([]).sets.release.order, []);
+    assert.equal(report(first.dir).meta.baselineSnapshots.length, 1);
+    assert.equal(report(first.dir).reasons["pi-extra"].status, "pending", "显式旧快照仍按版本与 SRI 匹配");
+    fs.appendFileSync(path.join(second.dir, second.record.packages[app].artifact), "corrupt");
+    assert.equal(report().reasons[app].status, "blocked");
+    assert.equal(report().reasons[kit].status, "pending");
+  });
+});
 
 test("只有摘要不同且无旧实包可比 → blocked，不自动选发；测试可 fail-open 但不扩大发布集", () => {
   withTempDir((base) => {

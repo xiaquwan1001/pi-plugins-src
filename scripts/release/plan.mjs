@@ -231,6 +231,7 @@ function main(args) {
     const flag = args.shift();
     if (flag === "--help" || flag === "-h") {
       console.log('release plan [--ref HEAD] [--baseline FILE] [--snapshot DIR_OR_ID] [--baseline-snapshot DIR]... [--json] [--intents FILE] [--emergency FILE]\n' +
+        '默认按每包基线来源提交、版本和 SRI 查本地旧包；--baseline-snapshot 仅使用指定目录。\n' +
         '意图示例：{"lib":[{"level":"patch"},{"level":"minor"}],"app":{"requiresNewApi":{"lib":"batch"}}}\n' +
         '紧急修复：{package, reason, fixCommit, baseCommit}，仅支持 security/data-loss/uninstallable/critical-regression。');
       return;
