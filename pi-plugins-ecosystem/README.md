@@ -49,7 +49,14 @@ See [catalog.json](catalog.json) or run `pi-ecosystem list` for current membersh
 Bulk `add` skips packages declared in either personal or project settings and packages
 that require a provider choice. If nothing is missing, it exits successfully without
 running any commands. Use names instead of `--tier` or `--all` to request specific packages,
-even if already declared. Add `--run` to execute the previewed commands.
+even if already declared. Add `--run` to execute the previewed commands. Missing settings files
+are fine. If an existing file cannot be read or its package list is malformed, `add` exits 2
+before printing or executing install commands. Fix the file and preview again.
+
+**Upgrading from 0.4.x:** use `add --all` for both tiers. Context readout, undo, pool signals
+and local web tools are optional. No existing declaration is removed. Check the installed
+version before adding public web tools: only `pi-web-search-local` **1.x** can coexist
+with `pi-web-access`. See the [search migration guide](https://github.com/xiaquwan1001/pi-plugins-src/tree/main/web-search#usage).
 
 ## Read-only by contract
 

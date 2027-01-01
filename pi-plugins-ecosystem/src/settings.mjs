@@ -22,13 +22,18 @@ export const agentDir = (env = process.env, override) => {
 	return raw ? expandHome(raw, env) : kitAgentDir(env);
 };
 
-/** Package sources declared in one settings file; `[]` when the file is absent or unreadable. */
-export function readSettings(file) {
+/** Read-only reports are best effort. An installer must be able to distinguish missing from unreadable. */
+export function readSettings(file, { strict = false } = {}) {
 	let parsed;
 	try {
 		parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-	} catch {
+	} catch (error) {
+		if (strict && error.code !== "ENOENT") throw new Error(`cannot read settings: ${file}`);
 		return { file, exists: false, packages: [] };
+	}
+	if (strict && (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+		(Object.hasOwn(parsed, "packages") && !Array.isArray(parsed.packages)))) {
+		throw new Error(`invalid settings or packages list: ${file}`);
 	}
 	const packages = Array.isArray(parsed?.packages) ? parsed.packages : [];
 	return {
@@ -37,6 +42,7 @@ export function readSettings(file) {
 		packages: packages
 			.map((decl) => {
 				const source = typeof decl === "string" ? decl : typeof decl?.source === "string" ? decl.source : null;
+				if (strict && !source?.trim()) throw new Error(`invalid package declaration: ${file}`);
 				if (!source) return null;
 				const filter = typeof decl === "object" && decl ? decl : null;
 				return { source: source.trim(), filter };
@@ -80,10 +86,10 @@ export function resolveSource(source, baseDir, exists = fs.existsSync, env = pro
  * Everything declared in the personal and (optionally) project settings.
  * Later declarations win on identity collisions, matching pi's project-overrides-personal rule.
  */
-export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), env = process.env } = {}) {
+export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), env = process.env, strict = false } = {}) {
 	const dir = agentDir(env, dirOverride);
-	const personal = readSettings(path.join(dir, "settings.json"));
-	const project = readSettings(path.join(cwd, ".pi", "settings.json"));
+	const personal = readSettings(path.join(dir, "settings.json"), { strict });
+	const project = readSettings(path.join(cwd, ".pi", "settings.json"), { strict });
 	const out = new Map();
 	for (const [scope, settings] of [
 		["personal", personal],

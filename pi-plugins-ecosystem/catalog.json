@@ -253,7 +253,7 @@
         "extension",
         "tools"
       ],
-      "summary": "Dedicated headed Firefox only (1.x): firefox_search and firefox_fetch. Install pi-web-access separately for public web tools; never alongside 0.x.",
+      "summary": "1.x: dedicated headed Firefox (firefox_search, firefox_fetch). For public tools install pi-web-access separately; never alongside 0.x.",
       "requires": []
     },
     {
@@ -298,7 +298,7 @@
         "command",
         "cli"
       ],
-      "summary": "Project-scoped task queue + dispatcher: SQLite transactions, atomic reservations/leases, dep/resource gates, push dispatch via headless local pi worker (peer/subagent optional), manual claim fallback; deferred tool.",
+      "summary": "Project task queue with leases, resource locks and local headless dispatch. For 0.16, finish legacy member tasks and drain webhooks before switching all writers together.",
       "requires": [
         "pi-plugin-kit",
         "pi-auto-core",
@@ -329,7 +329,7 @@
       "loadsAs": [
         "extension"
       ],
-      "summary": "Hard timeout floor + silent idle watchdog for pi bash calls: default timeout injection, explicit cap, long tier, idle kill with warn (idle=0/OFF disables override), codemode-nested bash coverage, user_bash wrapper.",
+      "summary": "Bash deadlines for tools, nested calls and user commands. Only the default tier has a silent idle watchdog; explicit and long timeouts use the total deadline.",
       "requires": [
         "pi-bash-guard",
         "pi-plugin-kit"

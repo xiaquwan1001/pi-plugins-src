@@ -76,7 +76,7 @@ function main(argv) {
 		return 0;
 	}
 	const catalog = loadCatalog();
-	const report = statusReport(catalog, { agentDir: opts.agentDir, cwd: opts.cwd });
+	const report = statusReport(catalog, { agentDir: opts.agentDir, cwd: opts.cwd, strict: opts.command === "add" });
 
 	switch (opts.command) {
 		case "list": {

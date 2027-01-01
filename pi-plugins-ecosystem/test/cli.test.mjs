@@ -107,6 +107,27 @@ test("add defaults to missing core, with explicit opt-in for other packages", (t
 	assert.deepEqual(preview("--all"), []);
 });
 
+test("add never treats broken personal or project settings as an empty install", (t) => {
+	const agent = emptyAgent();
+	t.after(() => fs.rmSync(agent, { recursive: true, force: true }));
+	fs.mkdirSync(path.join(agent, ".pi"));
+	fs.writeFileSync(path.join(agent, "pi"), '#!/bin/sh\necho called >> calls\n', { mode: 0o700 });
+	for (const file of [path.join(agent, "settings.json"), path.join(agent, ".pi", "settings.json")]) {
+		for (const invalid of ['{bad', 'null', '{"packages":{}}', '{"packages":[{}]}']) {
+			fs.writeFileSync(file, invalid);
+			for (const args of [[], ["--all", "--run"], ["pi-mailbox", "--run"]]) {
+				const result = run(["add", ...args], agent);
+				assert.equal(result.status, 2);
+				assert.equal(result.stdout, "");
+				assert.match(result.stderr, /settings\.json/);
+			}
+		}
+		fs.writeFileSync(file, "{}");
+	}
+	assert.ok(!fs.existsSync(path.join(agent, "calls")));
+	assert.equal(run(["add"], agent).status, 0);
+});
+
 test("add rejects invalid or ambiguous selections before running any command", (t) => {
 	const agent = emptyAgent();
 	t.after(() => fs.rmSync(agent, { recursive: true, force: true }));
