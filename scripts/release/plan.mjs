@@ -5,13 +5,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { baselinePaths, compareVersions, importBaseline, parseVersion, readBaseline } from "./baseline.mjs";
-import { buildPending } from "./pending.mjs";
+import { buildPending, caretFloor, intersectCaret, stable } from "./pending.mjs";
 import { verifySnapshot } from "./snapshot.mjs";
 
 const plain = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const levels = ["patch", "minor", "major"];
-const stable = (v) => typeof v === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) &&
-  v.split(".").every(n => Number.isSafeInteger(Number(n)));
 
 export function digest(value) {
   const json = JSON.stringify(value, (_, item) => plain(item)
@@ -54,6 +52,7 @@ function proposedVersion({ baselineVersion: base, candidateVersion: current }, c
 function intersect(a, b, dep) {
   if (a === b || b === "*") return a;
   if (a === "*") return b;
+  if (caretFloor(a) || caretFloor(b)) return intersectCaret(a, b, dep);
   const x = a.replace(/^>=\s*/, ""), y = b.replace(/^>=\s*/, "");
   if (stable(x) && stable(y)) {
     const cmp = compareVersions(x, y);
@@ -73,7 +72,7 @@ function combine(changes, declared, versions, locals) {
       value = versions.get(dep);
       api = true;
     }
-    const floor = typeof value === "string" && value.replace(/^>=\s*/, "");
+    const floor = (!api && caretFloor(value)) || (typeof value === "string" && value.replace(/^>=\s*/, ""));
     if (!stable(floor)) throw new Error(`缺少明确依赖下限：${dep}`);
     const range = api ? `>=${floor}` : value;
     floors.set(dep, intersect(floors.get(dep) ?? declared[dep], range, dep));
@@ -101,7 +100,7 @@ function combine(changes, declared, versions, locals) {
   if (blockers.length) return { status: "blocked", blockers };
   if (deferred) return { status: "deferred", reason: reasons.join("；") || "提交者暂缓" };
   for (const [dep, range] of floors) {
-    if (!stable(range.replace(/^>=\s*/, ""))) throw new Error(`缺少可核实依赖下限：${dep}`);
+    if (!caretFloor(range) && !stable(range.replace(/^>=\s*/, ""))) throw new Error(`缺少可核实依赖下限：${dep}`);
   }
   return { minDependencies: Object.fromEntries(floors), ...(reasons.length && { reason: reasons.join("；") }) };
 }
@@ -160,7 +159,8 @@ function checkEmergency(root, emergency, plan, baseline, snapshot, history) {
       throw new Error(`紧急修复缺少匹配的已发补丁基线：${name}`);
     }
     for (const dep of pkg.dependsOn) {
-      const floor = pkg.minDependencies[dep].replace(/^>=\s*/, "");
+      const range = pkg.minDependencies[dep];
+      const floor = caretFloor(range) ?? range.replace(/^>=\s*/, "");
       if (compareVersions(floor, baseline.packages[dep].version) === 1) necessary.add(dep);
     }
   }

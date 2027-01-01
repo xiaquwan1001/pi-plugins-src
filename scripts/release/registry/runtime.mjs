@@ -569,7 +569,7 @@ export async function verifyMaterialsPresent(handle, materials, options = {}) {
 
 /**
  * 从空客户端缓存安装包（按包名解析），返回安装树/锁文件/摘要/请求证据。
- * request: { name, version?, consumerDir?, cacheDir?, timeoutMs?, expectedIntegrity?, onSpawn? }
+ * request: { name, version?, consumerDir?, cacheDir?, timeoutMs?, expectedIntegrity?, onSpawn?, legacyPeerDeps? }
  */
 export async function installPackage(handle, request = {}, options = {}) {
   const state = stateOf(handle);
@@ -603,6 +603,7 @@ export async function installPackage(handle, request = {}, options = {}) {
   const args = [
     "install",
     spec,
+    ...(request.legacyPeerDeps === true ? ["--legacy-peer-deps"] : []),
     "--no-audit",
     "--no-fund",
     "--ignore-scripts",

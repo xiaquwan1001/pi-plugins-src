@@ -527,10 +527,23 @@ function hubClient() {
 	return item;
 }
 
-// 仅消费这两个单根的运行时闭包。以真实包内清单区分 optional host peer 与必需依赖；
-// 不把开发快照的扁平依赖表当作所有 peer 都要安装的清单。
+// 只扩展本地验收；无参数公网诊断不增加下载。pi-last-report 有独立扩展，
+// 此处只消费其 /service，不能把它当作不声明 pi.extensions 的纯库。
+const TASKBOARD = {
+	npm: "pi-taskboard",
+	expectedExtensions: ["./extensions/pi-taskboard.ts"],
+	internalLibs: ["pi-auto-core", "pi-plugin-kit", "pi-session-jsonl", "pi-notify-core"],
+};
+
+// Pi 自身提供宿主与 typebox；前者按实际版本核验，后者只接受 * 且须由扩展真正加载。
+export function taskboardHostPeer(pkg, dep, range) {
+	if (pkg === TASKBOARD.npm && dep === "typebox") return range === "*";
+	return (pkg === TASKBOARD.npm || pkg === "pi-last-report") && dep === HOST;
+}
+
+// 以真实包内清单区分宿主 peer、可选 peer 和必装依赖。
 function localPlan(snapshotDir, name) {
-	const current = CASES.find((c) => c.npm === name);
+	const current = name === TASKBOARD.npm ? TASKBOARD : CASES.find((c) => c.npm === name);
 	requireCheck(current, "本地检查需指定一个受支持的功能包");
 	const snapshot = verifySnapshot(snapshotDir);
 	const { packages } = snapshot.manifest;
@@ -556,12 +569,19 @@ function localPlan(snapshotDir, name) {
 		} : hubClient());
 		requireCheck(material.ok, `${n} 材料不符：${material.reason}`);
 		const m = material.packageJson;
+		if (spec === TASKBOARD && n === name) {
+			requireCheck(m.peerDependencies?.typebox === "*" && m.peerDependencies?.[HOST] && m.dependencies?.["pi-last-report"],
+				"Taskboard 缺少宿主或报告服务声明");
+		}
 		if (n === name) requireCheck(isDeepStrictEqual(m.pi?.extensions, spec.expectedExtensions), `${name} 扩展入口声明与预期不符`);
 		const deps = { ...m.peerDependencies, ...m.dependencies, ...m.optionalDependencies };
 		requireCheck(!p || isDeepStrictEqual(deps, p.dependencies), `${n} 包内依赖与快照不符`);
 		for (const [dep, range] of Object.entries(deps)) {
 			requireCheck(typeof range === "string" && semver.validRange(range), `${n} 非 registry 依赖 ${dep}`);
-			if (!m.dependencies?.[dep] && m.peerDependenciesMeta?.[dep]?.optional) continue;
+			if (m.peerDependencies?.[dep] && !m.dependencies?.[dep] && !m.optionalDependencies?.[dep]) {
+				if (m.peerDependenciesMeta?.[dep]?.optional) continue;
+				if (spec === TASKBOARD && taskboardHostPeer(n, dep, range)) continue;
+			}
 			names.add(dep);
 		}
 		materials.set(n, material);
@@ -748,6 +768,31 @@ async function verifyInstallation(agentDir, plan, receipt) {
 	return installed;
 }
 
+async function loadTaskboard(c, prefix, problems) {
+	// A recheck must exercise a new database, never reuse a prior test card or the operator's board.
+	c.env.PI_TASKBOARD_STATE = path.join(c.base, "board");
+	c.env.PI_TASKBOARD_MAILBOX_BIN = "/bin/false";
+	c.env.PI_TASKBOARD_PI_BIN = "/bin/false";
+	const cli = path.join(prefix, "node_modules", ".bin", "taskboard");
+	const title = "isolated install check";
+	const draft = JSON.parse(await localCommand(c, cli, ["create", title, "--draft", "--json"]));
+	requireCheck(draft.ok && draft.task?.id && draft.task.state === "new", "taskboard 建草稿失败");
+	const view = JSON.parse(await localCommand(c, cli, ["show", draft.task.id, "--json"]));
+	requireCheck(view.ok && view.task?.id === draft.task.id && view.task.state === "new" && view.task.title === title, "taskboard 草稿回读失败");
+	const result = JSON.parse(await localCommand(c, process.execPath, ["--input-type=module", "-e",
+		"import {inspectTaskboardClaims} from 'pi-taskboard/contract'; console.log(JSON.stringify(inspectTaskboardClaims({sessionId:'offline'})))"], prefix));
+	requireCheck(result.available && result.apiVersion === 2 && result.schemaVersion === 11 &&
+		isDeepStrictEqual(result.claims, []), "taskboard 只读契约不符");
+	const rpc = startRpc({ agentDir: c.agentDir, cwd: c.cwd, env: caseEnv(c) });
+	try {
+		const commands = (await rpcCommands(rpc, problems)).filter(n => n === "board");
+		if (commands.length !== 1) problems.push("期望唯一 /board 命令");
+		return { cli: "taskboard create --draft + show", contract: result.apiVersion, rpc: { commands } };
+	} finally {
+		await finishRpc(rpc, problems);
+	}
+}
+
 async function loadLocal(c, plan) {
 	const { spec, semver } = plan;
 	const piVersion = await localCommand(c, "pi", ["--version"]);
@@ -760,7 +805,9 @@ async function loadLocal(c, plan) {
 	const prefix = path.join(c.agentDir, "npm");
 	requireCheck(list.split("\n").some((line) => line.trim() === path.join(prefix, "node_modules", spec.npm)), "pi list 未指向本安装树");
 	const load = { piVersion, list: `npm:${spec.npm}` };
-	if (spec.npm === "pi-mailbox") {
+	if (spec === TASKBOARD) {
+		Object.assign(load, await loadTaskboard(c, prefix, problems));
+	} else if (spec.npm === "pi-mailbox") {
 		await localCommand(c, path.join(prefix, "node_modules", ".bin", "mailbox-send"), ["--list"]);
 		const types = await localCommand(c, process.execPath, ["-e",
 			"import('pi-mailbox/contract').then(m => console.log(typeof m.mailboxRoot, typeof m.writeMessage))"], prefix);
@@ -1014,7 +1061,7 @@ async function main(argv) {
 	if (argv.includes("-h") || argv.includes("--help")) {
 		console.log("用法: node scripts/check-clean-agent.mjs [--local-snapshot <目录> [根包]|--selftest|--probe-network <pkg>|--help]");
 		console.log("  （默认）干净临时 agentDir 从 npm 安装 pi-mailbox 与 pi-auto-unattended 并做 L/D/M/R 判据");
-		console.log("  --local-snapshot  仅用已验快照与 B2 本地材料，在回环 registry 真实安装；不回退公网");
+		console.log("  --local-snapshot  仅用已验快照与 B2 本地材料；默认 Mailbox 和 Auto，可单选 pi-taskboard；不回退公网");
 		console.log("  --selftest        阴性控制（evaluator fixtures + 无网 SKIP 77）");
 		console.log("退出码: 0 全过 / 1 有 FAIL / 77 前置不成立（无 pi/npm 或无网）");
 		return 0;

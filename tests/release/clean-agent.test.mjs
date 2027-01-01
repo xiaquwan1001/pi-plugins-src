@@ -11,7 +11,7 @@ import { buildSnapshot, deriveSnapshotId, sriOfFile, verifySnapshot } from "../.
 import { activeChildProcesses } from "../../scripts/release/registry/index.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
-const mailbox = "pi-mailbox", auto = "pi-auto-unattended";
+const mailbox = "pi-mailbox", auto = "pi-auto-unattended", board = "pi-taskboard";
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const remove = (dir) => fs.rmSync(dir, { recursive: true, force: true });
 
@@ -24,11 +24,18 @@ function brokenSnapshot(snapshotDir, parentDir, mode) {
 	if (mode === "missing") {
 		delete manifest.packages["pi-auto-core"];
 	} else {
-		const pkg = manifest.packages[auto];
+		const pkg = manifest.packages[mode.startsWith("board-") ? board : auto];
 		const tarball = path.join(staging, pkg.artifact);
 		const cwd = fs.mkdtempSync(path.join(parentDir, "negative-"));
 		execFileSync("tar", ["-xzf", tarball], { cwd });
-		if (mode === "floor") {
+		if (mode === "board-command") {
+			fs.writeFileSync(path.join(cwd, "package", "extensions", "pi-taskboard.ts"), "export default () => {};\n");
+		} else if (mode === "board-host") {
+			const source = path.join(cwd, "package", "package.json");
+			const m = json(source), host = "@earendil-works/pi-coding-agent";
+			pkg.dependencies[host] = m.peerDependencies[host] = ">=999.0.0";
+			fs.writeFileSync(source, JSON.stringify(m));
+		} else if (mode === "floor") {
 			const source = path.join(cwd, "package", "package.json");
 			const m = json(source);
 			pkg.dependencies["pi-auto-core"] = m.dependencies["pi-auto-core"] = ">=999.0.0";
@@ -91,8 +98,9 @@ test("本地快照：真实 Pi 单根安装，关 registry 后重开并复核来
 	const run = (name, keep = true) => installLocalAgent({ name, snapshotDir, parentDir, keep });
 	const a = await run(mailbox);
 	const b = await run(auto);
-	assert.notEqual(a.installDir, b.installDir);
-	for (const result of [a, b]) {
+	const c = await run(board);
+	assert.equal(new Set([a.installDir, b.installDir, c.installDir]).size, 3);
+	for (const result of [a, b, c]) {
 		assertReceipt(result, snapshot);
 		assert.deepEqual(json(path.join(result.agentDir, "settings.json")), { packages: [`npm:${result.name}`] });
 		await assert.rejects(fetch(result.registry, { signal: AbortSignal.timeout(2000) }), (err) => err.cause?.code === "ECONNREFUSED");
@@ -104,6 +112,12 @@ test("本地快照：真实 Pi 单根安装，关 registry 后重开并复核来
 	assert.equal(a.load.cli, "mailbox-send --list");
 	assert.deepEqual(b.load.rpc.commands.sort(), ["astra-guard", "auto", "boot-inbox", "timer"]);
 	assert.equal(b.load.rpc.boot, "no-brief");
+	assert.deepEqual(c.load.rpc.commands, ["board"]);
+	assert.equal(c.load.contract, 2);
+	assert.equal(c.load.cli, "taskboard create --draft + show");
+	assert.deepEqual(c.installed.map(p => p.name).sort(), ["pi-auto-core", "pi-last-report", "pi-notify-core",
+		"pi-plugin-kit", "pi-session-jsonl", board]);
+	assert.ok(!fs.existsSync(path.join(c.agentDir, "state", "taskboard")));
 	assert.ok(a.installed.some((p) => p.name === "pi-hub-client"));
 	assert.ok(!b.installed.some((p) => ["pi-hub-client", "pi-auto-lease", "pi-auto-boot", "pi-auto-bg", "pi-auto-timer"].includes(p.name)));
 
@@ -111,10 +125,13 @@ test("本地快照：真实 Pi 单根安装，关 registry 后重开并复核来
 		["快照缺内部依赖，不得借用已发版", "missing", /缺少依赖 pi-auto-core/],
 		["声明下限高于实际依赖", "floor", /下限不符.*pi-auto-core/],
 		["包内扩展入口缺失", "entry", /入口 .*pi-auto/],
+		["Taskboard 不得略过宿主版本", "board-host", /宿主版本不满足/],
+		["Taskboard 安装成功但未注册命令", "board-command", /唯一 \/board/],
 	]) await t.test(label, async () => {
 		const broken = brokenSnapshot(snapshotDir, tmp, mode);
-		await expectRed(() => installLocalAgent({ snapshotDir: broken, name: auto, parentDir, keep: true }), pattern);
-		assert.equal(fs.readdirSync(parentDir).length, 2, "失败不得保留试用目录");
+		const name = mode.startsWith("board-") ? board : auto;
+		await expectRed(() => installLocalAgent({ snapshotDir: broken, name, parentDir, keep: true }), pattern);
+		assert.equal(fs.readdirSync(parentDir).length, 3, "失败不得保留试用目录");
 	});
 
 	// 每个变体从同一份真实安装开始，避免一项损坏掩盖另一项。

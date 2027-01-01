@@ -10,7 +10,7 @@ import { buildPlan, digest } from "../../scripts/release/plan.mjs";
 import { FINAL_CHECKS, prepareCandidate, verifyFrozenBatch } from "../../scripts/release/freeze.mjs";
 import { activeChildProcesses, clientEnvironment, DEFAULT_PROJECT_ROOT, importMaterials, installPackage,
   startRegistry, stopRegistry } from "../../scripts/release/registry/index.mjs";
-import { sealValidatedBatch, validateBatch } from "../../scripts/release/validate-batch.mjs";
+import { checkTaskboardInstall, sealValidatedBatch, validateBatch } from "../../scripts/release/validate-batch.mjs";
 
 // Independent Git repositories. No active workspaces, aliases or inherited npm cache.
 const version = "1.0.0";
@@ -58,11 +58,20 @@ async function fixture(t, withPi = false) {
     // old extension uses the wide-range library and guards its own behavior.
     const dirs = ["pi-mailbox", "pi-plugin-kit", "pi-auto-unified/pi-auto-core", "pi-session-registry",
       "pi-presence-contract", "pi-session-inject"];
-    // Freeze the actual old 0.18.5 closure; current Mailbox is exercised by the HEAD consumer check.
+    // Pin the 0.18.5 sources; current Mailbox is exercised by the HEAD consumer check.
     const oldCommit = "4abf8a59a89612c22385464da68b66593f8c9d44";
     const archive = execFileSync("git", ["archive", oldCommit, "--", ...dirs], { cwd: DEFAULT_PROJECT_ROOT, maxBuffer: 8388608 });
     execFileSync("tar", ["-xf", "-", "-C", root], { input: archive });
     workspaces.push(...dirs);
+    // Old changelog and comment only. The retired upload path is no longer
+    // publishable; keep the fixture's executable code and current scanner intact.
+    for (const rel of ["CHANGELOG.md", "src/attachments.ts"]) {
+      const file = path.join(root, "pi-mailbox", rel);
+      const source = fs.readFileSync(file, "utf8");
+      const oldPath = ["~", ".cache", "pi-hub", "uploads"].join("/");
+      assert.equal(source.split(oldPath).length - 1, rel === "CHANGELOG.md" ? 2 : 1);
+      fs.writeFileSync(file, source.replaceAll(oldPath, "<legacy upload directory>"));
+    }
     const pkg = JSON.parse(fs.readFileSync(path.join(root, "pi-mailbox/package.json")));
     assert.equal(pkg.version, "0.18.5");
     pkg.dependencies[kit] = `>=${version}`;
@@ -213,6 +222,84 @@ test("D2: real development success does not qualify a final combination", async 
     await blocked(input, 1, /摘要不符/);
     assert.throws(() => verifyFrozenBatch(resume), /摘要不符/);
   });
+  assert.equal(activeChildProcesses().length, 0);
+});
+
+test("D2: Taskboard alone, exact Git floors, a real Pi and an independent Node reader fixture", async t => {
+  assert.deepEqual(Object.keys(os.networkInterfaces()), ["lo"]);
+  const { root, pack } = repo(t);
+  const board = "pi-taskboard", reader = "outside-board-reader";
+  // Source fixtures, not production npm attestations. Keep the direct floors
+  // fixed even when newer libraries are available in the development tree.
+  const sources = {
+    [board]: "7f4ca96154740c94353f813183c382a685a18427",
+    "pi-auto-unified/pi-auto-core": "3aae501c43eff93b9c81b0971392c26a16de9f96",
+    "pi-last-report": "7f356032f759ad6902f84a8b6d8165090103873c",
+    "pi-session-jsonl": "3bf2b44427f9591f3a815aac069a7e6f7cd57fe7",
+    "pi-plugin-kit": "4528725b295a09d288cd37d6c5c7f0d14298c35c",
+    "pi-notify-core": "4528725b295a09d288cd37d6c5c7f0d14298c35c",
+  };
+  function unpack(dir, ref) {
+    const input = execFileSync("git", ["archive", ref, "--", dir], { cwd: DEFAULT_PROJECT_ROOT, maxBuffer: 8388608 });
+    execFileSync("tar", ["-xf", "-", "-C", root], { input });
+  }
+  for (const [dir, ref] of Object.entries(sources)) unpack(dir, ref);
+  const workspaces = Object.keys(sources);
+  const base = await pack({ "package.json": { private: true, workspaces } }, workspaces);
+  const external = await repo(t).pack({
+    "package.json": { private: true, workspaces: ["reader"] },
+    "reader/package.json": { ...manifest(reader), dependencies: {
+      [board]: ">=0.15.0", "pi-last-report": ">=0.3.4", "pi-notify-core": ">=0.2.0",
+    } },
+    "reader/index.mjs": `
+      import { inspectTaskboardClaims } from 'pi-taskboard/contract';
+      import { readLastReport } from 'pi-last-report/service';
+      import { NOTIFY_CORE_API_VERSION } from 'pi-notify-core';
+      export function inspect() {
+        const state = inspectTaskboardClaims({sessionId:'isolated'});
+        return [state.apiVersion, state.reason, typeof readLastReport, NOTIFY_CORE_API_VERSION];
+      }`,
+  });
+  const baselineFiles = {};
+  const baseline = importBaseline([base, external].flatMap(s => Object.values(s.manifest.packages).map(p => {
+    baselineFiles[p.name] = tar(s, p.name);
+    return { name: p.name, version: p.version, sri: p.sri, sourceCommit: s.manifest.source.commit, ...target };
+  })), { baselineId });
+  fs.rmSync(path.join(root, board), { recursive: true });
+  // Pin the other side too: newer HEADs may legitimately raise their floors.
+  unpack(board, "56f46384ecab7149167c4390c112a2ff3674617d");
+  const dev = await pack({}, [board]);
+  const options = { root, ref: dev.manifest.source.commit, baseline, baselineSnapshotDir: base.snapshotDir,
+    snapshotDir: dev.snapshotDir, intents: { [board]: { level: "minor" } } };
+  const plan = buildPlan(options);
+  assert.deepEqual(plan.order, [board]);
+  assert.equal(plan.packages[board].minDependencies["pi-auto-core"], "^1.0.0");
+  const candidate = await prepareCandidate({ ...options, planId: plan.planId, ...target });
+  t.after(() => fs.rmSync(candidate.directory, { recursive: true, force: true }));
+  const input = { candidate, candidateId: candidate.candidateId, baseline, baselineFiles };
+  await blocked({ ...input, probes: {} }, 77, /缺必要行为契约 outside-board-reader/);
+  const diagnostic = await checkTaskboardInstall(input);
+  assert.equal(diagnostic.diagnosticOnly, true);
+  assert.equal(diagnostic.install.lock, diagnostic.replay.lock);
+  assert.equal(diagnostic.install.behavior.load.contract, 2);
+  assert.equal(diagnostic.acceptance, undefined);
+  assert.throws(() => sealValidatedBatch(diagnostic), /实测/);
+  await assert.rejects(checkTaskboardInstall({ ...input, baselineFiles: {} }), /缺基线材料/);
+  await assert.rejects(checkTaskboardInstall({ ...input, baselineFiles: { ...baselineFiles,
+    "pi-auto-core": baselineFiles["pi-plugin-kit"] } }), /sri-mismatch/);
+  const probes = { [reader]: { method: "inspect", args: [], expected: [2, "missing-db", "function", 1] } };
+  const { acceptance: { checks } } = await validateBatch({ ...input, probes });
+  const [minimum] = checks.minimum.evidence.rows;
+  assert.deepEqual(minimum.installed.map(p => p.name + "@" + p.version).sort(), ["pi-auto-core@1.0.0",
+    "pi-last-report@0.3.4", "pi-notify-core@0.2.0", "pi-plugin-kit@0.6.23", "pi-session-jsonl@0.2.0", "pi-taskboard@0.16.0"]);
+  assert.deepEqual(minimum.behavior.load.rpc.commands, ["board"]);
+  const [upgrade] = checks.upgrade.evidence.rows;
+  assert.equal(upgrade.name, reader);
+  for (const [row, v] of [[upgrade.prior, "0.15.0"], [upgrade.updated, "0.16.0"]]) {
+    assert.equal(row.installed.find(p => p.name === board).version, v);
+    assert.equal(row.behavior.taskboard.load.contract, 2);
+  }
+  assert.equal(checks.contracts.evidence.rows[0].name, reader);
   assert.equal(activeChildProcesses().length, 0);
 });
 

@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { promisify, isDeepStrictEqual as equal } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { installLocalAgent } from "../check-clean-agent.mjs";
+import { installLocalAgent, taskboardHostPeer } from "../check-clean-agent.mjs";
+import { caretFloor } from "./pending.mjs";
 import { FINAL_CHECKS, freezeBatch, reviewBatch, verifyCandidate, verifyFrozenBatch } from "./freeze.mjs";
 import { digest } from "./plan.mjs";
 import { declaredTargets, deriveSnapshotId } from "./snapshot.mjs";
@@ -19,7 +20,13 @@ import {
 
 const run = promisify(execFile);
 const approved = new WeakMap();
-const piRoots = new Set(["pi-mailbox", "pi-auto-unattended"]);
+const board = "pi-taskboard";
+const report = "pi-last-report";
+const piRoots = new Set(["pi-mailbox", "pi-auto-unattended", board]);
+const hasBoard = items => items.some(p => p.name === board);
+// Mirror Pi's peer handling only for the audited Taskboard closure. B3 verifies
+// the host and the actual loaded extension; no host package goes in the lock.
+const peerArgs = items => hasBoard(items) ? ["--legacy-peer-deps"] : [];
 const host = "@earendil-works/pi-coding-agent";
 const names = Object.keys;
 const readJson = file => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -62,15 +69,19 @@ async function material(pin, file, kind, { tar, semver }) {
     !names(m.scripts ?? {}).some(k => /^(pre|post)?(install|pack|prepare|publish|publishOnly)$/.test(k)),
   `${name} 不支持的包形态或生命周期`);
   check(!m.engines?.node || semver.satisfies(process.version, m.engines.node), `${name} Node 版本不满足`);
-  check(!m.pi || piRoots.has(name), `未支持的 Pi 入口 ${name}`);
+  check(!m.pi || piRoots.has(name) || (name === report && kind !== "candidate"), `未支持的 Pi 入口 ${name}`);
   check(!JSON.stringify(m.exports ?? {}).includes("*") && !JSON.stringify(m.pi ?? {}).includes("*") &&
     (!m.bin || typeof m.bin === "object"), `${name} 不支持通配入口或隐式 bin`);
   for (const [peer, range] of Object.entries(m.peerDependencies ?? {})) {
-    check(peer === host && m.peerDependenciesMeta?.[peer]?.optional === true && semver.validRange(range),
+    const optional = m.peerDependenciesMeta?.[peer]?.optional === true;
+    const integration = name === board && ["pi-peer-agent", "pi-agent-handoff"].includes(peer);
+    check(!Object.hasOwn(m.dependencies ?? {}, peer) && typeof range === "string" && semver.validRange(range) &&
+      (taskboardHostPeer(name, peer, range) || (optional && (peer === host || integration))),
       `${name} 不支持的 peer ${peer}`);
   }
   for (const [dep, range] of Object.entries(m.dependencies ?? {})) {
-    check(dep !== host && dep !== name && typeof range === "string" && /^(?:>=\s*)?\d+\.\d+\.\d+$/.test(range) &&
+    check(dep !== host && dep !== name && typeof range === "string" &&
+      (/^(?:>=\s*)?\d+\.\d+\.\d+$/.test(range) || caretFloor(range)) &&
       semver.validRange(range), `${name} 未支持的运行依赖 ${dep}`);
   }
   const files = new Map();
@@ -197,7 +208,8 @@ const tgz = ({ name, version }) => `/${name}/-/${name}-${version}.tgz`;
 function audit(h, point, items, required) {
   const allowed = new Set(items.flatMap(p => [`/${p.name}`, tgz(p)]));
   const missing = new Set(required.map(tgz));
-  const optionalHost = piRoots.has(items[0].name) && items.some(p => p.packageJson.peerDependencies?.[host]);
+  const optionalHost = piRoots.has(items[0].name) && !hasBoard(items) && items.some(p =>
+    p.packageJson.peerDependencies?.[host] && p.packageJson.peerDependenciesMeta?.[host]?.optional === true);
   const requests = registryInfo(h).requests.slice(point).map(({ method, path, statusCode, remoteAddress }) => {
     // npm can probe an absent optional peer even with no package to install.
     // Only its metadata may 404; B3 verifies the actual Pi host and range.
@@ -322,7 +334,8 @@ const invoke = `
 
 async function exercise(h, dir, items, probe) {
   const root = items[0].name;
-  check(items.every(p => !p.packageJson.peerDependencies?.[host]), `${root} 非 Pi 根无法核验宿主 peer`);
+  check(items.every(p => !p.packageJson.peerDependencies?.[host] ||
+    (hasBoard(items) && [board, report].includes(p.name))), `${root} 非 Pi 根无法核验宿主 peer`);
   const out = await command(h, dir, process.execPath, ["--input-type=module", "-e", invoke,
     JSON.stringify([root, probe.method, probe.args])]);
   const { actual, loaded } = JSON.parse(out);
@@ -357,6 +370,13 @@ async function inspect(h, dir, items, ctx, probe) {
   const lock = verifyTree(dir, h, items);
   const name = items[0].name;
   const behavior = piRoots.has(name) ? await piLoad(h, items, ctx.manifest) : await exercise(h, dir, items, probe);
+  // A Node reader exercises /contract, not the host. Verify its exact Taskboard
+  // subtree separately, including the OLD version before npm update.
+  if (name !== board && hasBoard(items)) {
+    const selected = new Map(items.map(p => [p.name, p]));
+    const subtree = closure(board, { ...ctx, final: selected }, "install");
+    behavior.taskboard = await piLoad(h, subtree, ctx.manifest);
+  }
   check(lock === verifyTree(dir, h, items), "加载后安装树变化");
   return { name, lock, installed: items.map(identity), behavior };
 }
@@ -365,7 +385,7 @@ async function first(h, items) {
   const point = registryInfo(h).requests.length;
   const { consumerDir } = await installPackage(h, {
     name: items[0].name, expectedIntegrity: Object.fromEntries(items.map(p => [p.name, p.sri])),
-    cacheDir: path.join(h.instanceRoot, "first-cache"),
+    cacheDir: path.join(h.instanceRoot, "first-cache"), legacyPeerDeps: hasBoard(items),
   });
   return { dir: consumerDir, receipt: audit(h, point, items, items) };
 }
@@ -382,7 +402,7 @@ async function fresh(ctx, items, probe, review) {
     copy("package.json");
     copy("package-lock.json");
     const point = registryInfo(h).requests.length;
-    await phase("replay", () => command(h, replayDir, "npm", ["ci", "--ignore-scripts", "--prefer-online"]));
+    await phase("replay", () => command(h, replayDir, "npm", ["ci", "--ignore-scripts", "--prefer-online", ...peerArgs(items)]));
     const replay = { ...audit(h, point, items, items), ...await inspect(h, replayDir, items, ctx, probe) };
     check(replay.lock === lock, "重放未使用同一把锁");
     return { install, replay, scanResult };
@@ -402,7 +422,7 @@ async function upgrade(ctx, name, probe) {
     await importMaterials(h, changed);
     await verifyMaterialsPresent(h, after);
     const point = registryInfo(h).requests.length;
-    await command(h, dir, "npm", ["update", "--prefer-online", "--ignore-scripts"]);
+    await command(h, dir, "npm", ["update", "--prefer-online", "--ignore-scripts", ...peerArgs(after)]);
     const updated = { ...audit(h, point, after, changed), ...await inspect(h, dir, after, ctx, probe) };
     check(prior.lock !== updated.lock && originalRoot === sha256File(regular(path.join(dir, "package.json"))),
       `${name} 旧锁未升级或消费者根被改写`);
@@ -418,12 +438,42 @@ async function phase(label, fn) {
   }
 }
 
-async function validate(input) {
-  const { candidate, candidateId, probes } = input;
+function sandboxCandidate(input) {
   const snapshot = verifyCandidate(input);
   check(Object.values(os.networkInterfaces()).flat().every(i => i.internal), "只允许断网回环沙盒", 77);
   check(typeof process.versions.node === "string" && Number(process.versions.node.split(".")[0]) >= 24,
     "需要支持同步模块加载钩子的 Node 24+", 77);
+  return snapshot;
+}
+
+// Non-sealing diagnostic for a one-package Taskboard candidate. Resolve every
+// dependency from that candidate's pinned baseline, never the other workspace
+// artifacts. This deliberately produces NO acceptance or WeakMap approval.
+export async function checkTaskboardInstall({ candidate, candidateId, baseline, baselineFiles }) {
+  const input = structuredClone({ candidate, candidateId, baseline, baselineFiles });
+  const snapshot = sandboxCandidate(input);
+  check(equal(names(input.candidate.packages), [board]), "仅支持单包 Taskboard 安装诊断");
+  const tool = tools();
+  const final = new Map();
+  const todo = new Set([board]);
+  for (const name of todo) {
+    const root = name === board;
+    const pin = root ? input.candidate.packages[name] : input.baseline.packages[name];
+    check(pin?.name === name, `缺基线依赖 ${name}`, 77);
+    const file = root ? snapshot.artifacts[0].file : input.baselineFiles?.[name];
+    const p = await material(pin, file, root ? "candidate" : "out-of-repo-self", tool);
+    final.set(name, p);
+    for (const dep of names(p.packageJson.dependencies ?? {})) todo.add(dep);
+  }
+  const ctx = { final, semver: tool.semver, manifest: snapshot.manifest };
+  const result = await fresh(ctx, closure(board, ctx, "install"), undefined, input.candidate.scans);
+  verifyCandidate(input);
+  return { diagnosticOnly: true, candidateId, ...result };
+}
+
+async function validate(input) {
+  const { candidate, candidateId, probes } = input;
+  const snapshot = sandboxCandidate(input);
   const ctx = await inventory(input, snapshot);
   const { batch, roots, upgrades, external } = matrix(ctx, candidate, probes);
   const { node, npm } = snapshot.manifest.toolchain;

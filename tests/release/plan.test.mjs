@@ -203,6 +203,28 @@ test("D1: real fixed Git trees, offline B1 packs and A2 selection", async t => {
     fs.copyFileSync(path.join(dev.snapshotDir, dev.manifest.packages.kit.artifact), file);
     assert.throws(() => verifyFrozenBatch(frozen), /摘要不符/);
   });
+  await t.test("stable caret preserves the major bound across selection and stricter API floors", async () => {
+    const ref = commit("bounded dependency", {
+      "nested/feature/package.json": { ...app, dependencies: { kit: "^1.0.0" } },
+      [consumer]: "require('kit'); // bounded",
+    });
+    const options = { ...input, ref, snapshotDir: (await pack(ref)).snapshotDir };
+    assert.equal(buildPlan(options).packages.app.minDependencies.kit, "^1.0.0");
+    const api = buildPlan({ ...options, intents: newApi });
+    assert.equal(api.packages.app.minDependencies.kit, "^1.2.4");
+    const demand = kit => buildPlan({ ...options, intents: { app: { minDependencies: { kit } } } });
+    assert.equal(demand("1.2.4").packages.app.minDependencies.kit, "1.2.4");
+    assert.equal(demand(">=0.9.0").packages.app.minDependencies.kit, "^1.0.0");
+    assert.equal(demand("^1.2.2").packages.app.minDependencies.kit, "^1.2.2");
+    for (const invalid of ["^0.9.0", "^1.2", "^1.2.3-pre", "^2.0.0", "2.0.0", ">=2.0.0", "^1.02.0"]) {
+      assert.equal(demand(invalid).reasons.app.status, "blocked", invalid);
+    }
+    const nextMajor = buildPlan({ ...options, intents: { kit: { level: "major" } } });
+    assert.deepEqual(nextMajor.order, ["kit"]);
+    assert.match(nextMajor.reasons.app.blockers.join(" "), /不满足/);
+    const incompatible = buildPlan({ ...options, intents: { kit: { level: "major" }, ...newApi } });
+    assert.equal(incompatible.reasons.app.status, "blocked");
+  });
   await t.test("dependency cycle blocks both", async () => {
     const cycle = commit("cycle", { "library/package.json": { ...kit, dependencies: { app: ">=3.0.0" } },
       [consumer]: "require('kit'); // updated" });

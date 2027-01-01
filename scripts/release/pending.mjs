@@ -65,10 +65,38 @@ function bumpPatch(version) {
   return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
 }
 
+export const stable = (v) => typeof v === "string" && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(v) &&
+  v.split(".").every(n => Number.isSafeInteger(Number(n)));
+
+// Only complete, stable, positive-major carets. ^0.x has different upper bounds.
+export function caretFloor(range) {
+  if (typeof range !== "string" || !range.startsWith("^")) return null;
+  const floor = range.slice(1);
+  return stable(floor) && !floor.startsWith("0.") ? floor : null;
+}
+
+// At least one operand must be a supported caret. Never widen its upper bound.
+export function intersectCaret(a, b, dep) {
+  if (!caretFloor(a)) [a, b] = [b, a];
+  const floor = caretFloor(a), other = caretFloor(b);
+  const value = other ?? b.replace(/^>=\s*/, "");
+  if (floor && stable(value)) {
+    const sameMajor = parseVersion(floor).major === parseVersion(value).major;
+    const cmp = compareVersions(floor, value);
+    if (b.startsWith(">=") && cmp >= 0) return a;
+    if (sameMajor && (other || b.startsWith(">="))) return cmp >= 0 ? a : "^" + value;
+    if (sameMajor && cmp <= 0) return b; // exact pin
+  }
+  throw new PendingError("INVALID_INTENT", "依赖范围冲突：" + dep);
+}
+
 function satisfiesMinRange(range, version) {
   const text = String(range).trim();
   if (!version) return false;
   if (text === "*") return true;
+  const floor = caretFloor(text);
+  if (floor) return stable(version) && parseVersion(version).major === parseVersion(floor).major &&
+    compareVersions(version, floor) >= 0;
   if (/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(text)) return compareVersions(version, text) === 0;
   const ge = /^>=\s*(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$/.exec(text);
   if (ge) return [0, 1].includes(compareVersions(version, ge[1]));
@@ -330,12 +358,16 @@ function emptyEntry(name, status, diffBasis, extra = {}) {
   return entry;
 }
 
-// 不把完整 npm range 误当数值下限：只对精确版本与 >= 做合并，不明组合必须复核。
+// 仅合并已支持的范围；不明组合必须复核。
 function addMinimum(entry, dep, range) {
   if (typeof range !== "string" || !range.trim()) throw new PendingError("INVALID_INTENT", "依赖下限为空：" + dep);
   const previous = entry.minDependencies[dep];
   if (previous && previous !== range && previous !== "*") {
     if (range === "*") return;
+    if (caretFloor(previous) || caretFloor(range)) {
+      entry.minDependencies[dep] = intersectCaret(previous, range, dep);
+      return;
+    }
     const min = (value) => value.replace(/^>=\s*/, "");
     if (previous.startsWith(">=") && range.startsWith(">=") && parseVersion(min(previous)) && parseVersion(min(range))) {
       if (compareVersions(min(previous), min(range)) >= 0) return;
