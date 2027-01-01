@@ -52,7 +52,7 @@ case "$job" in
     ;;
   contract)
     audit selftest node scripts/ci-changed.mjs --selftest
-    audit scripts node --test tests/release/ci.test.mjs tests/contracts/contract-c18.test.mjs scripts/ci-changed-selection.test.mjs \
+    audit scripts node --test tests/release/ci.test.mjs tests/release/pack-gates.test.mjs tests/contracts/contract-c18.test.mjs scripts/ci-changed-selection.test.mjs \
       scripts/check-installed-versions.test.mjs scripts/bench/test/*.test.mjs
     audit catalog node scripts/check-catalog.mjs --check
     audit doctor python3 bin/pi-plugins doctor --self-test --offline

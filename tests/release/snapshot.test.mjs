@@ -25,8 +25,6 @@ import {
 	declaredTargets,
 	deriveSnapshotId,
 	discoverWorkspaces,
-	packEntries,
-	packEntry,
 	snapshotPaths,
 	sriOfBuffer,
 	sriOfFile,
@@ -35,7 +33,6 @@ import {
 import { baselinePaths } from "../../scripts/release/baseline.mjs";
 import { FORMAT_VERSION, RECORD_FORMAT, RecordError, parseRecord, validateRecord, validateRecordSet } from "../../scripts/release/records.mjs";
 
-const PACK_FIXTURES = new URL("./fixtures/pack/", import.meta.url);
 const MONOREPO_FIXTURE = new URL("./fixtures/pack/monorepo/", import.meta.url);
 const FIXED_NOW = new Date("2026-01-01T00:00:00.000Z");
 const FIXED_ISO = FIXED_NOW.toISOString();
@@ -119,23 +116,7 @@ async function expectSnapshotReject(promise, code) {
 	});
 }
 
-test("兼容 npm 11 数组与 npm 12 对象 pack 输出，复用声明入口提取", () => {
-	const npm11 = JSON.parse(fs.readFileSync(new URL("npm11-pack-array.json", PACK_FIXTURES), "utf8"));
-	const npm12 = JSON.parse(fs.readFileSync(new URL("npm12-pack-object.json", PACK_FIXTURES), "utf8"));
-	for (const parsed of [npm11, npm12]) {
-		const entry = packEntry(parsed);
-		assert.equal(entry.name, "@acme/leaf-a");
-		assert.equal(entry.version, "1.0.0");
-		assert.equal(entry.filename, "acme-leaf-a-1.0.0.tgz");
-		assert.deepEqual(
-			entry.files.map((file) => file.path).sort(),
-			["README.md", "index.mjs", "lib/util.mjs", "package.json"],
-		);
-		assert.equal(packEntries(parsed).length, 1);
-	}
-	assert.equal(packEntry([]), undefined);
-	assert.deepEqual(packEntries(null), []);
-
+test("收集各类声明入口", () => {
 	const targets = declaredTargets({
 		pi: { extensions: ["./index.mjs"], skills: ["./skills/demo"] },
 		bin: { demo: "./bin/demo.mjs" },
@@ -284,7 +265,7 @@ test("批量 pack：根须显式列出嵌套包；双格式乱序、错包和实
 	// 让预览、第二次实包与第一次实包的顺序相反，不允许按下标配对。
 	function replay(format) {
 		const batches = real.calls.map(({ output }, i) => {
-			const entries = Object.values(output);
+			const entries = Object.values(structuredClone(output));
 			if (i !== 1) entries.reverse();
 			return format === 11 ? entries : Object.fromEntries(entries.map((e) => [e.name, e]));
 		});
@@ -300,6 +281,9 @@ test("批量 pack：根须显式列出嵌套包；双格式乱序、错包和实
 		["缺包", 11, 0, (a) => a.pop()],
 		["多包", 11, 0, (a) => a.push({ ...a[0], name: "other", filename: "other.tgz" })],
 		["重名", 11, 0, (a) => a.push(a[0])],
+		["预览路径越界", 11, 0, (a) => a[0].files.push({ path: "../foreign" })],
+		["文件表重复", 11, 1, (a) => a[0].files.push(a[0].files[0])],
+		["文件表缺清单", 11, 2, (a) => { a[0].files = a[0].files.filter((f) => f.path !== "package.json"); }],
 		["第二次实包版本错", 11, 2, (a) => { a[0] = { ...a[0], version: "9.9.9" }; }],
 		["对象键与包名错位", 12, 1, (obj) => {
 			const [a, b] = Object.keys(obj);

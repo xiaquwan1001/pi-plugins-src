@@ -21,13 +21,12 @@
  * 用法：node scripts/check-portability.mjs [--check|--json|--help] [--only <dir>]
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
-import { declaredTargets, packEntry } from "./release/snapshot.mjs";
+import { declaredTargets, packForChecks } from "./release/snapshot.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /** 判据根：默认本仓；`--root` 让阴性控制能在假 monorepo fixture 上跑同一套判据。 */
@@ -78,43 +77,11 @@ function parse(argv) {
 	return opts;
 }
 
-function sh(cmd, args, options = {}) {
-	return execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
-}
-
-/** `npm pack --dry-run --json` 的文件表（相对包根的 posix 路径）。 */
-function packFiles(dir) {
-	const out = sh("npm", ["pack", "-w", dir, "--dry-run", "--json", "--ignore-scripts"]);
-	const entry = packEntry(JSON.parse(out));
-	return (entry?.files ?? []).map((f) => ({ path: String(f.path).split(path.sep).join("/"), size: f.size ?? 0, mode: f.mode }));
-}
-
-/** 真打两次包比 sha256：证明「同一份树 ⇒ 同一个 tarball」。 */
-function packTwice(dir, tmp) {
-	const sums = [];
-	const runs = [];
-	for (let i = 0; i < 2; i += 1) {
-		const dest = path.join(tmp, `pack-${i}-${dir}`);
-		fs.mkdirSync(dest, { recursive: true });
-		const out = sh("npm", ["pack", "-w", dir, "--pack-destination", dest, "--ignore-scripts", "--json"]);
-		const parsed = JSON.parse(out);
-		const entry = packEntry(parsed);
-		const file = path.join(dest, entry.filename);
-		sums.push(createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
-		runs.push({ filename: entry.filename, bytes: fs.statSync(file).size });
-	}
-	return { equal: sums[0] === sums[1], sums, runs };
-}
-
-function manifest(dir) {
-	return JSON.parse(fs.readFileSync(path.join(ROOT, dir, "package.json"), "utf8"));
-}
-
 /** 收集 shipped 代码文件（以 pack 文件表为准，避免拿没发布的东西判）。 */
 function shippedCode(dir, files) {
 	return files
-		.filter((f) => CODE.test(f.path))
-		.map((f) => ({ ...f, abs: path.join(ROOT, dir, f.path) }))
+		.filter((file) => CODE.test(file))
+		.map((file) => ({ path: file, abs: path.join(ROOT, dir, file) }))
 		.filter((f) => fs.existsSync(f.abs));
 }
 
@@ -157,7 +124,7 @@ function packageNameOf(spec) {
 function staticChecks(dir, pkg, files, code, ts) {
 	const problems = [];
 	const caveats = [];
-	const shipped = new Set(files.map((f) => f.path));
+	const shipped = new Set(files);
 
 	// P1 声明的入口都在 tarball 里
 	for (const { path: p, why } of declaredTargets(pkg)) {
@@ -247,15 +214,15 @@ function zeroConfigChecks(dir, pkg) {
 }
 
 /** P4 幂等打包 + 文件表卫生。 */
-function packagingChecks(dir, files, tmp) {
+function packagingChecks(files, [first, second]) {
 	const problems = [];
-	for (const f of files) {
-		if (f.path.startsWith("node_modules/")) problems.push(`P4 tarball 里带 node_modules/${f.path.slice(13)}`);
-		if (f.path.startsWith("/") || f.path.includes("../")) problems.push(`P4 tarball 里有越界路径 ${f.path}`);
+	for (const file of files) {
+		if (file.startsWith("node_modules/")) problems.push(`P4 tarball 里带 ${file}`);
 	}
-	const twice = packTwice(dir, tmp);
-	if (!twice.equal) problems.push(`P4 两次 npm pack 的 sha256 不同（${twice.sums[0].slice(0, 12)} vs ${twice.sums[1].slice(0, 12)}）`);
-	return { problems, twice };
+	if (first.sha256 !== second.sha256) {
+		problems.push(`P4 两次 npm pack 的 sha256 不同（${first.sha256.slice(0, 12)} vs ${second.sha256.slice(0, 12)}）`);
+	}
+	return problems;
 }
 
 async function main(argv) {
@@ -265,43 +232,36 @@ async function main(argv) {
 		process.stdout.write("SKIP 不是 monorepo 检出（缺 registry.tsv / 根 package.json）\n");
 		return 77;
 	}
-	const workspaces = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).workspaces ?? [];
-	const targets = opts.only ? workspaces.filter((w) => w === opts.only) : workspaces;
-	if (targets.length === 0) {
-		process.stderr.write(`FAIL 没有要检查的 workspace（--only ${opts.only} 不匹配）\n`);
+	let packs;
+	try {
+		packs = packForChecks(ROOT, { dirs: opts.only ? [opts.only] : undefined, twice: true });
+	} catch (error) {
+		process.stderr.write(`FAIL ${error.message}\n`);
 		return 1;
 	}
-	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-portability-"));
 	let ts = null;
 	try {
 		ts = await import("typescript");
 	} catch {
 		ts = null;
 	}
-	const results = [];
-	try {
-		for (const dir of targets) {
-			const pkg = manifest(dir);
-			const files = packFiles(dir);
-			const code = shippedCode(dir, files);
-			const stat = staticChecks(dir, pkg, files, code, ts);
-			const zero = zeroConfigChecks(dir, pkg);
-			const pack = packagingChecks(dir, files, tmp);
-			results.push({
-				dir,
-				npm: pkg.name,
-				version: pkg.version,
-				files: files.length,
-				codeFiles: code.length,
-				problems: [...stat.problems, ...zero.problems, ...pack.problems],
-				caveats: stat.caveats,
-				notes: zero.notes,
-				tarball: pack.twice.runs[0],
-			});
-		}
-	} finally {
-		fs.rmSync(tmp, { recursive: true, force: true });
-	}
+	const results = packs.map(({ workspace: { path: dir, pkg }, files, tarballs }) => {
+		const code = shippedCode(dir, files);
+		const stat = staticChecks(dir, pkg, files, code, ts);
+		const zero = zeroConfigChecks(dir, pkg);
+		const { filename, bytes } = tarballs[0];
+		return {
+			dir,
+			npm: pkg.name,
+			version: pkg.version,
+			files: files.length,
+			codeFiles: code.length,
+			problems: [...stat.problems, ...zero.problems, ...packagingChecks(files, tarballs)],
+			caveats: stat.caveats,
+			notes: zero.notes,
+			tarball: { filename, bytes },
+		};
+	});
 
 	if (opts.json) {
 		process.stdout.write(`${JSON.stringify({ results, typescript: Boolean(ts) }, null, 2)}\n`);

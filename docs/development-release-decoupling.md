@@ -61,7 +61,7 @@
 
 [快照构建](../scripts/release/snapshot.mjs)从根批量运行三次 `npm pack --workspaces`：一次预览、两次独立打包。每轮按包名和版本核对全部工作区，兼容 npm 11 数组和 npm 12 按名对象，不依赖返回顺序。嵌套路径必须能从根选中；只由父包声明而被 npm 漏掉的子包会阻断快照。缺包、多包、重名、归档名冲突或实物不符都拒绝，不回退到逐包重试。逐包比对两份原件的 SRI，检查实包文件、清单和入口，见[回归用例](../tests/release/snapshot.test.mjs)。
 
-复用[可移植性检查](../scripts/check-portability.mjs)和[隐私扫描](../scripts/prepublish-scan.mjs)。当前可移植性检查用 `--ignore-scripts`；若以后加入生成步骤，须在隔离环境显式执行必要构建、发布前检查和生命周期脚本，扫描真正的压缩包内容。不能假设目录发布与 `npm pack` 的脚本完全相同。
+[可移植性检查](../scripts/check-portability.mjs)和[隐私扫描](../scripts/prepublish-scan.mjs)也用同一套批量打包与结果校验，但各自读取工作树，不复用提交快照。前者预览一次、实打两次，逐包比较 SHA256；后者只预览一次，按文件表扫描本地内容。两者都用 `--offline --ignore-scripts`。若以后加入生成步骤，须在隔离环境显式执行必要构建、发布前检查和生命周期脚本，扫描真正的压缩包内容。不能假设目录发布与 `npm pack` 的脚本完全相同。
 
 ### 4.2 快速检查和真实安装分开
 

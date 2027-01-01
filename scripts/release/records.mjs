@@ -272,7 +272,7 @@ export function assertArtifactPath(artifactPath, label = "artifact") {
   return normalized;
 }
 
-function assertRelativeRepoPath(value, label) {
+export function assertRelativeRepoPath(value, label) {
   if (typeof value !== "string" || value.trim() === "") {
     throw new RecordError("INVALID_FIELD", `${label} 必须是非空相对路径`);
   }

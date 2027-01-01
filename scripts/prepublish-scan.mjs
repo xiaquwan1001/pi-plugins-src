@@ -4,7 +4,7 @@
  *
  * 规则表本身在 `scripts/private-patterns.mjs`（单一真源；export 脚本的通用化替换表同源）。
  * 三种扫描面：
- *   1) tarball 清单（默认）：逐包跑 `npm pack --dry-run --json`，用真实 files 清单读磁盘内容，
+ *   1) tarball 清单（默认）：批量跑 `npm pack --dry-run --json --offline --ignore-scripts`，用真实 files 清单读磁盘内容，
  *      再按 `PATH_RULES` / `JSON_RULES` / 内容规则判。扫的集合**不靠推断**。
  *   2) `--scan-dir <目录>`：整树扫描，不跑 npm。
  *   3) `--self-test`：对每条规则的坏样本断言「必须红」，对干净样本断言「必须不红」（阴性控制）。
@@ -18,7 +18,7 @@
  *   node scripts/prepublish-scan.mjs --scan-dir <目录>
  *   node scripts/prepublish-scan.mjs --self-test
  *   node scripts/prepublish-scan.mjs --help
- * 默认包目录 = 根 package.json 的 `workspaces`（全部 12 个包；发版面 = 全部 workspace，缺一个就等于漏检）。
+ * 默认包目录 = 根 package.json 的 `workspaces`（覆盖全部 workspace）。
  * 退出码：0 干净 / 1 有 block（或 --strict 下的 advisory / 自测失败） / 2 用法或环境错误。
  */
 import { execFileSync } from 'node:child_process'
@@ -26,20 +26,10 @@ import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { packForChecks } from './release/snapshot.mjs'
 import { SELF_ALLOW_FILES, SELF_TEST_EXTRA, jsonHits, lineHits, loadRules, walk } from './private-patterns.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-// 默认集合从 workspaces 现读：新增 workspace 自动进扫描面（写死清单一定会漏掉下一个包）。
-const DEFAULT_DIRS = (() => {
-  try {
-    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'))
-    return Array.isArray(pkg.workspaces) && pkg.workspaces.length > 0 ? pkg.workspaces : []
-  } catch {
-    return []
-  }
-})()
-
-const PACK_TIMEOUT_MS = 120_000
 const MAX_SCAN_BYTES = 2 * 1024 * 1024
 const STRINGS_TIMEOUT_MS = 30_000
 const IMAGE_EXT = /\.(?:png|jpe?g|gif|bmp|ico|webp)$/i
@@ -49,7 +39,7 @@ function usage() {
     '用法: node scripts/prepublish-scan.mjs [--json] [--strict] [<包目录>...]',
     '      node scripts/prepublish-scan.mjs --scan-dir <目录>   # 整树扫描',
     '      node scripts/prepublish-scan.mjs --self-test         # 规则阴性控制（坏样本必红/干净样本不红）',
-    '  默认包目录: ' + DEFAULT_DIRS.join(' '),
+    '  默认扫描根 package.json 声明的全部工作区；传包目录可选查。',
     '  --json    机器可读输出（gate 用）',
     '  --strict  把 advisory 也算失败',
     '退出码: 0 干净 / 1 有 block（或 --strict 下的 advisory） / 2 用法或环境错误',
@@ -77,31 +67,7 @@ function parseArgs(argv) {
       process.exit(2)
     } else opts.dirs.push(arg)
   }
-  if (!opts.scanDir && !opts.selfTest && opts.dirs.length === 0) opts.dirs = [...DEFAULT_DIRS]
   return opts
-}
-
-/** 真实 tarball 清单：`npm pack --dry-run --json -w <dir>`（files 字段缺省时 npm 自己算的那份）。 */
-function packFileList(dir) {
-  let out
-  try {
-    out = execFileSync('npm', ['pack', '--dry-run', '--json', '-w', dir], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      timeout: PACK_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, npm_config_update_notifier: 'false' },
-    })
-  } catch (err) {
-    throw new Error(`npm pack --dry-run -w ${dir} 失败: ${(err.stderr || err.message || '').toString().trim().split('\n').slice(-3).join(' | ')}`)
-  }
-  const parsed = JSON.parse(out)
-  // npm ≤11 返回数组；npm 12 起 `pack --json` 返回按包名索引的对象。
-  const entries = Array.isArray(parsed) ? parsed : Object.values(parsed ?? {})
-  const entry = entries.find((e) => Array.isArray(e?.files)) ?? entries.find((e) => e?.name) ?? entries[0]
-  if (!entry || !Array.isArray(entry.files)) throw new Error(`npm pack --dry-run -w ${dir} 输出无 files 清单`)
-  return { name: entry.name, version: entry.version, files: entry.files.map((f) => f.path) }
 }
 
 /** package.json 里的 author/maintainers/contributors 是**公开联系面**，邮箱不算硬编码泄露。 */
@@ -180,9 +146,8 @@ function scanLines(text, relPath, rules, hits) {
   }
 }
 
-function scanPackage(dir, rules) {
-  const absDir = resolve(REPO_ROOT, dir)
-  const { name, version, files } = packFileList(dir)
+function scanPackage({ workspace, files }, rules, dir = workspace.path) {
+  const { name, version, absDir } = workspace
   const hits = []
   for (const rel of files) {
     for (const rule of rules.pathRules) {
@@ -294,7 +259,8 @@ async function main() {
 
   let reports
   try {
-    reports = opts.dirs.map((dir) => scanPackage(dir, rules))
+    const packs = packForChecks(REPO_ROOT, { dirs: opts.dirs.length ? opts.dirs : undefined })
+    reports = packs.map((pack, i) => scanPackage(pack, rules, opts.dirs[i]))
   } catch (err) {
     console.error(`prepublish-scan: ${err.message}`)
     process.exit(2)

@@ -30,6 +30,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { baselinePaths } from "./baseline.mjs";
@@ -39,6 +40,7 @@ import {
 	assertArtifactPath,
 	assertNoDuplicateKeys,
 	assertNpmPackageName,
+	assertRelativeRepoPath,
 	parseRecord,
 	serializeRecord,
 	validateRecord,
@@ -106,22 +108,6 @@ export function snapshotPaths(projectRoot) {
 		cacheDir: base.cacheDir,
 		snapshotsDir: path.join(base.cacheDir, "snapshots"),
 	};
-}
-
-// ───────────────────────────── npm 11/12 pack 输出兼容（check-portability 共用） ─────────────────────────────
-
-/** 兼容 npm ≤11（数组）与 npm 12（按包名索引的对象）的 `npm pack --json` 输出。 */
-export function packEntries(parsed) {
-	if (Array.isArray(parsed)) return parsed;
-	if (parsed && typeof parsed === "object") {
-		return Object.values(parsed).filter((value) => value && typeof value === "object" && !Array.isArray(value));
-	}
-	return [];
-}
-
-export function packEntry(parsed) {
-	const entries = packEntries(parsed);
-	return entries.find((e) => Array.isArray(e?.files)) ?? entries.find((e) => e?.name) ?? entries[0];
 }
 
 /** 清单里声明的入口路径（去掉 `!`/`+`/`-` 前缀与 glob）。 */
@@ -429,24 +415,24 @@ function parsePackJson(out, context) {
 	return parsed;
 }
 
-function packWorkspaces(discovery, { packRoot, env, timeoutMs }, pass) {
+function packWorkspaces({ root, byName }, { packRoot, env, timeoutMs = 120000, selectors = ["--workspaces"] }, pass) {
 	const dryRun = pass === 0;
-	const context = dryRun ? "npm pack --workspaces --dry-run" : `npm pack --workspaces #${pass}`;
+	const context = `npm pack ${selectors.join(" ")} ${dryRun ? "--dry-run" : "#" + pass}`;
 	const invalid = (message) => {
 		throw new SnapshotError("PACK_OUTPUT_INVALID", `${context}：${message}`);
 	};
 	const dest = path.join(packRoot, String(pass));
 	fs.mkdirSync(dest);
-	const args = ["pack", "--workspaces", "--pack-destination", dest, "--json", "--ignore-scripts", "--offline"];
+	const args = ["pack", ...selectors, "--pack-destination", dest, "--json", "--ignore-scripts", "--offline"];
 	if (dryRun) args.push("--dry-run");
-	const out = npmRun(args, { cwd: discovery.root, env, timeoutMs });
+	const out = npmRun(args, { cwd: root, env, timeoutMs });
 	const parsed = parsePackJson(out, context);
 
-	// 不用单包调用方的容错提取：数组与按名对象均须完整覆盖递归发现的工作区。
+	// npm 11 数组与 npm 12 按名对象均须完整覆盖所选工作区，不依赖返回顺序。
 	const entries = new Map();
 	const filenames = new Set();
 	for (const [key, entry] of Object.entries(parsed)) {
-		const workspace = discovery.byName.get(entry?.name);
+		const workspace = byName.get(entry?.name);
 		if (!workspace) invalid(`未知包条目：${key}`);
 		const { name, version } = workspace;
 		if (!Array.isArray(parsed) && key !== name) invalid(`键 ${key} 与包名 ${name} 不一致`);
@@ -460,16 +446,16 @@ function packWorkspaces(discovery, { packRoot, env, timeoutMs }, pass) {
 		filenames.add(expected);
 		if (!Array.isArray(entry.files)) invalid(`${name} 缺少 files 文件表`);
 		const files = entry.files.map((file) => {
-			if (typeof file?.path !== "string" || !file.path) invalid(`${name} 文件表中的路径非法`);
-			return file.path.split(path.sep).join("/");
+			try {
+				return assertRelativeRepoPath(file?.path, name);
+			} catch (error) {
+				invalid(error.message);
+			}
 		});
-		if (dryRun) {
-			checkDeclaredTargets(workspace, files, "dry-run 文件表");
-			if (!files.length) throw new SnapshotError("MISSING_PACKED_FILE", `包 ${name} 的文件表为空`);
-		}
+		if (!files.includes("package.json") || new Set(files).size !== files.length) invalid(`${name} 文件表缺少清单或路径重复`);
 		entries.set(name, { filename: expected, file: path.join(dest, expected), files });
 	}
-	for (const { name } of discovery.packages) {
+	for (const name of byName.keys()) {
 		if (!entries.has(name)) invalid(`缺少工作区 ${name}`);
 	}
 	if (realpathSafe(dest) !== dest || !fs.lstatSync(dest).isDirectory()) invalid("输出目录被替换");
@@ -478,6 +464,46 @@ function packWorkspaces(discovery, { packRoot, env, timeoutMs }, pass) {
 		invalid("输出目录含多余、缺失或非普通文件的产物");
 	}
 	return entries;
+}
+
+/** 工作树两道门独立取样，按声明或命令行顺序报告；不创建、复用或替代提交快照。 */
+export function packForChecks(root, { dirs, twice = false } = {}) {
+	let { root: cwd, byName } = discoverWorkspaces(root);
+	// byName 保留发现顺序；packages 为快照按包名排序。
+	let targets = [...byName.values()];
+	let selectors;
+	if (dirs) {
+		const byDir = new Map(targets.map((pkg) => [pkg.absDir, pkg]));
+		targets = dirs.map((dir) => {
+			const pkg = byDir.get(path.resolve(cwd, dir));
+			if (!pkg) throw new SnapshotError("WORKSPACE_NOT_FOUND", `没有匹配的 workspace：${dir}`);
+			return pkg;
+		});
+		if (!targets.length) throw new SnapshotError("NO_WORKSPACES", "没有要检查的 workspace");
+		// 即使按名 -w，包名与父目录同名时 npm 也会带上子包。只传已发现的本地路径。
+		byName = new Map(targets.map((pkg) => [pkg.name, pkg]));
+		selectors = ["--workspaces=false", ...Array.from(byName.values(), (pkg) => `./${pkg.path}`)];
+	}
+	const discovery = { root: cwd, byName };
+	const packRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pi-pack-"));
+	try {
+		const options = { packRoot, selectors, env: makeIsolatedNpmEnv(packRoot) };
+		const preview = packWorkspaces(discovery, options, 0);
+		const runs = twice ? [1, 2].map((pass) => packWorkspaces(discovery, options, pass)) : [];
+		return targets.map((workspace) => {
+			const { name } = workspace;
+			const { files, filename } = preview.get(name);
+			const tarballs = runs.map((run) => {
+				const entry = run.get(name);
+				comparePackedFiles(workspace, files, entry.files);
+				const data = fs.readFileSync(entry.file);
+				return { filename, bytes: data.length, sha256: createHash("sha256").update(data).digest("hex") };
+			});
+			return { workspace, files, tarballs };
+		});
+	} finally {
+		fs.rmSync(packRoot, { recursive: true, force: true });
+	}
 }
 
 function checkDeclaredTargets(workspace, files, context) {
@@ -721,6 +747,9 @@ export async function buildSnapshot(options = {}) {
 		const advisoryHits = [];
 		const packOptions = { packRoot, env, timeoutMs };
 		const preview = packWorkspaces(discovery, packOptions, 0);
+		for (const workspace of discovery.packages) {
+			checkDeclaredTargets(workspace, preview.get(workspace.name).files, "dry-run 文件表");
+		}
 		const first = packWorkspaces(discovery, packOptions, 1);
 		const second = packWorkspaces(discovery, packOptions, 2);
 		for (const workspace of discovery.packages) {
