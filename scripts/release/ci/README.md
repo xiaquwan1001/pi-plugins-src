@@ -6,6 +6,20 @@ Push, pull request and the default manual run of [ci.yml](../../../.github/workf
 - The consumer job always runs, independently of the workspace matrix. It and the Mailbox integration test run [consumer preparation](../registry/README.md), then install **the checkout SHA's packages** into temporary Pi roots. A missing candidate cannot be replaced with a published version. The CLI is from the installed development dependencies. A failed or unexecuted consumer check fails CI.
 - For a full network audit, run the workflow manually with `offline_audit` checked. This mode never falls back to online jobs. Its archive is optional for development, mandatory only for that audit. The following provisioning and evidence sections apply **only** to this mode.
 
+## C18: installed WeChat MCP interoperability
+
+From the workspace root, with dependencies already installed, run `npm run contract`. [C18](../../../tests/contracts/contract-c18.mjs) resolves the public Pi MCP package and looks for the installed `wechat-gateway` bin in the workspace and then PATH, **not** in sibling sources. It never installs anything. For a packed candidate installed in a separate npm prefix, pin both trusted entry points:
+
+```bash
+WECHAT_MCP_TEST_BIN="$candidate/node_modules/.bin/wechat-gateway" \
+PI_MCP_TEST_ENTRY="$pi/node_modules/@earendil-works/pi-mcp/dist/index.js" \
+npm run contract
+```
+
+Use absolute prefixes. Invalid overrides and failed handshakes fail the gate, without fallback. Require `PASS C18` for the expected CLI version: default negotiation and four explicit revisions each list tools, reject an empty send and pull one synthetic message in a fresh HOME with systemd disabled. This does not test stateless discovery.
+
+Missing installations are `SKIP` (exit 77). The offline audit's [0.14.8 sample](deps.mjs) is only extracted source. [That job](job.sh) allows a lone missing CLI (`--allow-missing-wechat-bin`); C18 stays visibly skipped and **unverified**. Other skips still block the audit.
+
 ## Offline audit provisioning (trusted maintainer operation)
 
 Use a clean disposable Linux x64 glibc environment matching the runner image. Supply `pi-ci.tar` in the runner temp directory via a **default-branch, externally seeded**, exact Actions cache entry. Use the path and key in [action.yml](action.yml) with the SHA-256 of the final uncompressed tar as repository variable `PI_CI_BUNDLE_SHA256`. Seed with the same cache implementation, path and compression platform (part of Actions' cache version). No restore prefixes, save, automatic bootstrap or new package fetches in this workflow. Rotate the digest/key for any material or tool change. Eviction requires a trusted reseed. No archive, registry credentials or production state belong in Git.

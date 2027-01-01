@@ -3,16 +3,17 @@
 // 用法：node tests/contracts/contract-check.mjs
 // 输出：PASS|FAIL|SKIP <id> <证据>，末行 `SUMMARY pass=N fail=N skip=N`；退出码 0 全过 / 1 有 FAIL / 77 只有诚实 SKIP
 // （脚本向上找不到 pi-plugins 根 ⇒ 整体 SKIP 77；无 registry.tsv 时 C25 诚实 SKIP ⇒ 77）
-// 纪律：只读源码或 import 做行为断言、不改产品代码；不联网、临时目录 mkdtemp 并在 finally 删；
+// 离线 CI --allow-missing-wechat-bin 仅豁免 C18 缺 CLI 的 77；仍计 SKIP，不是互通证据。
+// 纪律：只读源码或用公开入口做行为断言、不改产品代码；不联网、临时目录 mkdtemp 并在 finally 删；
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
 // ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
-//    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C22 pi-mcp 未装 / C25 registry.tsv 缺失（既有）。
+//    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C18 未发现安装入口（显式指定无效则 FAIL）/ C22 pi-mcp 未装 / C25 registry.tsv 缺失。
 // 检查项（C1–C42，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
 //   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
 //   C14–C17 /handoff-new 同源 / brief 32 KiB 上限 / 会话状态回灌 / 无 tmux 残留
-//   C18–C24 MCP 协议版本 / systemd 渲染 / presence 必填集 / core 导出快照 / MCP 错误码 / auto 状态 schema / 批合并单点
+//   C18–C24 Pi ↔ 已安装微信 CLI 互通 / systemd 渲染 / presence 必填集 / core 导出快照 / MCP 错误码 / auto 状态 schema / 批合并单点
 //   C25–C28 registry↔package.json / CI 矩阵↔workspaces / presence 列表同式 / 名册入口唯一
 //   C29 next/*.json marker 形状↔handoff-watch（纯函数在 `tests/contracts/contract-c29.mjs`）
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
@@ -26,6 +27,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { probeWechatMcp } from "./contract-c18.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const home = os.homedir();
@@ -1051,51 +1053,20 @@ function checkAutoNoLegacyRuntime() {
 }
 
 
-// ───────────────────────────── C18：MCP 协议版本与 pi-mcp 同源 ─────────────────────────────
+// ───────────────────────────── C18：真实 Pi ↔ 已安装微信 CLI ─────────────────────────────
 
-/** 本地维护的 stdio MCP server 与已装 pi-mcp 逐字对拍；通用搜索已交由上游。 */
-async function checkMcpProtocolVersions() {
-	const id = "C18 MCP 协议版本与 pi-mcp 同源";
-	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/types.js");
-	if (!fs.existsSync(upstreamFile)) {
-		bad(id, `pi-mcp 未安装：${path.relative(ROOT, upstreamFile)}（先 npm install）`);
-		return;
-	}
-	let upstream;
+let missingWechatBin = false;
+async function checkWechatMcp() {
+	const id = "C18 Pi MCP ↔ wechat-gateway mcp";
 	try {
-		upstream = (await import(pathToFileURL(upstreamFile).href)).SUPPORTED_PROTOCOL_VERSIONS;
+		const { missing, evidence } = await probeWechatMcp(ROOT);
+		if (missing) {
+			missingWechatBin = missing === "WECHAT_MCP_TEST_BIN";
+			skip(id, `未找到安装入口，请指定 ${missing} 绝对路径（源码样本不算安装）`);
+		} else ok(id, evidence);
 	} catch (error) {
-		bad(id, `import pi-mcp 失败: ${short(error)}`);
-		return;
+		bad(id, short(error));
 	}
-	if (!Array.isArray(upstream) || !upstream.length) {
-		bad(id, "pi-mcp 未导出 SUPPORTED_PROTOCOL_VERSIONS 数组");
-		return;
-	}
-	const parse = (rel, re) => {
-		const src = read(rel) ?? "";
-		const m = re.exec(src);
-		if (!m) return undefined;
-		return [...m[1].matchAll(/"(\d{4}-\d{2}-\d{2})"/g)].map((x) => x[1]);
-	};
-	const sides = [
-		["wechat-gateway-cli/src/mcp.ts", /export const SUPPORTED_PROTOCOL_VERSIONS = \[([^\]]+)\]/, "wechat"],
-	];
-	const drift = [];
-	const missingExt = [];
-	for (const [rel, re, label] of sides) {
-		const head = rel.split("/")[0];
-		if (EXTERNAL_PKG_CANDIDATES[head] && !externalPkgDir(head)) {
-			missingExt.push(label);
-			continue;
-		}
-		const got = parse(rel, re);
-		if (!got) drift.push(`${label}: ${rel} 未找到协议版本常量`);
-		else if (JSON.stringify(got) !== JSON.stringify(upstream)) drift.push(`${label}: ${got.join(",")} ≠ pi-mcp ${upstream.join(",")}`);
-	}
-	if (drift.length > 0) bad(id, drift.join(" | "));
-	else if (missingExt.length > 0) skip(id, `本地侧已通过；外部 ${missingExt.join(" / ")} 候选全缺已跳过`);
-	else ok(id, `${sides.length} 处与 pi-mcp [${upstream.join(", ")}] 逐字一致`);
 }
 
 // ───────────────────────────── C19：systemd 单元模板可渲染 ─────────────────────────────
@@ -2725,7 +2696,7 @@ const checks = [
 	["C15", checkBriefLimit],
 	["C16", checkAutoRehydrate],
 	["C17", checkAutoNoLegacyRuntime],
-	["C18", checkMcpProtocolVersions],
+	["C18", checkWechatMcp],
 	["C19", checkSystemdUnitRendering],
 	["C20", checkPresenceRequired],
 	["C21", checkCoreExportSnapshot],
@@ -2756,5 +2727,6 @@ for (const [id, check] of checks) {
 }
 console.log(`SUMMARY pass=${pass} fail=${fail} skip=${skipped}`);
 if (fail > 0) process.exit(1);
-if (skipped > 0) process.exit(77);
+const onlyMissingBin = skipped === 1 && missingWechatBin && process.argv.includes("--allow-missing-wechat-bin");
+if (skipped > 0 && !onlyMissingBin) process.exit(77);
 process.exit(0);

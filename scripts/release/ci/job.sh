@@ -52,15 +52,16 @@ case "$job" in
     ;;
   contract)
     audit selftest node scripts/ci-changed.mjs --selftest
-    audit scripts node --test tests/release/ci.test.mjs scripts/ci-changed-selection.test.mjs \
+    audit scripts node --test tests/release/ci.test.mjs tests/contracts/contract-c18.test.mjs scripts/ci-changed-selection.test.mjs \
       scripts/check-installed-versions.test.mjs scripts/bench/test/*.test.mjs
     audit catalog node scripts/check-catalog.mjs --check
     audit doctor python3 bin/pi-plugins doctor --self-test --offline
     audit handoff node --test pi-auto-unified/autostart/*.test.mjs tests/contracts/handoff-retry.test.mjs tests/contracts/worker-handoff.test.mjs
-    # A standalone checkout has no sibling repositories. Only their explicit skips are optional.
     if [[ $mode == offline ]]; then
-      audit contracts node tests/contracts/contract-check.mjs
+      # deps.mjs extracts sibling sources, not a CLI install. No other skip is optional.
+      audit contracts node tests/contracts/contract-check.mjs --allow-missing-wechat-bin
     else
+      # A standalone checkout has no sibling repositories.
       [[ -s registry.tsv ]] || block 'missing registry.tsv'
       rc=0
       node tests/contracts/contract-check.mjs || rc=$?
