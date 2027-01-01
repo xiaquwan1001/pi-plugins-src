@@ -3,6 +3,7 @@
 export { createTask } from "./tasks-write/create.mjs";
 
 export { claimTask, heartbeatTask } from "./tasks-write/claim.mjs";
+export { handoffTask } from "./tasks-write/handoff.mjs";
 export { progressTask } from "./tasks-write/progress.mjs";
 export { completeTask, failTask, blockTask } from "./tasks-write/finish.mjs";
 export { releaseTask, promoteTask, reopenTask, cancelTask } from "./tasks-write/lifecycle.mjs";

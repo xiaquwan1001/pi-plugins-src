@@ -12,6 +12,7 @@ import {
 	requireTask,
 	requireMemberLease,
 	memberRows,
+	checkExpectedVersion,
 } from "../state.mjs";
 import {
 	aggregateTaskAfterMemberDone,
@@ -43,9 +44,11 @@ export function heartbeatMemberInTx(db, { id, memberId, token, ttl, now }) {
 	return { ok: true, id, memberId: String(memberId), attempt: ans.member.attempt, expiresAt: expires, ttlSec };
 }
 
-export function progressMemberInTx(db, { id, memberId, token, input = {}, now }) {
+export function progressMemberInTx(db, { id, memberId, token, input = {}, now, expectedVersion }) {
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
+	const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? expectedVersion);
+	if (versionErr) return versionErr;
 	const ans = requireMemberLease(db, found.task, memberId, token);
 	if (ans.error) return ans.error;
 	const member = ans.member;
@@ -124,6 +127,8 @@ export function doneMemberInTx(db, { id, memberRow, memberId, token, input = {},
 	const { now } = ctx;
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
+	const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);
+	if (versionErr) return versionErr;
 	const task = found.task;
 	const actor = memberRow.owner ?? ctx.actor ?? null;
 	// 幂等重放：槽已 done/failed 且 token 与 last_token 相同（不重新写盘/通知/回调）。
@@ -197,6 +202,8 @@ export function failMemberInTx(db, { id, memberRow, memberId, token, input = {},
 	const { now } = ctx;
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
+	const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);
+	if (versionErr) return versionErr;
 	const ans = requireMemberLease(db, found.task, memberId, token);
 	if (ans.error) return ans.error;
 	const actor = memberRow.owner ?? ctx.actor ?? null;
@@ -210,6 +217,8 @@ export function blockMemberInTx(db, { id, memberId, token, input = {}, ctx, pend
 	const { now } = ctx;
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
+	const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);
+	if (versionErr) return versionErr;
 	const ans = requireMemberLease(db, found.task, memberId, token);
 	if (ans.error) return ans.error;
 	const actor = ans.member.owner ?? ctx.actor ?? null;
@@ -233,6 +242,8 @@ export function releaseMemberInTx(db, { id, memberId, token, ctx }) {
 	const { now } = ctx;
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
+	const versionErr = checkExpectedVersion(found.task, ctx.expectedVersion);
+	if (versionErr) return versionErr;
 	const ans = requireMemberLease(db, found.task, memberId, token);
 	if (ans.error) return ans.error;
 	db.prepare(

@@ -238,7 +238,7 @@ test("extension action enum aligns with CLI usage verbs; CLI-only verbs stay out
 		assert.ok(cliVerbs.has(action), `tool action ${action} must map to a CLI verb`);
 	}
 	const cliOnly = [...cliVerbs].filter((verb) => !actions.includes(verb)).sort();
-	assert.deepEqual(cliOnly, ["review", "run"], "review and run are CLI-only commands");
+	assert.deepEqual(cliOnly, ["handoff", "reclaim", "review", "run"], "handoff/reclaim/review/run are CLI-only commands");
 });
 
 test("tool create and /board inbox use the host workspace even if process.cwd() differs", async t => {

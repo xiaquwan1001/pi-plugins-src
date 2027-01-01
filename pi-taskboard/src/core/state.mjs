@@ -447,6 +447,20 @@ export function decorate(db, row, { withToken = false, now = Date.now() } = {}) 
 }
 
 
+export function checkExpectedVersion(task, raw, { required = false } = {}) {
+	if (raw === undefined || raw === null || raw === "") {
+		return required ? inputError("invalid-expected-version", "expectedVersion is required") : null;
+	}
+	const value = typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : raw;
+	if (!Number.isInteger(value) || value < 0) {
+		return inputError("invalid-expected-version", "expectedVersion must be a non-negative integer");
+	}
+	if (Number(task.version) !== value) {
+		return stateError("version-conflict", `task ${task.id} version ${task.version}, expected ${value}`);
+	}
+	return null;
+}
+
 export function requireTask(db, id, { allowReserved = false } = {}) {
 	const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
 	if (!task) return { error: stateError("task-not-found", `task not found: ${id}`) };

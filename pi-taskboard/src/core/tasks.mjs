@@ -3,6 +3,7 @@ export {
 	createTask,
 	claimTask,
 	heartbeatTask,
+	handoffTask,
 	progressTask,
 	completeTask,
 	failTask,

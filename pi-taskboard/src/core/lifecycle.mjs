@@ -27,6 +27,7 @@ export {
 	showTask,
 	claimTask,
 	heartbeatTask,
+	handoffTask,
 	progressTask,
 	completeTask,
 	failTask,

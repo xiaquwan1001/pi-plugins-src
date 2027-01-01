@@ -14,6 +14,7 @@ import {
 	memberRows,
 	parseMemberResult,
 	validateNotifyOverride,
+	checkExpectedVersion,
 } from "../state.mjs";
 import { releaseTaskLocksAndLeases } from "../members.mjs";
 import { releaseMemberInTx } from "./member-run.mjs";
@@ -100,10 +101,12 @@ export function releaseTask(id, token, opts = {}) {
 		return runLeaseWrite(db, env, opts, (pending, now) => {
 
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
-				return releaseMemberInTx(db, { id, memberId: String(memberId).trim(), token, ctx: { now } });
+				return releaseMemberInTx(db, { id, memberId: String(memberId).trim(), token, ctx: { now, expectedVersion: opts.expectedVersion } });
 			}
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
+			const versionErr = checkExpectedVersion(found.task, opts.expectedVersion);
+			if (versionErr) return versionErr;
 			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot release`);
 			const priorLease = leaseOf(db, id);
 			let leaseAns = requireLease(db, found.task, token);

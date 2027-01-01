@@ -9,6 +9,7 @@ import {
 	decorate,
 	requireTask,
 	requireLease,
+	checkExpectedVersion,
 } from "../state.mjs";
 import { defaults } from "../tx.mjs";
 import { progressMemberInTx } from "./member-run.mjs";
@@ -17,6 +18,8 @@ function progressInner(db, id, token, input, ctx) {
 	const { now } = ctx;
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
+	const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);
+	if (versionErr) return versionErr;
 	const leaseAns = requireLease(db, found.task, token);
 	if (leaseAns.error) return leaseAns.error;
 	let percent = found.task.progress;
@@ -62,9 +65,9 @@ export function progressTask(id, token, input = {}, opts = {}) {
 		return runLeaseWrite(db, env, opts, (pending, now) => {
 
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
-				return progressMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, now });
+				return progressMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
 			}
-			return progressInner(db, id, token, input, defaults({ env, now }));
+			return progressInner(db, id, token, input, defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion }));
 		});
 	} finally {
 		if (own) db.close();

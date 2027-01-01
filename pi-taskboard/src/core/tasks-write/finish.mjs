@@ -13,6 +13,7 @@ import {
 	requireLease,
 	leaseOf,
 	validateNotifyOverride,
+	checkExpectedVersion,
 } from "../state.mjs";
 import { defaults } from "../tx.mjs";
 import { doneMemberInTx, failMemberInTx, blockMemberInTx } from "./member-run.mjs";
@@ -22,6 +23,8 @@ function finishInner(db, id, token, input, ctx, mode, pending = []) {
 
 	const found = requireTask(db, id);
 	if (found.error) return found.error;
+	const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);
+	if (versionErr) return versionErr;
 	const task = found.task;
 	if (mode === "done") {
 		if (task.state === "done" && task.last_token === token) {
@@ -128,7 +131,7 @@ export function completeTask(id, token, input = {}, opts = {}) {
 	try {
 		const memberId = opts.member ?? input.member;
 		return runLeaseWrite(db, env, opts, (pending, now) => {
-			const ctx = defaults({ env, now });
+			const ctx = defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
 
 				const found = requireTask(db, id);
@@ -154,7 +157,7 @@ export function failTask(id, token, input = {}, opts = {}) {
 	try {
 		const memberId = opts.member ?? input.member;
 		return runLeaseWrite(db, env, opts, (pending, now) => {
-			const ctx = defaults({ env, now });
+			const ctx = defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
 
 				const found = requireTask(db, id);
@@ -180,13 +183,15 @@ export function blockTask(id, token, input = {}, opts = {}) {
 	try {
 		const memberId = opts.member ?? input.member;
 		return runLeaseWrite(db, env, opts, (pending, now) => {
-			const ctx = defaults({ env, now });
+			const ctx = defaults({ env, now, expectedVersion: input.expectedVersion ?? opts.expectedVersion });
 
 			if (memberId !== undefined && memberId !== null && String(memberId).trim() !== "") {
 				return blockMemberInTx(db, { id, memberId: String(memberId).trim(), token, input, ctx, pending });
 			}
 			const found = requireTask(db, id);
 			if (found.error) return found.error;
+			const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);
+			if (versionErr) return versionErr;
 			const leaseAns = requireLease(db, found.task, token);
 			if (leaseAns.error) return leaseAns.error;
 			const needs = String(input.needs ?? input.note ?? "").trim().slice(0, 500) || "(unspecified)";

@@ -23,12 +23,14 @@ import {
 	formatResultText,
 	formatShowText,
 	heartbeatTask,
+	handoffTask,
 	listResources,
 	listTasks,
 	parseTtlSec,
 	progressTask,
 	promoteTask,
 	reapExpired,
+	reclaimTask,
 	reviewTask,
 	resumeTask,
 	releaseTask,
@@ -188,13 +190,15 @@ function usage() {
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # 显式 <id> 优先，--board/--cwd 仅校验归属；--force on doing = takeover",
 		"  派发 worker：heartbeat/progress/note/done/fail/block 用 brief 中的 --worker REF 代替 <id> --token T（限本次 Pi 运行）",
 		"  heartbeat <id> --token T [--ttl 30m]",
-		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>']",
-		"  note <id> --token T <text>",
+		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>'] [--expected-version N]",
+		"  note <id> --token T <text> [--expected-version N]",
 		"  done <id> (--token T | --force) [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
-		"           [--notify-session SID] [--notify-label LABEL]",
-		"  fail <id> (--token T | --force) --error TEXT [--notify-session SID] [--notify-label LABEL]",
-		"  block <id> --token T --needs TEXT [--notify-session SID] [--notify-label LABEL]",
-		"  release <id> (--token T | --force)",
+		"           [--notify-session SID] [--notify-label LABEL] [--expected-version N]",
+		"  fail <id> (--token T | --force) --error TEXT [--notify-session SID] [--notify-label LABEL] [--expected-version N]",
+		"  block <id> --token T --needs TEXT [--notify-session SID] [--notify-label LABEL] [--expected-version N]",
+		"  release <id> (--token T | --force) [--expected-version N]",
+		"  handoff <id> --token T [--ttl 30m] [--owner O] [--expected-version N]  # 保留 attempt/进度/锁，原子替换租约",
+		"  reclaim <id> --expected-version N  # 按任务回收已过期租约，旧绑定立即失效",
 		"  unblock <id> | retry <id> [--force]",
 		"  cancel <id> [--token T] [--owner O] [--force] [--notify-session SID] [--notify-label LABEL]",
 		"  dep add|rm <id> <depId>",
@@ -485,12 +489,12 @@ const COMMANDS = {
 	},
 	progress({ id, flags, env, now }) {
 		if (!id || !flags.token) return cliFail("progress requires <id> --token T\n");
-		return progressTask(id, flags.token, { percent: flags.percent, note: flags.note, checkpoints: flags.checkpoints }, { env, now });
+		return progressTask(id, flags.token, { percent: flags.percent, note: flags.note, checkpoints: flags.checkpoints, expectedVersion: flags["expected-version"] }, { env, now });
 	},
 	note({ id, flags, positionals, env, now }) {
 		if (!id || !flags.token) return cliFail("note requires <id> --token T <text>\n");
 		const text = flags.note ?? positionals.slice(2).join(" ");
-		return progressTask(id, flags.token, { note: text }, { env, now });
+		return progressTask(id, flags.token, { note: text, expectedVersion: flags["expected-version"] }, { env, now });
 	},
 	done({ id, flags, identity, env, now }) {
 		if (!id || (!flags.token && flags.force !== true)) return cliFail("done requires <id> --token T (or --force)\n");
@@ -507,6 +511,7 @@ const COMMANDS = {
 				notifyLabel: flags["notify-label"],
 				force: flags.force === true,
 				actor: identity.owner,
+				expectedVersion: flags["expected-version"],
 			},
 			{ env, now },
 		);
@@ -522,6 +527,7 @@ const COMMANDS = {
 				notifyLabel: flags["notify-label"],
 				force: flags.force === true,
 				actor: identity.owner,
+				expectedVersion: flags["expected-version"],
 			},
 			{ env, now },
 		);
@@ -531,13 +537,21 @@ const COMMANDS = {
 		return blockTask(
 			id,
 			flags.token,
-			{ needs: flags.needs, notifySession: flags["notify-session"], notifyLabel: flags["notify-label"] },
+			{ needs: flags.needs, notifySession: flags["notify-session"], notifyLabel: flags["notify-label"], expectedVersion: flags["expected-version"] },
 			{ env, now },
 		);
 	},
 	release({ id, flags, identity, env, now }) {
 		if (!id || (!flags.token && flags.force !== true)) return cliFail("release requires <id> --token T (or --force)\n");
-		return releaseTask(id, flags.token, { env, now, force: flags.force === true, actor: identity.owner });
+		return releaseTask(id, flags.token, { env, now, force: flags.force === true, actor: identity.owner, expectedVersion: flags["expected-version"] });
+	},
+	handoff({ id, flags, env, now }) {
+		if (!id || !flags.token) return cliFail("handoff requires <id> --token T [--ttl 30m] [--owner O] [--expected-version N]\n");
+		return handoffTask(id, flags.token, {
+			ttl: flags.ttl,
+			owner: flags.owner,
+			expectedVersion: flags["expected-version"],
+		}, { env, now });
 	},
 	unblock({ id, identity, env, now }) {
 		if (!id) return cliFail("unblock requires <id>\n");
@@ -621,6 +635,10 @@ const COMMANDS = {
 	reap({ flags, env, now }) {
 		return reapExpired({ env, now, force: flags.force === true });
 	},
+	reclaim({ id, flags, identity, env, now }) {
+		if (!id) return cliFail("reclaim requires <id> --expected-version N\n");
+		return reclaimTask(id, { expectedVersion: flags["expected-version"], actor: identity.owner, env, now });
+	},
 	brief({ flags, env, now, opts }) {
 		return brief({
 			env,
@@ -665,6 +683,8 @@ function formatCommandResult(cmd, result) {
 			return `blocked ${result.task.id} needs=${result.task.needs}`;
 		case "resume":
 			return `resumed ${result.task.id} attempt=${result.task.attempt} expires=${result.expiresAt} worker=${result.workerRef} brief=${result.briefFile}`;
+		case "handoff":
+			return `handoff ${result.task.id} attempt=${result.attempt} token=${result.token} expires=${result.expiresAt}`;
 		case "review":
 		case "release":
 		case "promote":
@@ -698,6 +718,8 @@ function formatCommandResult(cmd, result) {
 			return `board ${result.board} max_parallel=${result.config.max_parallel} enabled=${result.config.enabled} auto_dispatch=${result.config.auto_dispatch ?? 0}${result.config.pointer_file ? ` pointer_file=${result.config.pointer_file}` : ""}`;
 		case "reap":
 			return `reaped ${result.reaped.length}${result.reaped.length ? `: ${result.reaped.map((r) => `${r.task_id}(${r.reason})`).join(", ")}` : ""}`;
+		case "reclaim":
+			return `reclaimed ${result.task.id} state=${result.task.state} reason=${result.reaped.reason}`;
 		case "brief":
 			return result.line;
 		default:

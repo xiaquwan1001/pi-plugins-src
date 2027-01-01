@@ -30,8 +30,8 @@ function syncTaskWaiting(env, now, task, db) {
 	}
 }
 
-export function defaults({ env, now = Date.now() } = {}) {
-	return { env, now, host: hostName(), actor: null };
+export function defaults({ env, now = Date.now(), expectedVersion } = {}) {
+	return { env, now, host: hostName(), actor: null, expectedVersion };
 }
 
 /** 写收口后从 db 取最新任务（含 lease 装饰）；heartbeat 等返回体不带 task 时补上。 */
