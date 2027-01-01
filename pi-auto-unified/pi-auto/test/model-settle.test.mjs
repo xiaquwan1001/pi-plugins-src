@@ -230,7 +230,7 @@ test("physical target behind a virtual model cannot fall through to generic loop
 test("timer allows one passive turn warning, but queued handoff and explicit off suppress it", async t => {
   let pending;
   const { h, branch } = await setup(t, { provider: { pending: () => pending } });
-  branch.push(...Array.from({ length: 92 - 15 }, assistantWithTool));
+  branch.push(...Array.from({ length: 72 - 15 }, assistantWithTool));
   const follow = () => h.emit("turn_end", { outcome: "completed", toolResults: [{}] });
   await h.callTool("auto_timer", { action: "set", after: "1h", note: "fixture" });
   pending = { cwd: h.ctx.cwd };
@@ -329,7 +329,7 @@ test("model warning wins over percentage handoff once; at hard cap neither fallb
   receive(h, branch, HANDOFF_TYPE);
   assert.deepEqual(drafts(await h.settle()), []);
   branch.pop();
-  branch.push(...Array.from({ length: 99 }, assistant));
+  branch.push(...Array.from({ length: 80 - 15 }, assistant));
   h.setPercent(10);
   assert.deepEqual(drafts(await h.turnEnd()), []);
   assert.deepEqual(drafts(await h.settle()), []);

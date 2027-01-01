@@ -72,7 +72,7 @@ test("C0 兼容旧拒绝语句；未知码、普通 400、认证失败与正常�
   }
 });
 
-test("文档轮次错误仅在失败字段命中，HTTP 外壳、嵌套和 SSE 同类", () => {
+test("旧版轮次错误仅在失败字段命中，HTTP 外壳、嵌套和 SSE 同类", () => {
   const error = {"code":"invalid_request_error","message":"This session has reached its limit of 100 turns. Start a new session to continue. Completed turns are unaffected.","type":"invalid_request_error"};
   for (const body of [error, { error }]) {
     const raw = "400: " + JSON.stringify(body);
@@ -182,11 +182,11 @@ test("结构风险与低置信候选不同，纯文字和 schema 不误判为媒
 });
 
 test("预警及硬线的前一、等于、后一位，未知用量不伪造上游终因", () => {
-  for (const n of [78, 91, 92, 93, 99, 100, 101]) {
+  for (const n of [71, 72, 73, 78, 79, 80, 81]) {
     const a = assessSession({ config, model, counts: { assistantTurns: n, toolCalls: 473 } });
-    assert.ok(a.needsHandoff === (n >= 92) && a.atHardCap === (n >= 100));
-    assert.deepEqual(a.handoffReasons, n >= 92 ? ["assistant_turns"] : []);
-    assert.deepEqual(a.capReasons, n >= 100 ? ["assistant_turns"] : []);
+    assert.ok(a.needsHandoff === (n >= 72) && a.atHardCap === (n >= 80));
+    assert.deepEqual(a.handoffReasons, n >= 72 ? ["assistant_turns"] : []);
+    assert.deepEqual(a.capReasons, n >= 80 ? ["assistant_turns"] : []);
   }
   for (const n of [null, 180000, 209999, 210000, 210001, 250000]) {
     const a = assessSession({ config, model, counts: {}, contextTokens: n });

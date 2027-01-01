@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 未发布
+
+- [Astra / Sol 交接提醒](docs/model-policy.md#结算与预算)适配上游 80 轮限制：第 72 轮或 210,000 tokens 预警，第 80 轮停止自动续轮。首轮说明明确按助手回复计，不按工具调用次数计。DeepSeek Flash 不变。
+
 ## 9.2.0 — 2026-12-31
 
 - [模型通知策略](docs/model-policy.md#按模型通知) 新增精确匹配的 USTC DeepSeek Flash 档案：240 轮或 850k tokens 预警，256 轮停止自动续轮，最多 6 条续做草稿。Astra / Sol 和未匹配模型沿用原策略。

@@ -30,7 +30,7 @@ test("exact provider/id isolates Flash thresholds, texts and budgets from Astra,
     assert.equal(resolveModelPolicy(model, defaults).idleNudge, undefined);
   }
   for (const [model, turns, tokens, max, drafts] of [
-    [flash, 240, 850_000, 256, 6], [astra, 92, 210_000, 100, 3], [sol, 92, 210_000, 100, 3],
+    [flash, 240, 850_000, 256, 6], [astra, 72, 210_000, 80, 3], [sol, 72, 210_000, 80, 3],
   ]) {
     const config = resolveModelPolicy(model, defaults);
     assert.equal(config.maxAutoContinue, drafts);
@@ -114,7 +114,7 @@ test("active model wins over mixed history for status, system note, first steer 
   await h.emit("model_select", { previousModel: flash, model: astra });
   usage(210_000);
   await h.emit("session_tree");
-  assert.match(h.status["pi-auto:model-policy"], /^astra 轮 15\/100 .*⚠/);
+  assert.match(h.status["pi-auto:model-policy"], /^astra 轮 15\/80 .*⚠/);
 });
 
 test("only final idle arms, one wake per settlement, backoff and session cap survive reload", async t => {

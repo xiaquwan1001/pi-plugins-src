@@ -4,6 +4,7 @@ import { assessSession } from "pi-auto-core/model-policy";
 import { decideModelBoundary } from "../src/policy/model-boundary.ts";
 import defaults from "../resources/model-policy.json" with { type: "json" };
 
+const { handoffAssistantTurns: warn, maxAssistantTurns: cap } = defaults;
 const turn = { type: "turn_end" };
 const follow = { ...turn, hasToolResults: true };
 const threshold = { ...follow, tokens: 210000 };
@@ -38,22 +39,22 @@ function check(base, rows) {
 test("bound worker: hand off only at a safe threshold, never extend into unrelated work", () => {
   check({ route: "worker" }, [
     [{ rounds: 3 }, none("no-work")], [{ unfinished: true }, none("no-work")],
-    [{ ...threshold }, handoff("worker")], [{ ...follow, rounds: 92 }, handoff("worker")],
-    [{ ...follow, rounds: 99 }, handoff("report")], [{ ...follow, rounds: 100 }, none("budget")],
+    [{ ...threshold }, handoff("worker")], [{ ...follow, rounds: warn }, handoff("worker")],
+    [{ ...follow, rounds: cap - 1 }, handoff("report")], [{ ...follow, rounds: cap }, none("budget")],
     [{ ...threshold, handoff: "submitted" }, none("handoff")],
     [{ ...threshold, waitingForTask: true }, warning("waiting-task")],
-    [{ ...follow, mode: "wait", rounds: 92 }, warning("assistant-turns")],
-    [{ ...follow, mode: "wait", rounds: 99 }, warning("report-only")],
+    [{ ...follow, mode: "wait", rounds: warn }, warning("assistant-turns")],
+    [{ ...follow, mode: "wait", rounds: cap - 1 }, warning("report-only")],
   ]);
 });
 
 test("real budget assessment: before, at and beyond the thresholds; reserve one last report", () => {
   check(follow, [
-    [{ rounds: 91, tokens: 209999 }, none("no-work")],
-    [{ rounds: 92 }, handoff()], [{ rounds: 93 }, handoff()],
+    [{ rounds: warn - 1, tokens: 209999 }, none("no-work")],
+    [{ rounds: warn }, handoff()], [{ rounds: warn + 1 }, handoff()],
     [{ tokens: 210000 }, handoff()], [{ tokens: 210001 }, handoff()],
-    [{ rounds: 99 }, handoff("manual")], [{ rounds: 99, route: "report" }, handoff("report")],
-    [{ rounds: 100 }, none("budget")], [{ rounds: 101 }, none("budget")],
+    [{ rounds: cap - 1 }, handoff("manual")], [{ rounds: cap - 1, route: "report" }, handoff("report")],
+    [{ rounds: cap }, none("budget")], [{ rounds: cap + 1 }, none("budget")],
     [{ tokens: 250000, limitReached: true }, none("budget")],
   ]);
   check({ ...follow, config: { handoffToolCalls: 78, maxToolCalls: 100 } }, [
@@ -79,15 +80,15 @@ test("queued work, owner and prior drafts win over threshold or continuation", (
 
 test("waiting or unknown context can only annotate a natural follow-up once", () => {
   check({ ...threshold, waitingForTask: true, unfinished: true }, [
-    [{}, warning("waiting-task")], [{ rounds: 92 }, warning("assistant-turns")],
+    [{}, warning("waiting-task")], [{ rounds: warn }, warning("assistant-turns")],
     [{ hasToolResults: false, hasToolCalls: true }, none("waiting")],
     [{ type: "agent_before_settle" }, none("waiting")], [{ queue: "messages" }, none("waiting")],
     [{ mode: "wait" }, none("waiting")], [{ warningSeen: true }, none("waiting")],
-    [{ handoffSeen: true, rounds: 92 }, none("waiting")], [{ rounds: 100 }, none("budget")],
+    [{ handoffSeen: true, rounds: warn }, none("waiting")], [{ rounds: cap }, none("budget")],
   ]);
-  check({ ...follow, rounds: 92 }, [
+  check({ ...follow, rounds: warn }, [
     [{ tokens: null }, warning("assistant-turns")], [{ mode: "wait" }, warning("assistant-turns")],
-    [{ tokens: null, rounds: 91 }, none("waiting")], [{ tokens: null, hasToolResults: false }, none("waiting")],
+    [{ tokens: null, rounds: warn - 1 }, none("waiting")], [{ tokens: null, hasToolResults: false }, none("waiting")],
     [{ warningSeen: true }, handoff()], // a previous warning does not spend the handoff
   ]);
 });
@@ -119,7 +120,7 @@ test("only explicit non-dispatch evidence can correct a refusal, never replay it
   check({ rounds: 2, handoffSeen: true, handoff: "refused", correction: "model", unfinished: true }, [
     [{}, correct("model")], [{ correction: "brief", mode: "passive" }, correct("brief")],
     [{ correction: undefined }, none("handoff")], [{ handoff: "submitted" }, none("handoff")],
-    [follow, none("handoff")], [{ attempts: 3 }, none("handoff")], [{ rounds: 99 }, none("handoff")],
+    [follow, none("handoff")], [{ attempts: 3 }, none("handoff")], [{ rounds: cap - 1 }, none("handoff")],
     [{ config: { maxToolCalls: 2 } }, none("handoff")], [{ route: "manual" }, none("handoff")],
     [{ mode: "paused" }, none("paused")], [{ waitingForTask: true }, none("waiting")],
     [{ conflictingDraft: true }, none("draft")], [{ queue: "messages" }, none("queued")],

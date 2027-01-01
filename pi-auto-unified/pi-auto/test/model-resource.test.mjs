@@ -27,9 +27,10 @@ test("resolveConfig 默认纳入 gpt-6.3-astra 与 gpt-6.2-sol，支持 env 覆�
   const c = g.resolveConfig({});
   assert.equal(c.enabled, true);
   assert.deepEqual(c.models, ["gpt-6.3-astra", "gpt-6.2-sol"]);
-  assert.equal(c.handoffAssistantTurns, 92);
+  assert.equal(c.handoffAssistantTurns, 72);
+  assert.equal(c.maxAssistantTurns, 80);
   assert.equal(c.autoHandoff, true);
-  assert.equal(c.steerOnUserInput, "【pi-auto 会话说明，非用户请求】接近会话上限时会自动提醒交接。");
+  assert.equal(c.steerOnUserInput, `【pi-auto 会话说明，非用户请求】Astra / Sol 单会话最多 ${c.maxAssistantTurns} 轮，按助手回复而非工具调用次数计。接近上限时会自动提醒交接。`);
   assert.doesNotMatch(c.steerOnUserInput, /插件|context|用量|查询|原任务/i);
   const o = g.resolveConfig({
     PI_ASTRA_GUARD_ENABLE: "0",
@@ -54,13 +55,13 @@ test("常驻提示只给按需入口，保留安全与分角色交接指引，�
   const c = g.resolveConfig({});
   const doc = fileURLToPath(new URL("../docs/model-policy.md", import.meta.url));
   assert.ok(readFileSync(doc, "utf8").split("\n").slice(0, 10).includes(
-    "> This session has reached its limit of 100 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts."));
+    `> This session has reached its limit of ${c.maxAssistantTurns} assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.`));
   for (const route of ["tool", "manual", "report"]) {
     const section = g.guardSystemSection(route, c);
     assert.ok(section.includes(doc));
     const fixed = section.replace(doc, "");
     assert.ok(fixed.length <= 220, fixed);
-    assert.doesNotMatch(fixed, /92|210000|100|250K|审计仓库/);
+    assert.doesNotMatch(fixed, /72|210000|80|250K|审计仓库/);
     assert.match(fixed, /不读图.*不压缩.*不切换到未受控模型/s);
     assert.match(fixed, /保护凭据和私有代码/);
     assert.match(fixed, /风险会话只查元数据/);
@@ -83,7 +84,7 @@ test("operator resource is an absolute-path, versioned patch; legacy env wins an
   const config = g.resolveConfig(env, () => assert.fail());
   assert.equal(config.handoffAssistantTurns, 23);
   assert.equal(config.maxAutoContinue, 0);
-  assert.equal(config.maxAssistantTurns, 100);
+  assert.equal(config.maxAssistantTurns, 80);
   assert.equal(config.blockModelSwitch, false);
   assert.deepEqual(config.guidelines, ["do authorized work"]);
   assert.ok(g.matchesModel({ provider: "local", id: "family-a" }, config));
@@ -139,7 +140,7 @@ test("assessSession：非受控模型不动作；短会话/交接/上限判据",
   assert.equal(ok.short, false);
   assert.equal(ok.needsHandoff, false);
 
-  const byRounds = g.assessSession({ counts: counts({ assistantTurns: 92, validAssistantTurns: 92 }), model: "gpt-6.3-astra", config: c });
+  const byRounds = g.assessSession({ counts: counts({ assistantTurns: 72, validAssistantTurns: 72 }), model: "gpt-6.3-astra", config: c });
   assert.equal(byRounds.needsHandoff, true);
   assert.ok(byRounds.handoffReasons.includes("assistant_turns"));
 
@@ -171,16 +172,16 @@ test("formatGuardStatus：仅受控模型显示 astra 轮/工/用，按 config �
   const off = g.assessSession({ counts: counts(), model: "deepseek-flash", config: c });
   assert.equal(g.formatGuardStatus(off, c), null);
   const ok = g.assessSession({ counts: counts({ assistantTurns: 20, toolCalls: 5 }), model: "gpt-6.3-astra", config: c });
-  assert.equal(g.formatGuardStatus(ok, c), "astra 轮 20/100 工 5 用 2");
-  const near = g.assessSession({ counts: counts({ assistantTurns: 92, validAssistantTurns: 92 }), model: "gpt-6.3-astra", config: c });
-  assert.equal(g.formatGuardStatus(near, c), "astra 轮 92/100 工 2 用 2 ⚠");
+  assert.equal(g.formatGuardStatus(ok, c), "astra 轮 20/80 工 5 用 2");
+  const near = g.assessSession({ counts: counts({ assistantTurns: 72, validAssistantTurns: 72 }), model: "gpt-6.3-astra", config: c });
+  assert.equal(g.formatGuardStatus(near, c), "astra 轮 72/80 工 2 用 2 ⚠");
   const custom = g.resolveConfig({ PI_ASTRA_GUARD_MAX_ROUNDS: "50", PI_ASTRA_GUARD_MAX_TOOL_CALLS: "80" });
   assert.equal(g.formatGuardStatus(ok, custom), "astra 轮 20/50 工 5/80 用 2");
 });
 
 test("到线只提示当前路径：交接、手动收尾或子任务回报", () => {
   const config = g.resolveConfig({ PI_ASTRA_GUARD_HANDOFF_TOOL_CALLS: "78" });
-  const hand = g.assessSession({ counts: counts({ assistantTurns: 92, toolCalls: 78 }),
+  const hand = g.assessSession({ counts: counts({ assistantTurns: config.handoffAssistantTurns, toolCalls: 78 }),
     contextTokens: 213068, model: "gpt-6.3-astra", config });
   const tool = g.handoffInstruction(hand);
   const manual = g.handoffInstruction(hand, "manual");

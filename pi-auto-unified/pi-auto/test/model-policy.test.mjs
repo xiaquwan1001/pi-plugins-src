@@ -237,10 +237,10 @@ test("底栏状态由本包管理：受控模型在 turn_end 刷 astra 轮/工/�
   const host = createHost({ entries: manyTurns(20, { userCount: 2, toolsEach: 1 }) });
   try {
     await host.emit("turn_end");
-    assert.equal(host.calls.status["pi-auto:model-policy"], "astra 轮 20/100 工 20 用 2");
-    host.setEntries(manyTurns(92, { userCount: 2, toolsEach: 1 }));
+    assert.equal(host.calls.status["pi-auto:model-policy"], "astra 轮 20/80 工 20 用 2");
+    host.setEntries(manyTurns(72, { userCount: 2, toolsEach: 1 }));
     await host.emit("turn_end");
-    assert.match(host.calls.status["pi-auto:model-policy"], /^astra 轮 92\/100 工 92 用 2 ⚠$/);
+    assert.match(host.calls.status["pi-auto:model-policy"], /^astra 轮 72\/80 工 72 用 2 ⚠$/);
   } finally {
     host.cleanup();
   }
@@ -297,7 +297,7 @@ test("213068 tokens：引用旧提示不抑制交接，TUI / RPC 请求一次工
 
 test("手动路径、子会话和短会话提前交接互不干扰", async (t) => {
   for (const opts of [{ tools: [] }, { config: { autoHandoff: false } }, { mode: "print" }, { mode: "json" }]) {
-    const host = createHost({ ...opts, entries: manyTurns(92, { toolsEach: 1 }) });
+    const host = createHost({ ...opts, entries: manyTurns(defaults.handoffAssistantTurns, { toolsEach: 1 }) });
     t.after(host.cleanup);
     const section = { sections: {} };
     await host.emit("session_start");
@@ -325,7 +325,7 @@ test("手动路径、子会话和短会话提前交接互不干扰", async (t) =
 
 test("fork 忽略父轮次与父 guard 草稿，子代理不自动追轮", async (t) => {
   const host = createHost({ mode: "print", header: { timestamp: new Date(200).toISOString(), parentSession: "p" },
-    entries: [...manyTurns(93, { toolsEach: 1 }).map(e => ({ ...e, timestamp: new Date(100).toISOString() })), ...manyTurns(1)] });
+    entries: [...manyTurns(defaults.handoffAssistantTurns + 1, { toolsEach: 1 }).map(e => ({ ...e, timestamp: new Date(100).toISOString() })), ...manyTurns(1)] });
   t.after(host.cleanup);
   assert.deepEqual(await host.emit("turn_end"), [undefined]);
   assert.deepEqual(await host.emit("agent_before_settle"), [undefined]);
@@ -783,15 +783,15 @@ test("等待预警遵守预算、取消、待处理消息、同边界冲突及�
   h.setEntries([...before, assistantMsg({ tools: 1 })]);
   assert.equal(await turn(), undefined);
   assert.equal(h.calls.steers.length, 2);
-  h.setEntries([...before, ...manyTurns(100, { userCount: 0 })]);
+  h.setEntries([...before, ...manyTurns(defaults.maxAssistantTurns, { userCount: 0 })]);
   assert.equal(await turn(), undefined);
   assert.equal(h.calls.steers.length, 2);
   assert.equal(await one(h, "agent_before_settle"), undefined);
 });
 
-test("大量并行与嵌套工具不占轮次：92 轮或上下文到线交接，99 轮留报告，100 轮停自动化", async t => {
-  for (const [rounds, tokens, expected] of [[16, 10000, null], [91, 209999, null], [92, 10000, "tool"],
-    [30, 210000, "tool"], [99, 10000, "manual"], [100, 10000, null]]) {
+test("大量并行与嵌套工具不占轮次：72 轮或上下文到线交接，79 轮留报告，80 轮停自动化", async t => {
+  for (const [rounds, tokens, expected] of [[16, 10000, null], [71, 209999, null], [72, 10000, "tool"],
+    [30, 210000, "tool"], [78, 10000, "tool"], [79, 10000, "manual"], [80, 10000, null]]) {
     const entries = manyTurns(rounds, { toolsEach: 2 });
     const result = { role: "toolResult", toolName: "codemode", toolCallId: "tc1", content: [],
       nestedCalls: { complete: true, calls: Array.from({ length: 120 }, () => ({ name: "read" })) } };
@@ -800,8 +800,8 @@ test("大量并行与嵌套工具不占轮次：92 轮或上下文到线交接�
     assert.equal(await one(h, "turn_end", { toolResults: [result] }), undefined);
     const info = await status(h);
     assert.ok(info.includes("工具拟调用 " + (rounds * 2 + 120) + " · 已返回 1 · 嵌套 120"));
-    assert.match(info, /预警 助手 92 · 上下文 210000/);
-    assert.equal(info.includes("暂停自动续轮"), rounds === 100);
+    assert.match(info, /预警 助手 72 · 上下文 210000/);
+    assert.equal(info.includes("暂停自动续轮"), rounds === 80);
     if (!expected) {
       assert.equal(await one(h, "agent_before_settle"), undefined);
       assert.deepEqual(h.calls.steers, []);
@@ -818,7 +818,7 @@ test("大量并行与嵌套工具不占轮次：92 轮或上下文到线交接�
 
 test("用量未知、任务等待或子任务待核查时只附一次轮次预警，不主动续轮或占用交接", async t => {
   for (const reason of ["unknown", "task", "running", "failed"]) {
-    const { h } = fake(t, { entries: manyTurns(92, { toolsEach: 2 }) });
+    const { h } = fake(t, { entries: manyTurns(defaults.handoffAssistantTurns, { toolsEach: 2 }) });
     if (reason === "unknown") h.state.tokens = null;
     else if (reason === "task") h.state.entries.push(evidence({ waiting: true }));
     else await one(h, "tool_result", { toolName: "subagent", toolCallId: "call", content: [], details: { runId: "r", state: reason } });
@@ -844,7 +844,7 @@ test("用量未知、任务等待或子任务待核查时只附一次轮次预�
 });
 
 test("等待中只剩最后一轮或只能向派发方回报时，轮次预警不要求换手", async t => {
-  for (const [mode, rounds] of [["tui", 99], ["print", 92]]) {
+  for (const [mode, rounds] of [["tui", defaults.maxAssistantTurns - 1], ["print", defaults.handoffAssistantTurns]]) {
     const { h } = fake(t, { mode, entries: [...manyTurns(rounds, { toolsEach: 1 }), evidence({ waiting: true })] });
     assert.equal(await one(h, "turn_end", { toolResults: [{}] }), undefined);
     const [warning] = h.calls.steers;
@@ -898,7 +898,7 @@ test("RPC: 46 个顶层调用 + 55 个嵌套记录跨过 100，整批可读、�
 test("本地助手、工具、上下文到线只停自动续轮，不拒绝 Hub RPC、TUI、流式输入、工具或请求", async (t) => {
   for (const [mode, source] of [["rpc", "rpc"], ["tui", "interactive"], ["rpc", "extension"]]) {
     for (const opts of [
-      { entries: [...manyTurns(100), evidence()] },
+      { entries: [...manyTurns(defaults.maxAssistantTurns), evidence()] },
       { entries: [userMsg("work"), assistantMsg({ tools: 100 }), evidence()], config: { maxToolCalls: 100 } },
       { entries: [userMsg("work"), assistantMsg(), evidence()], tokens: 250000 },
       { entries: [userMsg("work"), assistantMsg(), evidence()], tokens: 250001 },
@@ -928,14 +928,14 @@ test("本地助手、工具、上下文到线只停自动续轮，不拒绝 Hub 
 
 test("直连上游 400 轮次耗尽：只指导新会话核查，不回显错误、重放或建议压缩回滚", async t => {
   const { h } = fake(t, { entries: [...fullTurns(), evidence()] });
-  const message = { ...assistantMsg({ stopReason: "error" }).message, errorMessage: '400: {"code":"invalid_request_error","message":"This session has reached its limit of 100 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.","type":"invalid_request_error"}' };
+  const message = { ...assistantMsg({ stopReason: "error" }).message, errorMessage: '400: {"code":"invalid_request_error","message":"This session has reached its limit of 80 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.","type":"invalid_request_error"}' };
   await one(h, "message_end", { message });
   h.state.entries.push({ type: "message", message });
   assert.equal(await one(h, "turn_end", { message, outcome: "error" }), undefined);
   assert.equal(await one(h, "agent_before_settle"), undefined);
   assert.deepEqual(h.calls.sent, []);
   assert.match(await status(h), /conversation_limit.*新会话.*核对已完成.*不重放/);
-  assert.doesNotMatch(JSON.stringify(h.calls.notify), /100 (?:assistant )?turns|压缩|回退|整理上下文/);
+  assert.doesNotMatch(JSON.stringify(h.calls.notify), /\d+ (?:assistant )?turns|压缩|回退|整理上下文/);
 });
 
 test("风险回退：去掉结果仍保留参数；只有明确会话停用才跨叶停止自动续轮", async t => {
@@ -1238,7 +1238,7 @@ test("子进程 / print / json 只阶段汇报一次；无工具或已完成不�
     const prev = process.env.PI_SUBAGENT_CHILD;
     if (mode === "tui") process.env.PI_SUBAGENT_CHILD = "1";
     try {
-      const { h } = fake(t, { mode, entries: manyTurns(92, { toolsEach: 1 }) });
+      const { h } = fake(t, { mode, entries: manyTurns(defaults.handoffAssistantTurns, { toolsEach: 1 }) });
       assert.equal(await one(h, "turn_end"), undefined);
       assert.match(h.calls.steers[0].content, /副作用/);
       assert.ok(!await one(h, "agent_before_settle"));
@@ -1252,7 +1252,7 @@ test("子进程 / print / json 只阶段汇报一次；无工具或已完成不�
       else process.env.PI_SUBAGENT_CHILD = prev;
     }
   }
-  for (const entries of [manyTurns(92), [...manyTurns(92, { toolsEach: 1 }), evidence({ state: "completed" })]]) {
+  for (const entries of [manyTurns(defaults.handoffAssistantTurns), [...manyTurns(defaults.handoffAssistantTurns, { toolsEach: 1 }), evidence({ state: "completed" })]]) {
     const { h } = fake(t, { entries });
     assert.ok(!await one(h, "turn_end") && !await one(h, "agent_before_settle"));
     assert.deepEqual(h.calls.steers, []);
@@ -1269,7 +1269,7 @@ test("仅策略入口与旧 Auto 共存：先后顺序都让出已启用的 loop
         const event = { continue: active && loopFirst, entries: active && loopFirst ? [{ type: "custom_message", customType: "pi-auto-continuation" }] : [] };
         const draft = await one(h, "agent_before_settle", event);
         assert.ok(Boolean(draft) === !active);
-        const stage = fake(t, { tools: ["auto_switch"], entries: manyTurns(92, { toolsEach: 1 }) }).h;
+        const stage = fake(t, { tools: ["auto_switch"], entries: manyTurns(defaults.handoffAssistantTurns, { toolsEach: 1 }) }).h;
         assert.equal(await one(stage, "turn_end"), undefined);
         assert.equal(stage.calls.steers.length, Number(!active));
       }

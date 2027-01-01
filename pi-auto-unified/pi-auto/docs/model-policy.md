@@ -2,17 +2,19 @@
 
 Pi 1.12 会话计数与交接提醒，默认匹配 `gpt-6.3-astra`、`gpt-6.2-sol` 和 `custom.ustc-pool/deepseek-flash`。**Auto 的本地守卫默认全部关闭**。`/astra-guard` 显示守卫开关和活跃分支状态；不探测上游，不把 user 角色当作真人反馈。
 
-## Astra / Sol 上游要求原文
+## Astra / Sol 上游限制
 
-> This session has reached its limit of 100 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.
+单会话最多 **80 轮助手回复**，不按工具调用次数计。轮次耗尽时的报错示例：
 
-Astra / Sol 的上游限制是单会话 **100 轮**，不是 100 次工具调用。本地用活跃分支的助手消息数保守估计：一次助手响应带多个并行或嵌套工具仍只算一轮。失败、重试、分支切换等可能导致读数与上游不同。输入上下文上限 250K；只允许文本输入，不读图，不做自动或手动会话压缩。插件按[本地计量](#结算与预算)预警；需要查看读数时，模型用 `context_usage`，用户用 `/context`（由 `pi-context-readout` 提供）。
+> This session has reached its limit of 80 assistant turns. Tool use can add turns. Start a new session to continue. This request is not scored. Earlier records keep their own verdicts.
+
+本地用活跃分支的助手消息数估计：一次助手回复带多个并行或嵌套工具仍只算一轮，工具返回后助手再次回复另算一轮。失败、重试、分支切换等可能导致读数与上游不同。输入上下文上限 250K；只允许文本输入，不读图，不做自动或手动会话压缩。插件按[本地计量](#结算与预算)预警；需要查看读数时，模型用 `context_usage`，用户用 `/context`（由 `pi-context-readout` 提供）。
 
 ## 按模型通知
 
 | 当前模型 | 交接预警（先到者） | 停止自动续轮 | 续做草稿上限 | 延迟轻推 |
 |---|---|---|---|---|
-| `gpt-6.3-astra`、`gpt-6.2-sol` | 助手 92 轮或 210,000 tokens | 100 轮 | 3 | 无 |
+| `gpt-6.3-astra`、`gpt-6.2-sol` | 助手 72 轮或 210,000 tokens | 80 轮 | 3 | 无 |
 | `custom.ustc-pool/deepseek-flash` | 助手 240 轮或 850,000 tokens | 256 轮 | 6 | 仅主入口且开关打开 |
 
 本机模型目录将 USTC DeepSeek Flash 声明为 1M 上下文、`maxTokens` 386k。后者是输出参数，不是上下文或轮次上限。表中 Flash 的数字是本地保守提醒和自动续轮预算，不是上游承诺。当前模型决定阈值，分支计数不会因换模型而清零。裸 `deepseek-flash` 或其他提供方的同名模型不命中内置档案，走[通用 Auto](../README.md#通用-loop未命中模型策略时)。
@@ -98,7 +100,7 @@ Astra / Sol 的上游限制是单会话 **100 轮**，不是 100 次工具调用
 | HTTP `x-pool-error` 或 `X-Pool-Error` | 上述八个标准码 → 同名终因；另接受下一行的三个别名。状态码本身不证明凭据风险 | 本地合成 |
 | 失败消息的 `error.code`，或 `errorMessage` 中 JSON 的 `error.code` / 顶层 `code` | 八个标准码 → 同名终因；`context_length_exceeded`、`context_too_large` → `context_limit`，`content_filter` → `content_refusal`。不从 HTTP 钩子读取响应体 | 本地合成 |
 | SSE `error` 的 `code`、`response.failed` 的 `response.error.code` | 标准码和别名同上；另有 `response.refusal.done` → `content_refusal`，`response.cancelled` → `request_cancelled` | 本地合成 |
-| 最终助手 `stopReason=error` 的失败文本 | 单独的码或别名、去掉 HTTP 状态前缀后的八条固定首句 → 对应终因；例如 `The upstream refused this request.` → `content_refusal`。文首的 100 轮提示 → `conversation_limit`，不是 `context_limit` | 本地合成；100 轮提示另有文档预期 |
+| 最终助手 `stopReason=error` 的失败文本 | 单独的码或别名、去掉 HTTP 状态前缀后的八条固定首句 → 对应终因；例如 `The upstream refused this request.` → `content_refusal`。文首的轮次耗尽提示 → `conversation_limit`，不是 `context_limit` | 本地合成 |
 | 未知码、大小写不同的码、普通 400、401/403 认证失败、单独的 429 或 500 | 没有其他线索时无终因，不把未知值归成某个已知码 | 本地合成 |
 | 成功回答、普通输出增量或工具正文引用同一错误 | 正文不作错误字段解析；正常结束无终因 | 本地合成 |
 | 助手失败且无明确终因 | 已有部分输出 → `stream_interrupted`，否则最后的 HTTP 502/503/504 → `upstream_unavailable`；明确终因不会被此兜底替换 | 本地合成 |
@@ -118,7 +120,7 @@ Astra / Sol 的上游限制是单会话 **100 轮**，不是 100 次工具调用
 
 ## 结算与预算
 
-**实际轮次限额由上游判定。** 以下以 Astra / Sol 为例（Flash 见[按模型通知](#按模型通知)）。本地默认在助手达到 **92 轮**或上下文估算达到 **210,000 tokens** 时提醒收尾，先到者触发。按 100 轮、250K 窗口计算，分别预留 8 轮和约 40K tokens 给收尾与交接。若首次可交接时已到第 99 轮，只提示直接回报，为最后一轮留出空间。助手达到 100 轮，或 SDK 估算已达上下文窗口时，插件不再注入 steer 提醒或续做草稿。不会因为这些读数吞掉 Hub RPC、TUI、steer 或 followUp 输入，不中止请求，也不拦截普通、并行或嵌套工具。交接仍建议主会话单独提交。
+**实际轮次限额由上游判定。** 以下以 Astra / Sol 为例（Flash 见[按模型通知](#按模型通知)）。本地默认在助手达到 **72 轮**或上下文估算达到 **210,000 tokens** 时提醒收尾，先到者触发。按 80 轮、250K 窗口计算，分别预留 8 轮和约 40K tokens 给收尾与交接。若首次可交接时已到第 79 轮，只提示直接回报，为最后一轮留出空间。助手达到 80 轮，或 SDK 估算已达上下文窗口时，插件不再注入 steer 提醒或续做草稿。不会因为这些读数吞掉 Hub RPC、TUI、steer 或 followUp 输入，不中止请求，也不拦截普通、并行或嵌套工具。交接仍建议主会话单独提交。
 
 工具数默认只用于统计和短会话最低线。需要独立的工具预警或上限时，可显式设置 `handoffToolCalls` 或 `maxToolCalls`；设置上限后，`tool_call` 预检还会按 ID 去重尚未写入的嵌套调用。工具拟调用包括顶层调用和已记录的嵌套调用（含失败，不重复计 `details.calls`），结果数不证明执行成功。
 
@@ -159,8 +161,8 @@ Astra / Sol 的上游限制是单会话 **100 轮**，不是 100 次工具调用
 | `ENABLE` | `1` | `0` 禁用模型策略，不禁用 Auto |
 | `MODELS` | `gpt-6.3-astra,gpt-6.2-sol` | 逗号分隔，支持尾部 `*` |
 | `MIN_USER_TURNS` / `MIN_ASSISTANT_TURNS` / `MIN_TOOL_CALLS` | `2` / `15` / `1` | 最低计入线；有效助手/工具不足时按计数提醒（仅缺 user 发言不提醒） |
-| `HANDOFF_ROUNDS` / `HANDOFF_TOOL_CALLS` / `HANDOFF_TOKENS` | `92` / 无 / `210000` | 预警线；过晚则提前留出报告空间 |
-| `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `100` / 无 | 达到任一值即暂停自动续轮，不作请求准入判断 |
+| `HANDOFF_ROUNDS` / `HANDOFF_TOOL_CALLS` / `HANDOFF_TOKENS` | `72` / 无 / `210000` | 预警线；过晚则提前留出报告空间 |
+| `MAX_ROUNDS` / `MAX_TOOL_CALLS` | `80` / 无 | 达到任一值即暂停自动续轮，不作请求准入判断 |
 | `MAX_CONTINUE` | `3` | 待办指针、任务证据续做和交接纠错共用的上限，`0` 禁用 |
 | `BLOCK_COMPACT` / `REDACT` / `DEDUPE_DISPATCH` / `AUTO_HANDOFF` | `1` | 压缩指引、凭据检查、重复派发提醒、请求工具交接；检查和派发提醒需开启守卫 |
 | `STEER_ON_USER` | 内置文本（见 `steerOnUserInput`） | 启动新一轮的用户输入后立即 steer 注入的提醒文本；`off`/`none` 关闭（JSON 写空字符串） |
