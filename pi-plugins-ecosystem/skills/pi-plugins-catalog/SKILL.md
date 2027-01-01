@@ -15,14 +15,15 @@ description: 本机 pi 插件生态（pi-plugins 家族）的全貌入口：谁�
 |---|---|
 | 看全部包（tier / 装没装 / 一句话；版本用 `pi list`） | `pi-ecosystem list` |
 | 只看本机装了什么、还缺什么 | `pi-ecosystem status`（= 会话内 `/ecosystem`） |
-| 打印补齐命令（先看后跑） | `pi-ecosystem add --tier core`；确认后加 `--run` |
+| 只补个人和项目都没声明的核心插件 | `pi-ecosystem add` 预览，确认后加 `--run` |
+| 按需选装 | `pi-ecosystem add <包名>`；批量补选装用 `add --tier optional`，两层一起补用 `add --all` |
 | 体检：路径失效 / 依赖不在 | `pi-ecosystem doctor`（有 fail 时 exit 1） |
 | 给脚本用 | `pi-ecosystem json` |
 
 ## 目录分层
 
-- **core**：无外部服务依赖，装完即生效。
-- **optional**：要先有外部东西或项目配置才有意义（如 pi-peer-agent 要 reachable pi-hub）。
+- **core**：会话协作与安全保护。
+- **optional**：个人快捷操作、诊断工具、项目或外部服务集成，不装不影响核心流程。
 - **lib**：依赖库（如 `pi-plugin-kit`、`pi-auto-core`、`pi-bash-guard` 等），npm 会随消费包带下来，**不要手装**
   （手装会造出第二份副本，触发双载）。
 - **entry** 是目录入口，**retired** 是兼容记录；退役项不补装，仍声明时 doctor 会提示。

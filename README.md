@@ -10,12 +10,12 @@
 # 在本仓根目录（已装 workspace 依赖）直接跑，无需全局安装
 node pi-plugins-ecosystem/bin/pi-ecosystem.mjs list       # 分层、是否声明；版本看 pi list
 node pi-plugins-ecosystem/bin/pi-ecosystem.mjs doctor     # 检查包与依赖清单
-node pi-plugins-ecosystem/bin/pi-ecosystem.mjs add --all # 只预览缺少的插件，不执行
+node pi-plugins-ecosystem/bin/pi-ecosystem.mjs add        # 只预览缺少的核心插件
 python3 bin/pi-plugins doctor --offline                  # 本机接线，不调用模型
 node scripts/check-catalog.mjs --check                   # 核对仓内目录
 ```
 
-其他机器可用 `pi install npm:pi-plugins-ecosystem`，随后用 `/ecosystem` 看声明状态。`core` 是基础插件，`optional` 按场景启用，`lib` 随依赖安装，`entry` 是目录入口，`retired` 只保留兼容记录。`add` 只有加 `--run` 才会安装。
+其他机器可用 `pi install npm:pi-plugins-ecosystem`，随后用 `/ecosystem` 看声明状态。`core` 是基础插件，`optional` 按场景启用，`lib` 随依赖安装，`entry` 是目录入口，`retired` 只保留兼容记录。`add` 默认只补个人和项目均未声明的核心插件。需要其他插件时用 `add <包名>`，批量选装见[安装说明](pi-plugins-ecosystem/README.md#tiers)。只有加 `--run` 才会安装。
 
 为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
 
