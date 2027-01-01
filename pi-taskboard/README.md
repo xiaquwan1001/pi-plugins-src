@@ -117,6 +117,8 @@ taskboard dispatch --board <board> --transport headless --dry-run --json
 
 ## CLI 速查
 
+并发写入时，先从 `taskboard show <id> --json` 读取 `task.version`。`progress`、`note`、`done`、`fail`、`block`、`release` 和 `handoff` 可加 `--expected-version N`；收到 `version-conflict` 时重新核对任务，不要直接重放。`reclaim` 必须指定版本，只检查该任务的过期租约，仍遵守待核销和锁保护规则。
+
 ```bash
 taskboard create "修 X" --cwd . [--model PROVIDER/ID] --acceptance "npm test rc=0" --spec-file brief.md [--dep t-...] [--lock repo:write] [--require cpu:8] [--require mem:12G] [--draft] [--key K] \
        [--level p0|p1|p2|p3] [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] \
@@ -128,6 +130,8 @@ taskboard dispatch [--cwd .|--board B] [--model PROVIDER/ID] [--limit N] [--dry-
 taskboard config <board> --auto-dispatch on|off           # 打开写后自动补槽（默认 off）
 taskboard claim [<id>] [--board B|--cwd DIR] [--role worker] [--ttl 30m] [--wait 30] [--pid N] [--json]   # 显式 <id> 优先，--board/--cwd 仅校验归属；手动 fallback，worker 不使用
 taskboard heartbeat <id> --token T [--ttl 30m]
+taskboard handoff <id> --token T [--owner O] [--ttl 30m] [--expected-version N]  # 原令牌失效，保留 attempt、进度和锁
+taskboard reclaim <id> --expected-version N
 taskboard progress <id> --token T --percent 40 --note "跑了一半"
 taskboard progress <id> --token T --checkpoints '[{"id":"k0","title":"读规格","status":"done"}]'
 taskboard done <id> --token T --gate pass --summary "..." --evidence "..." [--notify-session SID | --notify-label L]

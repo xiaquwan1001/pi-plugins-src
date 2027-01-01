@@ -1,6 +1,9 @@
 # CHANGELOG
 
-## Unreleased
+## 0.15.0 — 2027-01-01
+
+- `progress`、`note`、`done`、`fail`、`block`、`release`、`handoff` 可带 `--expected-version` 在写事务内校验任务版本；版本不符返回 `version-conflict`。新增 `handoff` 原子轮换租约令牌并保留 attempt、进度和资源锁，`reclaim` 按指定版本只回收单个任务的过期租约。
+- 派发 worker 回报只需 `--worker REF`，无需重复任务 ID。兼容旧命令，仅当 ID 不存在、漏一个字符且唯一匹配当前有效绑定时纠正。
 
 - 未显式传通知参数时，`create` 自动把当前可信交互会话（`PI_SESSION_ID` / 调用方 `sessionId`）绑定为默认完成通知目标；显式 session 优先于 label，headless worker 会话不会泄漏为父目标。
 - 无可信会话时不再静默：任务仍可创建与完成，创建事件与终态 `notify.unbound` 持久化 `delivery-unbound` 及原因，`show`/`show --json`/`inbox --json` 可查；不改任务终态、不伪造目标、无 schema 迁移。测试隔离掉当前 worker 环境标记。

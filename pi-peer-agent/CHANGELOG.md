@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 0.15.1 — 2027-01-01
 
 - 来源白名单与平级会话筛选改由本包实现，不再安装 `pi-source-gate` 和 `pi-session-registry`。名册读面继续由 `pi-presence-contract` 提供，原有来源、复用判据和路径优先级不变。
 

@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 0.2.9 — 2027-01-01
 
 - `src/engine.mjs#isRulesSurfaceBash` 改为直接导入 `pi-bash-guard` 导出的 `maskQuoted`，删除本包重复实现；规则面 bash 的嵌套 shell 回退与其他策略语义保持不变。
 - `package.json` 声明 `pi-bash-guard >=0.1.3`：首个保持 heredoc 终止行等长和后续命令偏移的版本，避免回退 0.2.8 的修复。
