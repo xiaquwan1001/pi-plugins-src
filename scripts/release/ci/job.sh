@@ -58,8 +58,8 @@ case "$job" in
     audit doctor python3 bin/pi-plugins doctor --self-test --offline
     audit handoff node --test pi-auto-unified/autostart/*.test.mjs tests/contracts/handoff-retry.test.mjs tests/contracts/worker-handoff.test.mjs
     if [[ $mode == offline ]]; then
-      # deps.mjs extracts sibling sources, not a CLI install. No other skip is optional.
-      audit contracts node tests/contracts/contract-check.mjs --allow-missing-wechat-bin
+      export WECHAT_MCP_TEST_BIN="$(realpath ../../npm-packages/wechat)/node_modules/.bin/wechat-gateway"
+      audit contracts node tests/contracts/contract-check.mjs
     else
       # A standalone checkout has no sibling repositories.
       [[ -s registry.tsv ]] || block 'missing registry.tsv'

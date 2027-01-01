@@ -35,7 +35,7 @@
 | pi TUI/工具薄插件 | `context-meter`、`pi-last-report`、`pi-pool-signal`、`pi-undo-stack` | 各自绑定不同 tool/command/UI 事件；只把纯解析逻辑外置为独立库 |
 | 独立状态机 | `pi-taskboard`、`pi-auto-timer`、`pi-auto-bg`、`pi-auto-boot`、`pi-auto-lease` | 数据模型与生命周期不同；共享运行时继续在 `pi-auto-core`，不做成 hub 能力 |
 | 协议失败语义不同 | `pi-agent-handoff`、`pi-peer-agent` | 只复用通用传输，不合并失败语义与回退策略 |
-| 独立服务/外部仓 | `wechat-gateway-cli`、`pool-gate`、`mcp-stdio-server`、`pi-workspace-sync`、`pi-session-rehome`、`pi-wechat-gateway` | 独立部署、无 pi 宿主依赖；只通过纯契约库共享，不反向依赖插件或 hub 私有协议 |
+| 独立服务/外部仓 | `wechat-gateway-cli`、`pool-gate`、`pi-workspace-sync`、`pi-session-rehome`、`pi-wechat-gateway` | 独立部署、无 pi 宿主依赖；只通过纯契约库共享，不反向依赖插件或 hub 私有协议 |
 | 生态元数据 | `pi-plugins-ecosystem` | 仅服务本机插件目录与安装指引，不作为 hub 的插件能力注册表 |
 
 ## 四、实施顺序
@@ -47,6 +47,8 @@
 5. **统一通知出口**；凭据库等第二个消费方出现后再抽。
 
 ## 五、进展
+
+- 2027-01-01：微信 CLI 0.15.0 在同一安装范围选装官方 MCP SDK v2。[C18](../tests/contracts/contract-c18.mjs)验证实际安装包与 Pi 客户端互通，不再比对自研错误码表。`mcp-stdio-server` 仅供历史版本安装，不再是开发依赖。
 
 - 2027-01-01：[搜索迁移](../web-search/README.md)：通用 Pi 工具和独立 MCP 直接使用 `pi-web-access`，不在本仓包装。`pi-web-search-local` 1.x 是独立可选的专用 Firefox 工具，不注册同名搜索，不读凭据，不自动回退到有身份的浏览器。
 

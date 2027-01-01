@@ -3,17 +3,16 @@
 // 用法：node tests/contracts/contract-check.mjs
 // 输出：PASS|FAIL|SKIP <id> <证据>，末行 `SUMMARY pass=N fail=N skip=N`；退出码 0 全过 / 1 有 FAIL / 77 只有诚实 SKIP
 // （脚本向上找不到 pi-plugins 根 ⇒ 整体 SKIP 77；无 registry.tsv 时 C25 诚实 SKIP ⇒ 77）
-// 离线 CI --allow-missing-wechat-bin 仅豁免 C18 缺 CLI 的 77；仍计 SKIP，不是互通证据。
 // 纪律：只读源码或用公开入口做行为断言、不改产品代码；不联网、临时目录 mkdtemp 并在 finally 删；
 // 拿不到前提一律 FAIL，不许 SKIP 冒充通过；SKIP 仅限：① 不在 pi-plugins 检出里（整体 77）；
-// ② 依赖邻仓外部包（wechat-gateway-cli / mcp-stdio-server / pi-hub-client）的 check，
-//    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C18 未发现安装入口（显式指定无效则 FAIL）/ C22 pi-mcp 未装 / C25 registry.tsv 缺失。
+// ② 依赖邻仓外部包（wechat-gateway-cli / pi-hub-client）的 check，
+//    其候选目录全缺（外部前提不成立 ⇒ 计入 skip，退出码 77）；③ C18 未发现安装入口（显式指定无效则 FAIL）/ C25 registry.tsv 缺失。
 // 检查项（C1–C42，C36/C37 已随 pi-hub-live-relay 吸收进 hub 退役；增删检查时同步这里与末尾 checks 表）：
 //   C1–C4 mailboxRoot 同式 / contractVersion 文档↔读方 / 读方无多处硬编码根 / CORE_API_VERSION 冻结面
 //   C5–C8 autoRoot 行为 / pi-auto 路径口径 / 不再当信箱写方 / 单元分层
 //   C9–C13 wechat 精确依赖 / vendor 探针 / handoff 只读探测 + validate / write-guard 缺 truncation 按截断
 //   C14–C17 /handoff-new 同源 / brief 32 KiB 上限 / 会话状态回灌 / 无 tmux 残留
-//   C18–C24 Pi ↔ 已安装微信 CLI 互通 / systemd 渲染 / presence 必填集 / core 导出快照 / MCP 错误码 / auto 状态 schema / 批合并单点
+//   C18–C21、C23–C24 Pi ↔ 已安装微信 CLI 互通 / systemd 渲染 / presence 必填集 / core 导出快照 / auto 状态 schema / 批合并单点
 //   C25–C28 registry↔package.json / CI 矩阵↔workspaces / presence 列表同式 / 名册入口唯一
 //   C29 next/*.json marker 形状↔handoff-watch（纯函数在 `tests/contracts/contract-c29.mjs`）
 //   C32 发布面无 export * 内部泄漏；C33–C34 hub 端点解析与 HTTP 传输层单一面（`pi-hub-client`）对拍
@@ -128,7 +127,6 @@ const HUB_CANDIDATES = [
 const EXTERNAL_PKG_CANDIDATES = {
 	"wechat-gateway-cli": npmPackageDirs("wechat-gateway-cli", "pi-wechat-gateway"),
 	"pi-wechat-gateway": npmPackageDirs("wechat-gateway-cli", "pi-wechat-gateway"),
-	"mcp-stdio-server": npmPackageDirs("mcp-stdio-server"),
 	"pi-hub-client": [path.join(ROOT, "pi-agent-handoff", "node_modules", "pi-hub-client"), ...npmPackageDirs("pi-hub-client")],
 };
 /** 2026-12-23 收敛后的 pi-auto 家族目录：根下统一放进 pi-auto-unified/。 */
@@ -1055,13 +1053,11 @@ function checkAutoNoLegacyRuntime() {
 
 // ───────────────────────────── C18：真实 Pi ↔ 已安装微信 CLI ─────────────────────────────
 
-let missingWechatBin = false;
 async function checkWechatMcp() {
 	const id = "C18 Pi MCP ↔ wechat-gateway mcp";
 	try {
 		const { missing, evidence } = await probeWechatMcp(ROOT);
 		if (missing) {
-			missingWechatBin = missing === "WECHAT_MCP_TEST_BIN";
 			skip(id, `未找到安装入口，请指定 ${missing} 绝对路径（源码样本不算安装）`);
 		} else ok(id, evidence);
 	} catch (error) {
@@ -1176,45 +1172,6 @@ async function checkCoreExportSnapshot() {
 				.filter(Boolean)
 				.join(" | ") + "（确认后 --update-snapshot）",
 		);
-}
-
-/** C22：stdio MCP 骨架的 errorCode 表与已装 @earendil-works/pi-mcp 同名同值。 */
-async function checkMcpErrorCodes() {
-	const id = "C22 MCP 错误码与 pi-mcp 同源";
-	if (skipIfExternalMissing(id, "mcp-stdio-server")) return;
-	const upstreamFile = path.join(ROOT, "node_modules/@earendil-works/pi-mcp/dist/protocol/jsonrpc.js");
-	if (!fs.existsSync(upstreamFile)) {
-		skip(id, `pi-mcp 未安装（${path.relative(ROOT, upstreamFile)}），无法对拍`);
-		return;
-	}
-	let upstream;
-	try {
-		upstream = (await import(pathToFileURL(upstreamFile).href)).JSON_RPC_ERROR_CODES;
-	} catch (error) {
-		bad(id, `import pi-mcp jsonrpc 失败: ${short(error)}`);
-		return;
-	}
-	let local;
-	try {
-		local = (await importTs("mcp-stdio-server/index.mjs")).JSON_RPC_ERROR_CODES;
-	} catch (error) {
-		bad(id, `import mcp-stdio-server 失败: ${short(error)}`);
-		return;
-	}
-	if (!upstream || !local) {
-		bad(id, `未导出 JSON_RPC_ERROR_CODES（upstream=${Boolean(upstream)} local=${Boolean(local)}）`);
-		return;
-	}
-	const keysOf = (table) => Object.keys(table).sort();
-	const drift = [];
-	const upKeys = keysOf(upstream);
-	const localKeys = keysOf(local);
-	if (JSON.stringify(upKeys) !== JSON.stringify(localKeys)) drift.push(`键不同: local=[${localKeys.join(",")}] upstream=[${upKeys.join(",")}]`);
-	for (const name of upKeys) {
-		if (local[name] !== upstream[name]) drift.push(`${name}: local=${local[name]} upstream=${upstream[name]}`);
-	}
-	if (drift.length === 0) ok(id, `${upKeys.length} 个码同名同值（parseError/invalidRequest/methodNotFound/invalidParams/internalError）`);
-	else bad(id, drift.join(" | "));
 }
 
 /** C23：pi-auto 状态 schema 快照（共享运行时在 pi-auto-core；形状冻结在 pi-auto-core/index.d.mts）。 */
@@ -2700,7 +2657,6 @@ const checks = [
 	["C19", checkSystemdUnitRendering],
 	["C20", checkPresenceRequired],
 	["C21", checkCoreExportSnapshot],
-	["C22", checkMcpErrorCodes],
 	["C23", checkAutoStateSchema],
 	["C24", checkMergeBatchSingle],
 	["C25", checkRegistryNpmVersions],
@@ -2727,6 +2683,5 @@ for (const [id, check] of checks) {
 }
 console.log(`SUMMARY pass=${pass} fail=${fail} skip=${skipped}`);
 if (fail > 0) process.exit(1);
-const onlyMissingBin = skipped === 1 && missingWechatBin && process.argv.includes("--allow-missing-wechat-bin");
-if (skipped > 0 && !onlyMissingBin) process.exit(77);
+if (skipped > 0) process.exit(77);
 process.exit(0);

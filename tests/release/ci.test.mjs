@@ -61,6 +61,8 @@ test('explicit audit retains exact restore, archive verification, loopback and h
   assert.match(bootstrap, /sha256sum --check -[\s\S]*tar --no-same-owner[\s\S]*--unshare-all.*--clearenv/);
   assert.match(bootstrap, /job\.sh --offline/);
   assert.match(offline, /npm_config_offline=true/);
+  assert.match(job, /export WECHAT_MCP_TEST_BIN=.*node_modules\/\.bin\/wechat-gateway"\s+audit contracts node tests\/contracts\/contract-check\.mjs\n/);
+  assert.doesNotMatch(job, /--allow-missing-wechat-bin/);
   assert.match(offline, /strace -f .*trace=connect/);
   assert.match(offline, /rc == 77.*block/);
   assert.doesNotMatch(offline + bootstrap + action, /77[^\n]*exit 0|\|\| true/);

@@ -1,4 +1,4 @@
-// Root development dependencies only. No use of existing node_modules, registry resolution,
+// Offline development tree and external contract fixtures. No existing node_modules, registry resolution,
 // or unpacked workspaces as evidence of a consumer install.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,14 +8,20 @@ import { discoverWorkspaces, snapshotPaths } from '../snapshot.mjs';
 import { checkMaterials, prepareRegistryTools, sha256File } from '../registry/index.mjs';
 
 const lockSha = 'db2138a4d4591fe8610323ccc694b3d66964d15dbd65d05072277d312e5afe92';
-// Official tarballs, in bundle/extra/{0..3}.tgz. First two are contract samples only.
-const pins = [
-  ['wechat-gateway-cli', '0.14.8', 'vNTGFj/de1Xid9xGNn6i1L+SAe+HQ45Kdd5D08iYUeEoya0HcgPGT0Mn1qIV+Z93N571qD/UgV1AAjYPZLSwSg=='],
-  ['qrcode-terminal', '0.12.0', 'EXtzRZmC+YGmGlDFbXKxQiMZNwCLEO6BANKXG4iCtSIM0yqc/pappSx3RIKr4r0uh5JsBckOXeKrB3Iz7mdQpQ=='],
-  ['typescript', '7.1.2', 'cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog=='],
-  ['@typescript/typescript-linux-x64', '7.1.2', 'LSv/JtN5OWFCbptROBUlqgGaYF1f7oF8jDCvrZiGIUQJZZEfCWI6QPVzV3L/o8at0PavPSzrjVhfUPdpJvg0cg=='],
+// Official tarballs: [bundle/extra/<index>.tgz, npm name, version, SHA-512].
+const toolPins = [
+  [2, 'typescript', '7.1.2', 'cdQgy9zeZD9/O33DgeCRmRCC2Krndfwy28I/iE3smiIe94nXIxVHOHTWDa/uVFOXVjsUlc6IWAgtn7cGAVIEog=='],
+  [3, '@typescript/typescript-linux-x64', '7.1.2', 'LSv/JtN5OWFCbptROBUlqgGaYF1f7oF8jDCvrZiGIUQJZZEfCWI6QPVzV3L/o8at0PavPSzrjVhfUPdpJvg0cg=='],
 ];
-const samples = ['wechat-gateway-cli', 'qrcode-terminal', 'mcp-stdio-server', 'pi-hub-client'];
+const wechatPins = [
+  [0, 'wechat-gateway-cli', '0.15.0', 'CQvFGdoP/Ugnbh3QSd8tHgxzCr7o54URQrJbcj1AX0y+cmDTEXLl8lPdTQ0XhzDC908h89CFPCoTKLok7Q5PbQ=='],
+  [1, 'qrcode-terminal', '0.12.0', 'EXtzRZmC+YGmGlDFbXKxQiMZNwCLEO6BANKXG4iCtSIM0yqc/pappSx3RIKr4r0uh5JsBckOXeKrB3Iz7mdQpQ=='],
+  [4, 'pi-presence-contract', '0.1.0', 'DFSz1mBfjn1PzJvPstrb5Q94NcIpvjeZJRTG4O0GnfINJwW5oQonkmbgDmMCKpZHrpC8FyCySNBLa4iuwemfFA=='],
+  [5, '@modelcontextprotocol/server', '2.6.0', 'pNAHpwuJ7EhB70XxG3EQOiRSe7/LMA70OaHzK38xnoUaSl/tVxTlqE2OR3fHDcwJsPyS6wNqLMlT4pvWiG7iFg=='],
+  [6, '@modelcontextprotocol/core', '2.6.0', 'FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA=='],
+  [7, 'zod', '4.6.7', 'g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=='],
+  [8, '@opentelemetry/api', '1.9.1', 'gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q=='],
+];
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const write = (file, data) => fs.writeFileSync(file, JSON.stringify(data), { flag: 'wx' });
 const packageName = key => key.split('node_modules/').at(-1);
@@ -39,7 +45,7 @@ export function verifyFiles(entries) {
   return new Map(checked.map(item => [`${item.name}@${item.version}`, item]));
 }
 
-function pool(root, extras, byName) {
+function pool(root, extras, byName, job) {
   const base = path.join(snapshotPaths(root).cacheDir, 'b2/materials');
   const file = path.join(base, 'package-lock.json');
   if (!fs.existsSync(file)) missing('missing B2 materials/package-lock.json');
@@ -50,8 +56,8 @@ function pool(root, extras, byName) {
   for (const [key, pkg] of Object.entries(lock.packages)) {
     if (!key) continue;
     const name = packageName(key);
-    // Never fall back to the previously published kit, even if its workspace disappears.
-    if (name === 'pi-plugin-kit' || byName.has(name)) {
+    // Project the immutable B2 lock without retired packages or published workspace copies.
+    if (['pi-plugin-kit', 'web-search-core', 'mcp-stdio-server'].includes(name) || byName.has(name)) {
       delete lock.packages[key];
       continue;
     }
@@ -59,18 +65,19 @@ function pool(root, extras, byName) {
     entries.push({ name, version: pkg.version, sri: pkg.integrity, tarball });
     pkg.resolved = `file:${tarball}`;
   }
-  pins.forEach(([name, version, hash], i) => entries.push({
-    name, version, sri: `sha512-${hash}`, tarball: path.resolve(extras, `${i}.tgz`),
-  }));
+  const pins = job === 'contract' ? [...toolPins, ...wechatPins] : toolPins;
+  for (const [i, name, version, hash] of pins) {
+    entries.push({ name, version, sri: `sha512-${hash}`, tarball: path.resolve(extras, `${i}.tgz`) });
+  }
   const sources = verifyFiles(entries);
-  for (const [name, version] of pins.slice(2)) {
+  for (const [, name, version] of toolPins) {
     const { tarball, sri, packageJson } = sources.get(`${name}@${version}`);
     const { bin, os, cpu, optionalDependencies } = packageJson;
     lock.packages[`node_modules/${name}`] = {
       name, version, integrity: sri, resolved: `file:${tarball}`, dev: true, bin, os, cpu, optionalDependencies,
     };
   }
-  console.log(`POOL sha256=${lockSha} verified=${sources.size} (B2 + contract + TypeScript)`);
+  console.log(`POOL sha256=${lockSha} verified=${sources.size} (B2 + TypeScript${job === 'contract' ? ' + WeChat' : ''})`);
   return { lock, sources };
 }
 
@@ -137,20 +144,43 @@ function installRoot({ root, packages, byName }, { lock, sources }) {
   fs.rmSync(stage, { recursive: true });
 }
 
-// Only contract-check reads these sibling source fixtures. Never use them as Pi installs.
+// Keep C18 in an actual standalone install, outside the development tree.
 function contracts(root, sources) {
   const base = path.resolve(root, '../../npm-packages');
   assert.deepEqual(fs.readdirSync(base), [], 'expected empty private contract fixture mount');
-  for (const name of samples) {
-    const { tarball, sri, version, packageJson } = [...sources.values()].find(p => p.name === name);
+  const cwd = path.join(base, 'wechat');
+  fs.mkdirSync(cwd);
+  write(path.join(cwd, 'package.json'), { private: true });
+  const items = wechatPins.map(([, name, version]) => sources.get(`${name}@${version}`));
+  execFileSync('npm', ['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund',
+    ...items.map(item => `file:${item.tarball}`)], {
+    cwd, env: { ...process.env, npm_config_cache: path.join(cwd, 'empty-cache') }, stdio: 'inherit', timeout: 120000,
+  });
+  const actual = read(path.join(cwd, 'node_modules/.package-lock.json')).packages;
+  assert.equal(Object.keys(actual).length, items.length, 'unexpected contract dependencies');
+  for (const { name, version, sri, tarball } of items) {
+    const key = `node_modules/${name}`;
+    const pkg = actual[key];
+    assert.equal(pkg?.version, version, key);
+    assert.equal(pkg.integrity, sri, key);
+    assert(pkg.resolved.startsWith('file:') && path.resolve(cwd, pkg.resolved.slice(5)) === tarball, key);
+    console.log(`CONTRACT-INSTALL ${name}@${version} ${sri} ${pkg.resolved}`);
+  }
+
+  // Source checks import .ts directly; Node won't strip types inside node_modules.
+  // Use the same verified CLI and published dependencies, not workspace substitutes.
+  const hub = [...sources.values()].find(p => p.name === 'pi-hub-client');
+  for (const { name, tarball, sri, version } of [items.find(p => p.name === 'wechat-gateway-cli'), hub]) {
     const dest = path.join(base, name);
     fs.mkdirSync(dest);
     execFileSync('tar', ['-xzf', tarball, '--strip-components=1', '-C', dest]);
-    assert.equal(read(path.join(dest, 'package.json')).name, name);
-    fs.mkdirSync(path.join(dest, 'node_modules'));
-    for (const dep of Object.keys(packageJson.dependencies ?? {})) {
-      const target = dep === 'qrcode-terminal' ? path.join(base, dep) : path.resolve('node_modules', dep);
-      fs.symlinkSync(target, path.join(dest, 'node_modules', dep));
+    const manifest = read(path.join(dest, 'package.json'));
+    assert.equal(manifest.name, name);
+    const modules = path.join(dest, 'node_modules');
+    fs.mkdirSync(modules);
+    const source = name === 'pi-hub-client' ? root : cwd;
+    for (const dep of Object.keys(manifest.dependencies ?? {})) {
+      fs.symlinkSync(path.join(source, 'node_modules', dep), path.join(modules, dep));
     }
     console.log(`CONTRACT-SAMPLE ${name}@${version} ${sri} file:${tarball}`);
   }
@@ -165,7 +195,7 @@ export function prepare(job, extras) {
   // or sibling source fixtures are needed in this job, even for preflight.
   if (job === 'consumer') return;
   const workspaces = discoverWorkspaces(root);
-  const inputs = pool(root, extras, workspaces.byName);
+  const inputs = pool(root, extras, workspaces.byName, job);
   installRoot(workspaces, inputs);
   if (job === 'contract') contracts(root, inputs.sources);
 }
