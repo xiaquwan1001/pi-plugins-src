@@ -202,9 +202,12 @@ export function assertRegistryToolsReady(projectRoot) {
 
 // ───────────────────────────── tarball 包名/版本读取（纯 Node，无子进程） ─────────────────────────────
 
-/** npm 解包会去掉一层目录；@types 包常用 node/、retry/ 而非 package/。 */
 export function readTarballPackageJson(tarball) {
-  const compressed = fs.readFileSync(tarball);
+  return parseTarballPackageJson(fs.readFileSync(tarball), tarball);
+}
+
+/** npm 解包会去掉一层目录；@types 包常用 node/、retry/ 而非 package/。 */
+function parseTarballPackageJson(compressed, tarball) {
   let tar;
   try {
     tar = zlib.gunzipSync(compressed, { maxOutputLength: 128 * 1024 * 1024 });
@@ -291,7 +294,7 @@ export function inspectMaterial(entry, options = {}) {
   }
   let pkg;
   try {
-    pkg = readTarballPackageJson(tarball);
+    pkg = parseTarballPackageJson(bytes, tarball);
   } catch (error) {
     return gap("invalid-tarball", { tarball, detail: error.message });
   }

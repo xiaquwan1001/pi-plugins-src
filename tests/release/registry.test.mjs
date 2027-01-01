@@ -218,6 +218,20 @@ test("未准备材料报 77：缺工具目录不自动联网安装", async t => 
   );
 });
 
+test("材料核对：只解析本次通过 SRI 的字节，不再打开归档", t => {
+  const item = material(fixtures.libAlpha, "third-party");
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (file === item.tarball && ++reads > 1) throw new Error("重复读取");
+    return read(file, ...args);
+  });
+  const [checked] = assertMaterialsReady([item]).checked;
+  assert.equal(reads, 1);
+  assert.equal(checked.packageJson.name, item.name);
+  assert.equal(checked.sri, item.sri);
+});
+
 test("依赖材料缺口检查报 77：覆盖仓外自有包、必要 peer 与第三方", t => {
   const tmp = makeTemp(t, "pi-release-b2-materials-");
   const complete = material(fixtures.libAlpha, "third-party");
