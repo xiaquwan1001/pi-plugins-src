@@ -6,6 +6,8 @@ import { spawn } from "node:child_process";
 import { procStart } from "pi-plugin-kit";
 
 import {
+	advanceTask,
+	continueTask,
 	blockTask,
 	brief,
 	cancelTask,
@@ -49,13 +51,14 @@ import {
 	ROLES,
 	STATES,
 } from "./core.mjs";
+import { invalidRoundArgs } from "./core/rounds.mjs";
 import { WorkerBinding } from "./core/worker-binding.mjs";
 import { callerWorkspace } from "./core/workspace.mjs";
 import { workspaceInbox, formatInbox } from "./core/inbox.mjs";
 import { pointerCommand } from "./pointer.mjs";
 import { hasMemberInput, retiredMembers, envError, inputError } from "./errors.mjs";
 
-const WORKER_ACTIONS = new Set(["heartbeat", "progress", "note", "done", "fail", "block"]);
+const WORKER_ACTIONS = new Set(["heartbeat", "progress", "note", "advance", "done", "fail", "block"]);
 const BOOLEAN_FLAGS = new Set([
 	"json",
 	"draft",
@@ -177,9 +180,9 @@ function usage() {
 		"  ack <receipt> [--cwd DIR]  # mark a reviewed reply; no delivery or task changes",
 		"  create <title> [--cwd DIR] [--scope-dir SUBDIR] [--board B] [--spec TEXT] [--spec-file F] [--acceptance TEXT] [--role worker|researcher|reviewer] [--model PROVIDER/ID]",
 		"                 [--dep ID]... [--lock key[:n]]... [--require resource[:arg]]... [--priority N] [--level p0|p1|p2|p3]",
-		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--draft] [--key K]",
+		"                 [--due-at ISO|YYYY-MM-DD] [--expires-at ISO|YYYY-MM-DD] [--max-attempts N] [--rounds N] [--draft] [--key K]",
 		"                 [--notify-session SID] [--notify-label LABEL]",
-		"  list [--board B|--cwd DIR] [--state S] [--ready] [--dispatchable] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
+		"  list [--board B|--cwd DIR] [--state S] [--intent continue|test|deepen] [--ready] [--dispatchable] [--new] [--all] [--level pN] [--due] [--stale] [--archived]",
 		"  update <id> [--model PROVIDER/ID|none] [--level pN] [--priority N] [--due-at WHEN|none] [--expires-at WHEN|none] [--title T] [--acceptance TEXT] [--require resource[:arg]]...",
 		"  rotate [--board B|--cwd DIR] [--keep N] [--older-than DAYS]",
 		"  index [--board B] [--file F] [--recent N] [--write|--check|--dry-run]",
@@ -188,10 +191,13 @@ function usage() {
 		"  dispatch [--board B|--cwd DIR] [--model PROVIDER/ID] [--limit N] [--dry-run] [--transport headless|peer|auto] [--json]",
 		"  promote <id>",
 		"  claim [<id>] [--board B|--cwd DIR] [--role R] [--ttl 30m] [--force] [--wait SEC] [--pid N]   # 显式 <id> 优先，--board/--cwd 仅校验归属；--force on doing = takeover",
-		"  派发 worker：heartbeat/progress/note/done/fail/block 用 brief 中的 --worker REF 代替 <id> --token T（限本次 Pi 运行）",
+		"  派发 worker：heartbeat/progress/note/advance/done/fail/block 用 brief 中的 --worker REF 代替 <id> --token T（限本次 Pi 运行）",
 		"  heartbeat <id> --token T [--ttl 30m]",
 		"  progress <id> --token T [--percent N] [--note TEXT] [--checkpoints '<JSON array>'] [--expected-version N]",
 		"  note <id> --token T <text> [--expected-version N]",
+		"  advance <id> --token T --intent continue|test|deepen --summary TEXT --evidence E... --next TEXT",
+		"          [--percent 0..99] [--checkpoints '<JSON array>'] [--expected-version N]  # 结束本轮；有余额回 todo，否则 follow-up",
+		"  continue <id> --event N [--rounds N] [--expected-version N]  # 核对 followup.eventId 再加轮；建单/加轮默认 1，最多 20",
 		"  done <id> (--token T | --force) [--gate pass|fail|unverified] [--summary TEXT] [--evidence E]... [--artifact A]... [--result-file F]",
 		"           [--notify-session SID] [--notify-label LABEL] [--expected-version N]",
 		"  fail <id> (--token T | --force) --error TEXT [--notify-session SID] [--notify-label LABEL] [--expected-version N]",
@@ -351,6 +357,7 @@ const COMMANDS = {
 				draft: flags.draft === true,
 				key: flags.key,
 				maxAttempts: flags["max-attempts"],
+				rounds: flags.rounds,
 				notifySession: flags["notify-session"],
 				notifyLabel: flags["notify-label"],
 				...identity,
@@ -364,6 +371,7 @@ const COMMANDS = {
 				board: flags.board,
 				cwd: flags.cwd ?? (flags.board ? undefined : opts.cwdDefault),
 				state: flags.state,
+				intent: flags.intent,
 				role: flags.role,
 				level: flags.level,
 				ready: flags.ready === true,
@@ -495,6 +503,18 @@ const COMMANDS = {
 		if (!id || !flags.token) return cliFail("note requires <id> --token T <text>\n");
 		const text = flags.note ?? positionals.slice(2).join(" ");
 		return progressTask(id, flags.token, { note: text, expectedVersion: flags["expected-version"] }, { env, now });
+	},
+	advance({ id, flags, env, now }) {
+		return advanceTask(id, flags.token, {
+			intent: flags.intent, summary: flags.summary, evidence: flags.evidence, next: flags.next,
+			percent: flags.percent, checkpoints: flags.checkpoints, expectedVersion: flags["expected-version"], force: flags.force,
+		}, { env, now });
+	},
+	continue({ id, flags, identity, env, now }) {
+		return continueTask(id, {
+			eventId: Number(flags.event), rounds: flags.rounds, expectedVersion: flags["expected-version"],
+			actor: identity.owner, force: flags.force, token: flags.token,
+		}, { env, now });
 	},
 	done({ id, flags, identity, env, now }) {
 		if (!id || (!flags.token && flags.force !== true)) return cliFail("done requires <id> --token T (or --force)\n");
@@ -675,6 +695,7 @@ function formatCommandResult(cmd, result) {
 		case "progress":
 		case "note":
 			return `task ${result.task.id} progress=${result.task.progress}% state=${result.task.state}`;
+		case "advance":
 		case "done":
 		case "fail":
 		case "run":
@@ -687,6 +708,7 @@ function formatCommandResult(cmd, result) {
 			return `handoff ${result.task.id} attempt=${result.attempt} token=${result.token} expires=${result.expiresAt}`;
 		case "review":
 		case "release":
+		case "continue":
 		case "promote":
 		case "unblock":
 		case "retry":
@@ -752,6 +774,11 @@ export async function main(argv, opts = {}) {
 			const err = inputError("invalid-model", "--model is only valid for create, update and dispatch");
 			return { code: 2, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };
 		}
+		const invalid = invalidRoundArgs(cmd, flags);
+		if (invalid) {
+			const err = inputError("invalid-round", invalid);
+			return { code: 2, stdout: asJson ? JSON.stringify(err) + "\n" : "", stderr: asJson ? "" : err.message + "\n" };
+		}
 		const identity = actorIdentity(flags, env);
 		if (["create", "dispatch", "inbox", "ack"].includes(cmd)) {
 			opts.workspace ??= callerWorkspace(env, opts.cwdDefault);
@@ -778,9 +805,9 @@ export async function main(argv, opts = {}) {
 		);
 		if (autoResult) {
 			result.autoDispatch = autoResult;
-			if (autoResult.ok && result.task?.id && autoResult.dispatched?.some((d) => d.taskId === result.task.id)) {
+			if (result.task?.id && (["advance", "continue"].includes(cmd) || autoResult.dispatched?.some((d) => d.taskId === result.task.id))) {
 				try {
-					const shown = showTask(result.task.id, { env, now: Date.now() });
+					const shown = showTask(result.task.id, { env, now });
 					if (shown?.ok) result.task = shown.task;
 				} catch {
 					/* best effort refresh */

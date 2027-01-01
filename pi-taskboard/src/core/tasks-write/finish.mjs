@@ -25,6 +25,7 @@ function finishInner(db, id, token, input, ctx, mode, pending = []) {
 	const versionErr = checkExpectedVersion(found.task, input.expectedVersion ?? ctx.expectedVersion);
 	if (versionErr) return versionErr;
 	const task = found.task;
+	if (task.state === "follow-up") return stateError("invalid-state", "continue the pending round before finishing, or cancel the task");
 	if (mode === "done") {
 		if (task.state === "done" && task.last_token === token) {
 			return { ok: true, idempotent_replay: true, task: decorate(db, task) };

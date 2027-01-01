@@ -47,6 +47,7 @@ export {
 	touchSessionLeases,
 } from "./core/lifecycle.mjs";
 export { flushNotifications, NOTIFY_OUTBOX_DEADLINE_MS } from "./core/notify.mjs";
+export { advanceTask, continueTask } from "./core/tasks-write/rounds.mjs";
 export { reviewTask } from "./core/review.mjs";
 export { resumeTask } from "./core/worker-resume.mjs";
 export { reapExpired, reclaimTask } from "./core/reap.mjs";

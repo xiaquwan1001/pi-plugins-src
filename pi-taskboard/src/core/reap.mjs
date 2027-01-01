@@ -4,6 +4,7 @@ import { openWriteDb } from "../db.mjs";
 import { stateError } from "../errors.mjs";
 import { appendEvent, checkExpectedVersion, decorate, hasMembers, hostName, iso, resolveClock } from "./state.mjs";
 import { freezeWriters, localWriterGone } from "./review.mjs";
+import { roundStatus } from "./rounds.mjs";
 import { runWrite } from "./tx.mjs";
 
 const DEAD_PID_GRACE_MS = 5000;
@@ -21,9 +22,10 @@ function reapLeaseInTx(db, task, lease, { now, host, actor, notifications, reaso
 		db.prepare("SELECT 1 FROM resource_locks WHERE task_id=? LIMIT 1").get(task.id)) {
 		return freezeWriters(db, task, [lease], { now, actor, reason, notifications });
 	}
-	const exhausted = task.attempt >= task.max_attempts;
+	const attempts = roundStatus(db, task).roundAttempt ?? task.attempt;
+	const exhausted = attempts >= task.max_attempts;
 	const state = exhausted ? "blocked" : "todo";
-	const needs = exhausted ? `max-attempts:${task.attempt}` : null;
+	const needs = exhausted ? `max-attempts:${attempts}` : null;
 	db.prepare("DELETE FROM leases WHERE task_id=?").run(task.id);
 	db.prepare(`UPDATE tasks SET state=?, needs=?, queue_reason=?, last_token=NULL,
 		updated_at=?, version=version+1 WHERE id=?`).run(state, needs, exhausted ? null : "lease-expired", iso(now), task.id);

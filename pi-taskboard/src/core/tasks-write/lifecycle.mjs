@@ -34,7 +34,7 @@ export function releaseTask(id, token, opts = {}) {
 			let forced = false;
 			if (leaseAns.error) {
 				if (!force) return leaseAns.error;
-				if (TERMINAL.has(found.task.state) || found.task.state === "new") {
+				if (TERMINAL.has(found.task.state) || ["new", "follow-up"].includes(found.task.state)) {
 					return stateError("invalid-state", `task ${id} is ${found.task.state}, not releasable`);
 				}
 				forced = true;
@@ -102,6 +102,7 @@ export function reopenTask(id, mode, opts = {}) {
 			if (found.error) return found.error;
 			if (found.task.archived_at) return stateError("task-archived", `task ${id} is archived; cannot reopen`);
 			const state = found.task.state;
+			if (state === "follow-up") return stateError("invalid-state", "use continue with the current follow-up event");
 			const force = opts.force === true;
 			if (mode === "unblock" && state !== "blocked") return stateError("invalid-state", `task ${id} is ${state}, not blocked`);
 			if (mode === "retry" && !force && !(state === "failed" || state === "blocked" || state === "cancelled")) {
@@ -119,6 +120,7 @@ export function reopenTask(id, mode, opts = {}) {
 				now,
 				board: found.task.board,
 				taskId: id,
+				attempt: resetAttempt ? 0 : found.task.attempt,
 				event: mode,
 				actor: opts.actor ?? null,
 				...(force && mode === "retry" ? { detail: { forced: true, previousState: state } } : {}),

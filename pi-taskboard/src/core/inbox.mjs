@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { canonPath, sha256Hex } from "pi-plugin-kit";
 import { openWriteDb, withQueryDb, withRead, withTx } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
+import { roundStatus } from "./rounds.mjs";
 import { currentReportRef } from "./report.mjs";
 import { TERMINAL, iso, safeJson } from "./state.mjs";
 import { workspaceSessions } from "./workspace.mjs";
@@ -30,7 +31,7 @@ function taskRows(db, { cwd, sessions }) {
 	const rows = [];
 	const events = db.prepare(`SELECT id,event,attempt,detail FROM events WHERE task_id = ? AND event IN
 		('create','dispatch.reserved','dispatch.spawned','claim','blocked','lease.reaped.blocked','lease.review_required','lease.reviewed','done','failed','cancelled',
-		 'notify.sent','notify.deferred','notify.failed','notify.skipped','notify.unbound','retry','unblock','release') ORDER BY id`);
+		 'notify.sent','notify.deferred','notify.failed','notify.skipped','notify.unbound','retry','unblock','release','advance','continue') ORDER BY id`);
 	// Legacy rows are recovered only by exact session identity or exact task cwd. A board name,
 	// path prefix, neighbouring project or a matching task title is not a workspace relationship.
 	for (const task of db.prepare(`SELECT t.id,t.title,t.cwd,t.state,t.created_by,t.updated_at,t.attempt,t.archived_at,
@@ -62,7 +63,7 @@ function taskRows(db, { cwd, sessions }) {
 				transport = detail.transport;
 			} else if (e.event === "claim") {
 				transport = "claim";
-			} else if (e.event === "retry" || e.event === "unblock" || e.event === "release") {
+			} else if (e.event === "continue" || e.event === "retry" || e.event === "unblock" || e.event === "release") {
 				outcome = delivery = deliverySession = transport = null;
 			} else if (e.event.startsWith("notify.")) {
 				if (e.event === "notify.unbound") {
@@ -71,7 +72,8 @@ function taskRows(db, { cwd, sessions }) {
 				}
 				// A slow send can finish after review + retry reuses an attempt.
 				if (outcome && e.attempt === task.attempt && detail.event === task.state &&
-					(!frozen || detail.reviewEventId === outcome) && e.event !== "notify.unbound") {
+					(!frozen || detail.reviewEventId === outcome) &&
+					(!["follow-up", "todo"].includes(task.state) || detail.followupEventId === outcome) && e.event !== "notify.unbound") {
 					delivery = e.event === "notify.deferred" ? "queued" : e.event.slice(7);
 					deliverySession = typeof detail.target === "string" && detail.target.startsWith("session:") ? detail.target.slice(8) : null;
 				}
@@ -81,7 +83,8 @@ function taskRows(db, { cwd, sessions }) {
 			}
 		}
 		if (!related && !sessions.has(deliverySession)) continue;
-		const review = TERMINAL.has(task.state) || task.state === "blocked" || frozen;
+		const review = TERMINAL.has(task.state) || task.state === "blocked" || task.state === "follow-up" || frozen;
+		const rounds = roundStatus(db, task);
 		// Do not manufacture hundreds of unread results on upgrade. Old untracked closures
 		// are searchable history, except for current notifications and blocked work.
 		const history = !tracked && TERMINAL.has(task.state) && delivery !== "failed" && delivery !== "queued"
@@ -91,7 +94,7 @@ function taskRows(db, { cwd, sessions }) {
 			: task.state === "done" ? task.result_summary : task.queue_reason ?? task.progress_note;
 		rows.push({
 			kind: "task", id: task.id, cwd: task.cwd, title: compact(task.title), state: task.state,
-			attempt: task.attempt, progress: task.progress, summary: compact(summary), updatedAt: task.updated_at,
+			...rounds, attempt: task.attempt, progress: task.progress, summary: compact(summary), updatedAt: task.updated_at,
 			transport, session: report?.session ?? null, dispatchState: task.dispatch_state, delivery,
 			archived: Boolean(task.archived_at), history,
 			...(notifyDelivery ? { notifyDelivery, ...(notifyUnboundReason ? { notifyUnboundReason } : {}) } : {}),
@@ -182,6 +185,10 @@ export function formatInbox(result) {
 		const source = r.transport ? ` ${compact(r.transport, 24)}` : "";
 		lines.push(`${r.updatedAt} ${r.kind} ${compact(r.id)} ${compact(r.state)}${source}${task ? ` a${r.attempt} ${r.progress}%` : ""}${r.dispatchState === "unknown" ? " spawn-unknown" : ""}${notify}${status}`);
 		lines.push(`  ${compact(r.cwd, 512)}${worker} · ${r.title}${r.summary ? ` — ${r.summary}` : ""}`);
+		if (r.followup) {
+			const resume = r.state === "follow-up" ? ` · 待确认：continue ${r.id} --event ${r.followup.eventId}` : "";
+			lines.push(`  round=${r.round}/${r.roundLimit} intent=${r.followup.intent} · ${compact(r.followup.next)}${resume}`);
+		}
 	}
 	if (result.items.some(r => r.state === "review-required")) lines.push("待核销：ack 仅确认已读，不解锁。用 show <任务ID> --json 核对全部写者退出后再 review。");
 	if (result.total > result.offset + result.items.length) lines.push(`下一页：追加 --offset ${result.offset + result.items.length}`);

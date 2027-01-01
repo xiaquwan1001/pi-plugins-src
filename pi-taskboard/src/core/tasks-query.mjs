@@ -15,12 +15,14 @@ import {
 	parseLocksJson,
 	resolveClock,
 } from "./state.mjs";
+import { INTENTS, roundHistory } from "./rounds.mjs";
 import { checkTaskConstraints } from "./constraints.mjs";
 
 export function listTasks(filter = {}, opts = {}) {
 	const env = opts.env ?? process.env;
 	const clock = resolveClock(opts);
 	const now = clock();
+	if (filter.intent !== undefined && !INTENTS.includes(filter.intent)) return inputError("invalid-intent", `intent must be ${INTENTS.join("|")}`);
 	const constraintCache = new Map();
 	return withQueryDb(opts, db => {
 		const result = withRead(db, () => {
@@ -81,6 +83,7 @@ export function listTasks(filter = {}, opts = {}) {
 			sql += ` ORDER BY ${ORDER_SQL}`;
 			const rows = db?.prepare(sql).all(...args) ?? [];
 			let tasks = rows.map((r) => decorate(db, r, { now }));
+			if (filter.intent !== undefined) tasks = tasks.filter(t => t.followup?.intent === filter.intent);
 			if (filter.ready === true) tasks = tasks.filter((t) => t.ready && boardEnabled(db, t.board));
 			let pendingDispatchable = null;
 			if (filter.dispatchable === true) {
@@ -131,7 +134,8 @@ export function showTask(id, opts = {}) {
 					if (member_id) mapped.member_id = member_id;
 					return mapped;
 				});
-			return { ok: true, task, events };
+			const rounds = roundHistory(db, id);
+			return { ok: true, task, events, ...(rounds.length ? { roundHistory: rounds } : {}) };
 		});
 	});
 }

@@ -26,6 +26,7 @@ import {
 	depsOf,
 	hasMembers,
 } from "../state.mjs";
+import { initialRounds, parseRounds } from "../rounds.mjs";
 import { defaults, runWrite } from "../tx.mjs";
 
 function createTaskInner(db, input, ctx) {
@@ -126,6 +127,8 @@ function createTaskInner(db, input, ctx) {
 	const expiresParsed = parseWhen(input.expiresAt ?? input.expires_at, "expires-at");
 	if (expiresParsed.error) return inputError("invalid-expires-at", expiresParsed.error);
 	const expiresAt = expiresParsed.value ?? null;
+	const rounds = parseRounds(input.rounds);
+	if (!rounds) return inputError("invalid-rounds", "rounds must be 1..20");
 	const maxAttemptsRaw = input.maxAttempts === undefined ? 3 : Number(input.maxAttempts);
 	if (!Number.isInteger(maxAttemptsRaw) || maxAttemptsRaw < 1 || maxAttemptsRaw > 20) {
 		return inputError("invalid-max-attempts", "maxAttempts must be 1..20");
@@ -142,6 +145,7 @@ function createTaskInner(db, input, ctx) {
 			const existingNotify = notifyOfTask(db, existing.id);
 			const sameNotify = existingNotify.session === notify.session && existingNotify.label === notify.label;
 			const same =
+				initialRounds(db, existing.id) === rounds &&
 				existing.title === title &&
 				existing.cwd === cwd &&
 				existing.spec === spec &&
@@ -205,6 +209,7 @@ function createTaskInner(db, input, ctx) {
 		actor: createdBy,
 		detail: {
 			originCwd: input.originCwd ?? cwd,
+			...(rounds > 1 ? { rounds } : {}),
 			...(model ? { model } : {}),
 			// --owner can be a display name, not the caller's session ID.
 			...(notify.session && callerSessionId ? { originSessionId: callerSessionId } : {}),

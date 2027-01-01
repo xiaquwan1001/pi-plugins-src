@@ -18,6 +18,7 @@ import { checkTaskConstraints, probeConfigFingerprint } from "./constraints.mjs"
 import { reapExpired } from "./reap.mjs";
 import { freezeWriters } from "./review.mjs";
 import { runWrite } from "./tx.mjs";
+import { formatRound, roundExhausted, roundStatus } from "./rounds.mjs";
 import { reportRefForDispatch } from "./report.mjs";
 import {
 	DEFAULT_TTL_SEC,
@@ -27,6 +28,7 @@ import {
 	boardForCwd,
 	parseTtlSec,
 	parseLocksJson,
+	parseCheckpointsJson,
 	appendEvent,
 	waitingOn,
 	leaseOf,
@@ -288,6 +290,8 @@ export const AUTO_DISPATCH_ACTIONS = Object.freeze([
 	"unblock",
 	"retry",
 	"release",
+	"advance",
+	"continue",
 	"done",
 	"fail",
 	"block",
@@ -298,7 +302,7 @@ export const AUTO_DISPATCH_ACTIONS = Object.freeze([
 
 /**
  * 写操作后按 board 的 auto_dispatch 开关机械补槽：工具扩展与 CLI（尤其 headless worker 的
- * `taskboard done/fail/block` 收口）必须走同一入口，否则「串行依赖链自动接力」只在一侧生效。
+ * `taskboard advance/done/fail/block` 收口）必须走同一入口，否则「串行依赖链自动接力」只在一侧生效。
  * 开关关闭 / 非成功写 / 幂等重放 / 动作不在白名单 ⇒ 返回 null（零副作用、零额外 DB 查询）。
  */
 export async function autoDispatchAfterWrite(input = {}, opts = {}) {
@@ -342,6 +346,16 @@ export function buildWorkerBrief(task, { attempt, workerRef, transport, continua
 	}
 	if (task.spec) lines.push("", String(task.spec));
 	if (task.acceptance) lines.push("", `验收判据：${task.acceptance}`);
+	if (task.round) {
+		lines.push("", "## 分轮推进（不扩大原授权）", formatRound(task));
+		if (task.progress_note && task.progress_note !== task.followup?.summary) lines.push("最近进度：" + task.progress_note);
+		const checkpoints = task.checkpoints ?? parseCheckpointsJson(task.checkpoints_json);
+		if (checkpoints.length) {
+			const json = JSON.stringify(checkpoints);
+			lines.push("检查点：" + (json.length > 4096 ? json.slice(0, 4096) + "…（已截断，完整内容见本任务 show --json）" : json));
+		}
+		lines.push("先核对已有产物和未测项，勿重复已验证的工作。仅按原范围和验收判据推进，不使用历史回报命令。");
+	}
 	if (continuation) {
 		lines.push("", `## 上一会话交接（进度 ${task.progress}%）`, continuation,
 			"", "仍受原任务范围与预算限制。先用下方新绑定 heartbeat 核验归属，成功后再继续；只用本次的回报命令。");
@@ -350,6 +364,8 @@ export function buildWorkerBrief(task, { attempt, workerRef, transport, continua
 		"",
 		`先用 heartbeat 核验绑定，再开工。只用本次派发的 CLI：node ${shellQuote(cliPath)} <动作> --worker ${workerRef} [参数]`,
 		'进度：progress --percent N --note "..."（续租）或 heartbeat',
+		'本轮有成果但整单未完：advance --intent deepen --summary "已做" --evidence "可核实证据" --next "下一步和待测" [--percent 0..99]。intent 选 deepen（需深入）、test（待测）或 continue（待办）。',
+		'仅在本轮工作和子作业已停止、可安全释放锁时 advance；尚有授权轮次则重新排队，否则等派发方确认。成功即停，不自行加轮。保留未决待办和待测，不复制凭据或回报命令。仅会话到线按交接规则处理。',
 		'验收通过：done --gate pass --summary "..." --evidence "..." [--artifact ...]',
 		'失败：fail --error "..."；缺条件：block --needs "..."',
 		"入口不可用或回报失败即停，保留证据，不改用 PATH 中其他版本。",
@@ -695,7 +711,7 @@ function rollbackReservationInTx(db, task, reservation, { now, env, reason, tran
 	db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(task.id);
 	db.prepare("DELETE FROM leases WHERE task_id = ?").run(task.id);
 	const stale = reason === "task-stale";
-	const exhausted = !stale && Number(task.attempt) >= Number(task.max_attempts);
+	const exhausted = !stale && roundExhausted(db, task);
 	const terminal = exhausted;
 	const backoff = Number.isFinite(cooldownMs) ? Math.max(0, cooldownMs) : spawnCooldownMs(env);
 	const queueReason = stale ? "task-stale" : `spawn:${reason}@${now + backoff}`;
@@ -877,7 +893,7 @@ function finalizeFailure(db, env, clock, reservation, classification, { transpor
 		}
 		db.prepare("DELETE FROM resource_locks WHERE task_id = ?").run(task.id);
 		db.prepare("DELETE FROM leases WHERE task_id = ?").run(task.id);
-		const exhausted = reservation.attempt >= Number(task.max_attempts);
+		const exhausted = roundExhausted(db, task);
 		const terminal = classification.retryable === false || exhausted;
 		const message = String(classification.message ?? "spawn failed").slice(0, 1000);
 		const cooldownMs =
@@ -1060,7 +1076,7 @@ function reserveCandidate(db, {
 		const token = crypto.randomBytes(16).toString("hex");
 		const workerRef = newWorkerRef(attempt);
 		const briefPath = workerBriefPath(env, task.id, workerRef);
-		const briefContent = buildWorkerBrief(task, { attempt, workerRef, transport });
+		const briefContent = buildWorkerBrief({ ...task, ...roundStatus(db, task) }, { attempt, workerRef, transport });
 		const changed = db
 			.prepare(
 				"UPDATE tasks SET state = 'reserved', model = ?, attempt = ?, last_token = ?, queue_reason = NULL, version = version + 1, updated_at = ? WHERE id = ? AND state = 'todo' AND version = ?",
@@ -1346,6 +1362,7 @@ export async function dispatchTasks(input = {}, opts = {}) {
 			if (dryRun) {
 				wouldDispatch.push({
 					taskId: task.id,
+					...roundStatus(db, task),
 					attempt: Number(task.attempt) + 1,
 					role: task.role,
 					title: task.title,

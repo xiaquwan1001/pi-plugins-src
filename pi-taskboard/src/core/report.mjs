@@ -38,7 +38,7 @@ function parseDetail(raw) {
 export function currentReportRef(db, taskId) {
 	const row = db.prepare(
 		`SELECT event, attempt, detail FROM events WHERE task_id = ? AND event IN
-		 ('claim','dispatch.spawned','dispatch.handoff','dispatch.resumed','dispatch.reserved','release','retry','unblock') ORDER BY id DESC LIMIT 1`,
+		 ('claim','dispatch.spawned','dispatch.handoff','dispatch.resumed','dispatch.reserved','release','retry','unblock','continue') ORDER BY id DESC LIMIT 1`,
 	).get(taskId);
 	if (row?.event === "dispatch.spawned" || row?.event === "dispatch.handoff" || row?.event === "dispatch.resumed") return reportRefOfRow(row).ref;
 	if (row?.event !== "claim") return null;

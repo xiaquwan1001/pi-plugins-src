@@ -127,6 +127,7 @@ export function flushNotifications(db, { env = process.env, now }, notifications
 			attempt,
 			event: item.event,
 			reviewEventId: item.reviewEventId,
+			intent: item.intent,
 			version: item.task.version,
 			title: item.task.title,
 			workerSession: report?.attempt === attempt ? report.session : null,
@@ -136,6 +137,7 @@ export function flushNotifications(db, { env = process.env, now }, notifications
 		const baseDetail = {
 			id: outcome.id, event: item.event, target: `${outcome.target.kind}:${outcome.target.value}`,
 			...(item.reviewEventId ? { reviewEventId: item.reviewEventId } : {}),
+			...(item.followupEventId ? { followupEventId: item.followupEventId } : {}),
 			...(route ? { handoff: route.departures } : {}),
 		};
 		try {

@@ -59,7 +59,7 @@ function mapNotifyFailureReason(reason) {
 }
 
 /** 单次 best-effort，稳定 id 由任务版次决定。 */
-export function sendTaskNotification({ env, taskId, attempt, event, reviewEventId, version, title, workerSession, session, label, skipReason, runFn, timeoutMs }) {
+export function sendTaskNotification({ env, taskId, attempt, event, reviewEventId, intent, version, title, workerSession, session, label, skipReason, runFn, timeoutMs }) {
 	const id = `taskboard:${taskId}:${attempt}:${event}:v${version}`;
 	const target = session ? { kind: "session", value: session } : { kind: "label", value: label };
 	if (skipReason) return { ok: false, skipped: true, reason: skipReason, id, target };
@@ -74,9 +74,10 @@ export function sendTaskNotification({ env, taskId, attempt, event, reviewEventI
 	}
 	const r = dispatchCompletionNotification({
 		id, source: "taskboard", target: session ? { sessionId: session } : { label },
-		goal: title, status: reviewEventId ? `review-required (event ${reviewEventId})` : event === "blocked" ? "blocking" : event,
-		// Inspect the hold, not an expired (possibly still running) worker.
-		sessionId: reviewEventId ? null : workerSession, taskId,
+		goal: title, status: reviewEventId ? `review-required (event ${reviewEventId})`
+			: intent ? `${event} (${intent})` : event === "blocked" ? "blocking" : event,
+		// Inspect the hold, not a previous writer.
+		sessionId: reviewEventId || intent ? null : workerSession, taskId,
 	}, { env, bin: mailboxBin(env), timeoutMs: taskboardMailboxTimeoutMs(env, timeoutMs), runFn });
 	const text = r.text;
 	if (r.ok) {

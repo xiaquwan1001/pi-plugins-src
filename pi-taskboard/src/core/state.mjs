@@ -10,10 +10,11 @@ import { sha256Hex } from "pi-plugin-kit";
 import { inputError, retiredMembers, stateError } from "../errors.mjs";
 import { parseNotifyInput } from "../mailbox.mjs";
 import { nextMarkerDir, realCwd } from "../paths.mjs";
+import { roundStatus } from "./rounds.mjs";
 import { currentReportRef } from "./report.mjs";
 import { WorkerBinding } from "./worker-binding.mjs";
 
-export const STATES = ["new", "todo", "reserved", "doing", "review-required", "blocked", "done", "failed", "cancelled"];
+export const STATES = ["new", "todo", "reserved", "doing", "follow-up", "review-required", "blocked", "done", "failed", "cancelled"];
 export const TERMINAL = new Set(["done", "failed", "cancelled"]);
 export const ROLES = ["worker", "researcher", "reviewer"];
 export const LEVELS = ["p0", "p1", "p2", "p3"];
@@ -351,7 +352,7 @@ export function latestReview(db, taskId) {
 
 export function decorate(db, row, { withToken = false, now = Date.now() } = {}) {
 	if (!row) return undefined;
-	const t = { ...row };
+	const t = { ...row, ...roundStatus(db, row) };
 	const flags = timelinessOf(row, now);
 	t.level = t.level ?? DEFAULT_LEVEL;
 	t.archived = Boolean(row.archived_at);

@@ -31,7 +31,7 @@ export function updateTask(id, input = {}, opts = {}) {
 			const args = [];
 			const changed = {};
 			if (input.model !== undefined) {
-				if (!["new", "todo", "blocked", "failed"].includes(found.task.state)) {
+				if (!["new", "todo", "follow-up", "blocked", "failed"].includes(found.task.state)) {
 					return stateError("invalid-state", "model can only change before a dispatch or retry");
 				}
 				if (input.model !== "none" && !parseKickoffModel(input.model)) {

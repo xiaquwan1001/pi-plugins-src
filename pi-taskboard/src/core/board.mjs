@@ -23,6 +23,7 @@ import {
 	resolveClock,
 	parseSpawnCooldown,
 } from "./state.mjs";
+import { roundStatus } from "./rounds.mjs";
 import { isPiNativePointerTarget } from "../pointer.mjs";
 import { isBoardQuery } from "./actions.mjs";
 import { refreshPointers } from "./tx.mjs";
@@ -189,6 +190,7 @@ export function brief(opts = {}) {
 			const readyCount = readyRows.length;
 			const overdue = active.filter((r) => notTerminal(r) && r.due_at && r.due_at <= nowIso);
 			const stale = active.filter((r) => notTerminal(r) && r.expires_at && r.expires_at <= nowIso);
+			const rounds = new Map(active.filter(notTerminal).map(r => [r.id, roundStatus(db, r)]));
 			const blockedRows = active.filter((r) => r.state === "blocked");
 			const queued = [];
 			for (const r of active) {
@@ -206,9 +208,10 @@ export function brief(opts = {}) {
 			const parts = [...STATES, "expired"].filter((s) => counts[s]).map((s) => `${s}=${counts[s]}`);
 			const total = active.length;
 			const nextTask = readyRows[0];
+			const intent = rounds.get(nextTask?.id)?.followup?.intent;
 			const line =
 				`taskboard total=${total}${parts.length ? ` ${parts.join(" ")}` : ""} ready=${readyCount}` +
-				`${nextTask ? ` next=${nextTask.id}` : ""}` +
+				`${nextTask ? ` next=${nextTask.id}` : ""}${intent ? ` intent=${intent}` : ""}` +
 				` overdue=${overdue.length} stale=${stale.length} blocked=${blockedRows.length} queued=${queued.length} archived=${archived}`;
 			return {
 				ok: true,
@@ -219,6 +222,7 @@ export function brief(opts = {}) {
 				next: nextTask
 					? {
 							id: nextTask.id,
+							...rounds.get(nextTask.id),
 							title: nextTask.title,
 							level: nextTask.level,
 							priority: nextTask.priority,
@@ -235,6 +239,7 @@ export function brief(opts = {}) {
 					.map((r) => {
 						const entry = {
 							id: r.id,
+							...rounds.get(r.id),
 							state: r.state,
 							title: r.title,
 							level: r.level ?? DEFAULT_LEVEL,

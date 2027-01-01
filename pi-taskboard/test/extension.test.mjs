@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import taskboardExtension from "../extensions/pi-taskboard.ts";
 import { main as cliMain } from "../src/cli.mjs";
-import { tempBoard } from "./helpers.mjs";
+import { tempBoard, writeFakeMailbox } from "./helpers.mjs";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -28,6 +28,8 @@ const EXPECTED_ACTIONS = [
 	"heartbeat",
 	"progress",
 	"note",
+	"advance",
+	"continue",
 	"done",
 	"fail",
 	"block",
@@ -60,6 +62,7 @@ const EXPECTED_PARAMETERS = [
 	"autoDispatch",
 	"board",
 	"capacity",
+	"checkpoints",
 	"constraints",
 	"cwd",
 	"depAction",
@@ -76,11 +79,13 @@ const EXPECTED_PARAMETERS = [
 	"error",
 	"event",
 	"evidence",
+	"expectedVersion",
 	"expiresAt",
 	"file",
 	"force",
 	"gate",
 	"id",
+	"intent",
 	"keep",
 	"key",
 	"level",
@@ -91,6 +96,7 @@ const EXPECTED_PARAMETERS = [
 	"mode",
 	"model",
 	"needs",
+	"next",
 	"note",
 	"notifyLabel",
 	"notifySession",
@@ -109,6 +115,7 @@ const EXPECTED_PARAMETERS = [
 	"resource",
 	"resourceAction",
 	"role",
+	"rounds",
 	"scopeDir",
 	"spec",
 	"specFile",
@@ -268,6 +275,35 @@ test("tool create and /board inbox use the host workspace even if process.cwd() 
 	await mock.commands.find(c => c.name === "board").handler("inbox", ctx);
 	assert.equal(notices[0], inbox.content[0].text);
 	assert.equal((await run({ action: "ack" })).isError, true);
+});
+
+test("tool and /board share the round budget, follow-up event and continuation", async t => {
+	const g = tempBoard();
+	t.after(g.cleanup);
+	writeFakeMailbox(g);
+	for (const key of ["PI_CODING_AGENT_DIR", "PI_TASKBOARD_STATE", "PI_MAILBOX_DIR", "PI_TASKBOARD_WORKER", "PI_TASKBOARD_MAILBOX_BIN", "FAKE_MAILBOX_LOG", "FAKE_MAILBOX_CFG", ...CHILD_ENV_MARKERS]) {
+		const old = process.env[key];
+		t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+		if (g.env[key] && !CHILD_ENV_MARKERS.includes(key)) process.env[key] = g.env[key];
+		else delete process.env[key];
+	}
+	const mock = loadedExtension();
+	const notices = [];
+	const ctx = { cwd: g.cwd, sessionManager: { getSessionId: () => "owner" }, ui: { notify: text => notices.push(text) } };
+	const run = args => mock.tools[0].execute("id", args, undefined, undefined, ctx);
+	const { id } = (await run({ action: "create", title: "round", rounds: 2 })).details.task;
+	const step = { action: "advance", id, intent: "test", summary: "patch", evidence: ["src:12"], next: "run tests" };
+	const first = (await run({ action: "claim", id })).details;
+	assert.equal((await run({ ...step, token: first.token, rounds: 3 })).isError, true);
+	assert.equal((await run({ ...step, token: first.token })).details.task.round, 2);
+	const second = (await run({ action: "claim", id })).details;
+	assert.match((await run({ ...step, token: second.token })).content[0].text, /state=follow-up/);
+	const list = await run({ action: "list", intent: "test", state: "follow-up" });
+	assert.match(list.content[0].text, /intent:test/);
+	const event = list.details.tasks[0].followup.eventId;
+	await mock.commands.find(c => c.name === "board").handler("show " + id, ctx);
+	assert.ok(notices[0].includes("continue " + id + " --event " + event));
+	assert.equal((await run({ action: "continue", id, event })).details.task.round, 3);
 });
 
 test("child-process sessions register no tool, command or hook (inChildProcess early return)", () => {

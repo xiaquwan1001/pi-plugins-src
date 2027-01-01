@@ -7,6 +7,7 @@ import { canonPath, procStart } from "pi-plugin-kit";
 import { openWriteDb } from "../db.mjs";
 import { inputError, stateError } from "../errors.mjs";
 import { appendEvent, boardEnabled, decorate, hasMembers, hostName, iso, latestReview, parseCheckpointsJson, resolveClock } from "./state.mjs";
+import { roundStatus } from "./rounds.mjs";
 import { runWrite } from "./tx.mjs";
 import { localWriterGone } from "./review.mjs";
 import { newWorkerRef, sessionFileMatches, workerBriefPath } from "./worker-binding.mjs";
@@ -163,7 +164,7 @@ export function resumeTask(id, input = {}, opts = {}) {
 			const checkpoints = parseCheckpointsJson(task.checkpoints_json);
 			const checkpointText = checkpoints.length ? `；检查点：${checkpoints.map(c => `${c.id}=${c.status}`).join(", ")}` : "";
 			const continuation = `原会话因 pid-gone 冻结后显式续接（事件 ${eventId}）。当前进度 ${task.progress}%${checkpointText}。先核对断流前的工具调用与落盘副作用，不要重放未确认的操作。`;
-			const brief = buildWorkerBrief(task, { attempt, workerRef, transport: "headless", continuation });
+			const brief = buildWorkerBrief({ ...task, ...roundStatus(db, task) }, { attempt, workerRef, transport: "headless", continuation });
 			try {
 				writeBriefFile(briefPath, brief);
 			} catch (error) {

@@ -8,6 +8,7 @@ import { Type } from "typebox";
 
 import * as coreRaw from "../src/core.mjs";
 import * as cliRaw from "../src/cli.mjs";
+import { invalidRoundArgs } from "../src/core/rounds.mjs";
 import { isBoardQuery } from "../src/core/actions.mjs";
 import { hasMemberInput, retiredMembers } from "../src/errors.mjs";
 import { workspaceInbox, formatInbox } from "../src/core/inbox.mjs";
@@ -55,14 +56,14 @@ export default function (pi: ExtensionAPI) {
 		name: "taskboard",
 		label: "Taskboard",
 		description:
-			"Task queue + dispatcher: fenced leases, deps, locks, levels and archive. inbox: outgoing tasks and peer replies in this workspace; ack a reviewed receipt. " +
-			"claim stays manual fallback. Actions: create/list/inbox/ack/show/report/update/dispatch/claim/heartbeat/progress/note/done/fail/block/release/promote/unblock/retry/cancel/resume/dep/resource/probe/check/config/rotate/index/brief/reap. " +
+			"Task queue. advance: close a round with intent, summary, evidence, next; requeue within budget, else follow-up. continue: authorize more. " +
+			"Actions: create/list/inbox/ack/show/report/update/dispatch/claim/heartbeat/progress/note/advance/continue/done/fail/block/release/promote/unblock/retry/cancel/resume/dep/resource/probe/check/config/rotate/index/brief/reap. " +
 			"Help: `taskboard --help` / `/board`.",
 		// 延迟暴露：不常驻申明完整 schema；tool_search/codemode 可按需发现与调用（完整动词/参数契约保留在 parameters 里）。
 		exposure: "deferred",
 		namespace: {
 			name: "taskboard",
-			description: "机械任务领取栏：inbox 查本工作区派出任务与 peer 回报，ack 确认；完整动词见 taskboard --help / /board",
+			description: "机械任务领取栏：advance 分轮推进，inbox 查原工作区任务与 peer 回报，ack 确认；见 taskboard --help / /board",
 		},
 		parameters: Type.Object({
 			action: Type.Union([
@@ -76,6 +77,8 @@ export default function (pi: ExtensionAPI) {
 				Type.Literal("heartbeat"),
 				Type.Literal("progress"),
 				Type.Literal("note"),
+				Type.Literal("advance"),
+				Type.Literal("continue"),
 				Type.Literal("done"),
 				Type.Literal("fail"),
 				Type.Literal("block"),
@@ -109,7 +112,7 @@ export default function (pi: ExtensionAPI) {
 					description: "create/update: acceptance criteria (executable command/expected result or verifiable pointer, ≤4KiB); required before done --gate pass",
 				}),
 			),
-			model: Type.Optional(Type.String({ description: "create/update/dispatch: pin exact provider/model for headless or peer kickoff. dispatch skips conflicting tasks; update: none clears." })),
+			model: Type.Optional(Type.String({ description: "create/update/dispatch: exact provider/model for headless/peer; dispatch skips conflicts; update: none clears." })),
 			role: Type.Optional(Type.String({ description: "worker | researcher | reviewer" })),
 			deps: Type.Optional(Type.Array(Type.String(), { description: "create: task ids this task waits for" })),
 			locks: Type.Optional(Type.Array(Type.String(), { description: "create: resource locks key[:amount]" })),
@@ -123,7 +126,7 @@ export default function (pi: ExtensionAPI) {
 			level: Type.Optional(Type.String({ description: "Task level: p0 | p1 | p2 | p3 (default p2)" })),
 			dueAt: Type.Optional(Type.String({ description: "create/update: due time ISO 8601 or YYYY-MM-DD (or 'none' to clear)" })),
 			expiresAt: Type.Optional(
-				Type.String({ description: "create/update: stale-after time ISO 8601 or YYYY-MM-DD (expired/stale tasks are skipped by claim; 'none' clears)" }),
+				Type.String({ description: "create/update: stale after ISO date; none clears" }),
 			),
 			archived: Type.Optional(Type.Boolean({ description: "list: include rotated/archived tasks" })),
 			due: Type.Optional(Type.Boolean({ description: "list: only overdue (due_at <= now) non-terminal tasks" })),
@@ -137,6 +140,11 @@ export default function (pi: ExtensionAPI) {
 			draft: Type.Optional(Type.Boolean({ description: "create: save as new without auto-dispatch" })),
 			key: Type.Optional(Type.String({ description: "create: idempotency key" })),
 			maxAttempts: Type.Optional(Type.Number()),
+			rounds: Type.Optional(Type.Integer({ description: "create/continue: grant 1..20 rounds (default 1)" })),
+			intent: Type.Optional(Type.String({ description: "advance/list: continue | test | deepen" })),
+			next: Type.Optional(Type.String({ description: "advance: next work + pending tests" })),
+			expectedVersion: Type.Optional(Type.Integer({ description: "progress/note/advance/continue/done/fail/block/release: task.version" })),
+			checkpoints: Type.Optional(Type.String({ description: "progress/advance: JSON array" })),
 			notifySession: Type.Optional(
 				Type.String({ description: "create/done/fail/block/cancel: mailbox sessionId to notify on terminal/blocked (mailbox-send --session-id)" }),
 			),
@@ -145,7 +153,7 @@ export default function (pi: ExtensionAPI) {
 			),
 			ttl: Type.Optional(Type.String({ description: "claim/heartbeat: lease ttl like 30m / 2h / 90s" })),
 			token: Type.Optional(Type.String({ description: "Lease token returned by claim" })),
-			force: Type.Optional(Type.Boolean({ description: "force override: claim on doing = takeover/reissue token; done/fail without token; release/retry non-terminal; claim skips stale/capacity/constraints" })),
+			force: Type.Optional(Type.Boolean({ description: "claim: takeover or skip stale/capacity/constraints; done/fail/release/retry: override; never advance/continue" })),
 			gate: Type.Optional(Type.String({ description: "done: pass | fail | unverified (default unverified; pass requires acceptance + evidence + summary)" })),
 			summary: Type.Optional(Type.String()),
 			evidence: Type.Optional(Type.Array(Type.String())),
@@ -171,7 +179,7 @@ export default function (pi: ExtensionAPI) {
 			dryRun: Type.Optional(Type.Boolean({ description: "dispatch: preview; may run probes, no spawn" })),
 			wait: Type.Optional(Type.Number({ description: "claim: poll seconds when no ready task" })),
 			pick: Type.Optional(Type.Number({ description: "report: Nth formal report from the end" })),
-			event: Type.Optional(Type.Number({ description: "resume: freeze event id from show task.review.eventId" })),
+			event: Type.Optional(Type.Number({ description: "resume: review.eventId; continue: followup.eventId" })),
 			maxBytes: Type.Optional(Type.Number({ description: "report: maximum report UTF-8 bytes (0 = unlimited)" })),
 			strict: Type.Optional(Type.Boolean({ description: "report: reject length/stale reports" })),
 			allowDegraded: Type.Optional(Type.Boolean({ description: "report: allow non-stop text when no formal report exists" })),
@@ -188,8 +196,10 @@ export default function (pi: ExtensionAPI) {
 			if (params.model !== undefined && !["create", "update", "dispatch"].includes(params.action)) {
 				return toolResult("model is only valid for create, update and dispatch", { ok: false, reason: "invalid-model" }, true);
 			}
+			const invalid = invalidRoundArgs(params.action, params);
+			if (invalid) return toolResult(invalid, { ok: false, reason: "invalid-round" }, true);
 			const draft = params.action === "create" && params.draft === true;
-			if (identity.sessionId && !draft && params.action !== "ack" && !isBoardQuery(params.action, params)) {
+			if (identity.sessionId && !draft && !["ack", "advance", "continue"].includes(params.action) && !isBoardQuery(params.action, params)) {
 				try {
 					core.touchSessionLeases(identity.sessionId, { env, identity });
 				} catch {
@@ -229,6 +239,7 @@ export default function (pi: ExtensionAPI) {
 								draft,
 								key: params.key,
 								maxAttempts: params.maxAttempts,
+								rounds: params.rounds,
 								notifySession: params.notifySession,
 								notifyLabel: params.notifyLabel,
 								pid: identity.pid,
@@ -244,6 +255,7 @@ export default function (pi: ExtensionAPI) {
 								board: params.board,
 								cwd: params.board ? undefined : (params.cwd ?? identity.cwd),
 								state: params.state,
+								intent: params.intent,
 								role: params.role,
 								level: params.level,
 								ready: params.ready === true,
@@ -350,7 +362,13 @@ export default function (pi: ExtensionAPI) {
 						break;
 					case "progress":
 					case "note":
-						result = core.progressTask(params.id, params.token, { percent: params.percent, note: params.note }, { env });
+						result = core.progressTask(params.id, params.token, { percent: params.percent, note: params.note, checkpoints: params.checkpoints, expectedVersion: params.expectedVersion }, { env });
+						break;
+					case "advance":
+						result = core.advanceTask(params.id, params.token, params, { env });
+						break;
+					case "continue":
+						result = core.continueTask(params.id, { ...params, eventId: params.event, actor: identity.owner }, { env, sessionId: identity.sessionId });
 						break;
 					case "done":
 						result = core.completeTask(
@@ -358,6 +376,7 @@ export default function (pi: ExtensionAPI) {
 							params.token,
 							{
 								gate: params.gate,
+								expectedVersion: params.expectedVersion,
 								summary: params.summary,
 								evidence: params.evidence,
 								artifacts: params.artifacts,
@@ -375,6 +394,7 @@ export default function (pi: ExtensionAPI) {
 							params.token,
 							{
 								error: params.error ?? params.summary,
+								expectedVersion: params.expectedVersion,
 								notifySession: params.notifySession,
 								notifyLabel: params.notifyLabel,
 								force: params.force === true,
@@ -387,12 +407,12 @@ export default function (pi: ExtensionAPI) {
 						result = core.blockTask(
 							params.id,
 							params.token,
-							{ needs: params.needs, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
+							{ needs: params.needs, expectedVersion: params.expectedVersion, notifySession: params.notifySession, notifyLabel: params.notifyLabel },
 							{ env },
 						);
 						break;
 					case "release":
-						result = core.releaseTask(params.id, params.token, { env, force: params.force === true, actor: identity.owner });
+						result = core.releaseTask(params.id, params.token, { env, expectedVersion: params.expectedVersion, force: params.force === true, actor: identity.owner });
 						break;
 					case "promote":
 						result = core.promoteTask(params.id, { env, actor: identity.owner });
@@ -474,7 +494,7 @@ export default function (pi: ExtensionAPI) {
 				}, { env });
 				if (autoResult) {
 					result.autoDispatch = autoResult;
-					if (autoResult.ok && result.task?.id && autoResult.dispatched?.some((d: any) => d.taskId === result.task.id)) {
+					if (result.task?.id && (["advance", "continue"].includes(params.action) || autoResult.dispatched?.some((d: any) => d.taskId === result.task.id))) {
 						try {
 							const shown = core.showTask(result.task.id, { env, now: Date.now() });
 							if (shown?.ok) result.task = shown.task;
@@ -491,7 +511,7 @@ export default function (pi: ExtensionAPI) {
 				else if (params.action === "list") text = core.formatListText(result);
 				else if (params.action === "inbox" || params.action === "ack") text = formatInbox(result);
 				else if (params.action === "show") text = core.formatShowText(result);
-				else if (["done", "fail"].includes(params.action)) text = core.formatResultText(result);
+				else if (["advance", "done", "fail"].includes(params.action)) text = core.formatResultText(result);
 				else if (params.action === "dispatch") text = core.formatDispatchText(result);
 				else if (params.action === "report") text = result.text ?? JSON.stringify(result);
 				else if (params.action === "brief") text = result.line;
@@ -529,7 +549,7 @@ export default function (pi: ExtensionAPI) {
 			const tokens = parseCommandArgs(String(args ?? ""));
 			const argv = tokens.length ? tokens : ["list"];
 			const result = await cli.main(argv, {
-				env: ["create", "dispatch", "report", "resume"].includes(argv[0])
+				env: ["create", "dispatch", "report", "resume", "continue"].includes(argv[0])
 					? { ...process.env, PI_SESSION_ID: identity.sessionId ?? "", PI_SESSION_FILE: identity.sessionFile ?? "" }
 					: process.env,
 				cwdDefault: identity.cwd, workspace: canonPath(identity.cwd),

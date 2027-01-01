@@ -83,6 +83,7 @@ test("active, expired and frozen v11 slots retain locks, capacity and history al
 		board.progressTask(id, "secret-active", { percent: 50 }, opts), board.updateTask(id, { title: "changed" }, opts),
 		board.releaseTask(id, null, force), board.cancelTask(id, { force: true }, opts),
 		board.completeTask(id, null, { force: true }, opts), board.reopenTask(id, "retry", force),
+		board.advanceTask(id, "secret-active", {}, opts), board.continueTask(id, { eventId }, opts),
 		board.reclaimTask(id, { ...opts, expectedVersion: 0 }),
 		board.reviewTask(frozen.id, { actor: "operator", eventId, evidence: "exit" }, opts),
 	]) assert.equal(result.reason, "members-retired");

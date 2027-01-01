@@ -14,6 +14,7 @@ import path from "node:path";
 import { agentDir, writeFileAtomic } from "pi-plugin-kit";
 
 import { openWriteDb, openQueryDb } from "./db.mjs";
+import { roundStatus } from "./core/rounds.mjs";
 import { isBoardQuery } from "./core/actions.mjs";
 import { ensureStateRoot, stateRoot } from "./paths.mjs";
 
@@ -94,7 +95,7 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 		levelRank(a.level) - levelRank(b.level) ||
 		Number(a.seq) - Number(b.seq);
 
-	const doing = active.filter((r) => ["reserved", "doing", "review-required", "blocked"].includes(r.state)).sort(sortKey);
+	const doing = active.filter((r) => ["reserved", "doing", "follow-up", "review-required", "blocked"].includes(r.state)).sort(sortKey);
 	const ready = active.filter(readyOf).sort(sortKey);
 	const blocked = active.filter((r) => r.state === "blocked");
 	const overdue = active.filter(overdueOf).sort(sortKey);
@@ -132,25 +133,29 @@ export function renderPointerBlock(db, { now = Date.now(), board = null, recent 
 	if (levelText) lines.push(`- 等级（未终态）：${levelText}`);
 	lines.push("");
 
+	const roundNote = row => {
+		const { followup } = roundStatus(db, row);
+		return followup ? ` · ${followup.intent}: ${oneLine(followup.next, 80)}` : "";
+	};
 	lines.push("## 待领取（ready，按 priority/level/seq）");
 	if (!ready.length) lines.push("- （无）");
 	for (const r of ready) {
 		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
 		const acc = String(r.acceptance ?? "").trim() ? ` · 验收=${oneLine(r.acceptance, 80)}` : " · 验收=【缺】";
 		lines.push(
-			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${oneLine(r.title, 100)}${memberSuffix(r.id)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${note}`,
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${oneLine(r.title, 100)}${memberSuffix(r.id)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${note}${roundNote(r)}`,
 		);
 	}
 	lines.push("");
 
-	lines.push("## 进行中 / 阻塞");
+	lines.push("## 进行中 / 阻塞 / 待确认");
 	if (!doing.length) lines.push("- （无）");
 	for (const r of doing) {
 		const needs = r.state === "blocked" && r.needs ? ` · needs=${oneLine(r.needs, 80)}` : "";
 		const note = r.progress_note ? ` — ${oneLine(r.progress_note, 80)}` : "";
 		const acc = String(r.acceptance ?? "").trim() ? ` · 验收=${oneLine(r.acceptance, 80)}` : " · 验收=【缺】";
 		lines.push(
-			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${r.state} ${Number(r.progress ?? 0)}% ${oneLine(r.title, 100)}${memberSuffix(r.id)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${needs}${note}`,
+			`- ${r.id} [${r.level ?? "p2"}｜P${r.priority}] ${r.state} ${Number(r.progress ?? 0)}% ${oneLine(r.title, 100)}${memberSuffix(r.id)}${r.due_at ? ` · due=${r.due_at}` : ""}${r.expires_at ? ` · expires=${r.expires_at}` : ""}${acc}${needs}${note}${roundNote(r)}`,
 		);
 	}
 	lines.push("");

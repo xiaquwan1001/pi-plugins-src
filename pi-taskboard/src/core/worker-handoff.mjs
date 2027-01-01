@@ -5,6 +5,7 @@ import { inChildProcess, procStart } from "pi-plugin-kit";
 import { dbFile } from "../paths.mjs";
 import { openWriteDb } from "../db.mjs";
 import { appendEvent, hostName, iso, requireLease } from "./state.mjs";
+import { roundStatus } from "./rounds.mjs";
 import { runWrite } from "./tx.mjs";
 import { WorkerBinding, newWorkerRef, workerBriefPath } from "./worker-binding.mjs";
 import { buildWorkerBrief, spawnHeadless, writeBriefFile } from "./dispatch.mjs";
@@ -51,7 +52,7 @@ async function transfer(source, { brief, model, signal }, env, clock) {
 		const workerRef = newWorkerRef(attempt);
 		const briefPath = workerBriefPath(env, id, workerRef);
 		// Rebuild the assignment from the board, never concatenate the chain of old briefs.
-		writeBriefFile(briefPath, buildWorkerBrief(task, { attempt, workerRef, transport: "headless", continuation: brief }));
+		writeBriefFile(briefPath, buildWorkerBrief({ ...task, ...roundStatus(db, task) }, { attempt, workerRef, transport: "headless", continuation: brief }));
 		child = await spawnHeadless({ task, briefPath, attempt, workerRef, env, replacement: { ...model, at } });
 		if (child.kind !== "success") return refused(child.reasonCode);
 		const { runId, workerPid, workerProcStart, logPath } = child;
