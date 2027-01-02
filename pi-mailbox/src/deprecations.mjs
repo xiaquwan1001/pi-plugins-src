@@ -53,6 +53,15 @@ export const DEPRECATIONS = [
 		trigger: { file: "src/gc.ts", needle: 'warnDeprecated("format:delivering-without-pid")' },
 	},
 	{
+		id: "format:legacy-auto-delivery",
+		kind: "file-format",
+		since: "0.22.2",
+		removeIn: "1.0.0",
+		replace: "停用旧 Auto 写方，清点交接件；普通重试复用稳定的 id",
+		impact: "普通件不再合并或按 dedupeKey 判重；from=pi-auto 且 kind=handoff 的件在认领时隔离，不再注入。",
+		trigger: { file: "src/delivery/drain.ts", needle: 'warnDeprecated("format:legacy-auto-delivery")' },
+	},
+	{
 		id: "export:pi-mailbox-index-legacy-names",
 		kind: "export",
 		since: "0.10.4",

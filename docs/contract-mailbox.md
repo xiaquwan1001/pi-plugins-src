@@ -439,6 +439,7 @@ Hub 端点和授权由 `pi-hub-client` 解析；不跟随重定向、不在鉴�
 | `env:PI_MAILBOX_INSTANCE_GUARD=0` | 读方语义 10 的 kill switch | 0.10.4 | 1.0.0 | 不设（默认校验） |
 | `cli:--no-pin` | §2 写方实例指纹的逃生口 | 0.10.4 | 1.0.0 | 不给（默认 `--pin`） |
 | `format:delivering-without-pid` | §2/§6 旧认领名兼容读 | 0.10.4 | 1.0.0 | `x.json.<pid>.delivering` |
+| `format:legacy-auto-delivery` | 旧 Auto 合并、键判重与交接处理 | 0.22.2 | 1.0.0 | 停用旧 Auto 写方，清点旧交接件，普通重试复用稳定的 `id` |
 | `export:pi-mailbox-index-legacy-names` | `index.ts` 老导出名 re-export | 0.10.4 | 1.0.0 | `pi-mailbox/contract` |
 
 口径（三条，缺一条就不算登记）：

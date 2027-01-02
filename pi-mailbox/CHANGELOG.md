@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.2 — 2027-01-02
+
+- **不兼容预告**：`format:legacy-auto-delivery` 计划于 1.0.0 移除。当前仍合并旧 Auto 消息、按 `dedupeKey` 判重并保留原交接处理。命中旧来源时每进程提示一次，不打印消息内容。
+- 请停用旧 Auto 写方，清点旧交接件；普通重试复用稳定的 `id`。升级后普通件独立投递，`from: "pi-auto"` 且 `kind: "handoff"` 的件在认领时隔离，不再注入。
+
 ## 0.22.1 — 2027-01-01
 
 - `extensions/presence-writer.ts` 直接维护在线名册，不再依赖 `pi-session-registry`。投递与名册仍由两个入口分别加载；名册 v2、心跳、清扫、旧开关、日志路径与按实例清理行为不变。

@@ -92,6 +92,7 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `env:PI_MAILBOX_INSTANCE_GUARD=0` | 关掉收件实例校验的 kill switch | 0.10.4 | 1.0.0 | 不用设（默认就校验） | 该 env 失效：重新按 `pid`+`sessionId`+`labels` 扣件，`/new` 之前写进 inbox 的旧件不再投给新实例 |
 | `cli:--no-pin` | `mailbox-send` 不盖收件实例指纹的逃生口 | 0.10.4 | 1.0.0 | 不给（默认 `--pin`） | 靠它广播的脚本退化成「只发给发件时名册里那个实例」，目标换过实例就收不到（`--pin` 下这类件会被扣成 `.wrong-recipient`） |
 | `format:delivering-without-pid` | 兼容读旧认领名 `x.json.delivering` | 0.10.4 | 1.0.0 | 新写方写 `x.json.<pid>.delivering` | 仍在跑旧版写方（≤0.10.2）留在 inbox 里的旧名文件不再被回收：既不投递也不清走，只能人工删 |
+| `format:legacy-auto-delivery` | 旧 Auto 合并、键判重与交接处理 | 0.22.2 | 1.0.0 | 停用旧 Auto 写方，清点旧交接件；普通重试复用稳定的 `id` | 普通件按条投递，不再按 `dedupeKey` 判重；同时带 `from: "pi-auto"` 和 `kind: "handoff"` 的件认领时隔离，不再注入 |
 | `export:pi-mailbox-index-legacy-names` | `index.ts` 对 0.6.x 老导出名的 re-export | 0.10.4 | 1.0.0 | 从 `pi-mailbox/contract` 导入 | 按老名 `import { planDelivery } from "pi-mailbox"` 的脚本运行时报 `SyntaxError`（ESM 取不到导出名） |
 
 ## 同批合并
