@@ -11,6 +11,7 @@ import { isStaleContextError } from "pi-session-inject";
 
 import { collectInboxGarbage } from "../gc.ts";
 import { collectPendingGarbage } from "./pending.ts";
+import { warnDeprecated } from "../deprecations.mjs";
 import { logLine } from "../log.mjs";
 import { mailboxRoot } from "../paths.mjs";
 import {
@@ -164,6 +165,7 @@ function claimOne(name: string, ctx: ClaimContext): ClaimOutcome {
 		return { kind: "skip" };
 	}
 	claimedByFile.set(name, claimed);
+	if (message.from === "pi-auto") warnDeprecated("format:legacy-auto-delivery");
 	// 收件实例校验（2026-12-11 L1）：这条件是不是给本会话实例的。**比过期更早判** ——
 	// 不是给我的件，谈过期没有意义（旧实例的件可能永不过期，`mailbox-send` 从不写 expiresAt）。
 	// 缺 `to*` 字段 = 旧写方形 ⇒ undefined ⇒ 照投（零回归）。

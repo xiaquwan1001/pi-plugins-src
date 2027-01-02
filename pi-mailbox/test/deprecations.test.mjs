@@ -8,7 +8,7 @@
 //      两条线上触发点（旧 env 别名 / 旧 .delivering 名）命中时**真的**翻成已警告状态。
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,7 +23,35 @@ import {
 	warnDeprecated,
 } from "../src/deprecations.mjs";
 import { mailboxRoot } from "../src/paths.mjs";
+import { drainInbox } from "../src/delivery/drain.ts";
 import { collectInboxGarbage, DELIVERING_STALE_MS } from "../src/gc.ts";
+
+test("旧 Auto 来源提示不含消息，普通件逐条投递，旧交接隔离", (t) => {
+	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-notice-"));
+	t.after(() => { resetDeprecationWarnings(); rmSync(root, { recursive: true, force: true }); });
+	resetDeprecationWarnings();
+	const inboxDir = join(root, "inbox", "1234"), lines = [], sent = [];
+	mkdirSync(inboxDir, { recursive: true });
+	t.mock.method(process.stderr, "write", line => { lines.push(String(line)); return true; });
+	const seed = (name, from) => writeFileSync(join(inboxDir, name), JSON.stringify({ from, text: "fixture-body", dedupeKey: "same" }));
+	const drain = () => drainInbox({ root, inboxDir, send: text => { sent.push(text); } });
+	seed("1.json", "mailbox-send");
+	drain();
+	assert.deepEqual(lines, []);
+	assert.equal(sent.length, 1);
+	seed("2.json", "pi-auto");
+	seed("3.json", "pi-auto");
+	drain();
+	assert.equal(sent.length, 3, "同 dedupeKey 的旧 Auto 普通件也逐条投递");
+	assert.equal(lines.length, 1);
+	assert.match(lines[0], /format:legacy-auto-delivery.*1\.0\.0/);
+	assert.doesNotMatch(lines[0], /fixture-body/);
+	writeFileSync(join(inboxDir, "4.json"), JSON.stringify({ from: "pi-auto", kind: "handoff", text: "fixture-body" }));
+	drain();
+	assert.equal(sent.length, 3, "旧交接不注入");
+	assert.equal(lines.length, 1, "每进程只提示一次");
+	assert.ok(existsSync(join(inboxDir, "4.json.stale")), "旧交接改名留证");
+});
 
 const PKG = fileURLToPath(new URL("..", import.meta.url));
 const read = (rel) => fs.readFileSync(join(PKG, rel), "utf8");

@@ -91,6 +91,7 @@
 | `env:PI_MAILBOX_INSTANCE_GUARD=0` | 关掉收件实例校验的 kill switch | 0.10.4 | 1.0.0 | 不用设（默认就校验） | 该 env 失效：重新按 `pid`+`sessionId`+`labels` 扣件，`/new` 之前写进 inbox 的旧件不再投给新实例 |
 | `cli:--no-pin` | `mailbox-send` 不盖收件实例指纹的逃生口 | 0.10.4 | 1.0.0 | 不给（默认 `--pin`） | 靠它广播的脚本退化成「只发给发件时名册里那个实例」，目标换过实例就收不到（`--pin` 下这类件会被扣成 `.wrong-recipient`） |
 | `format:delivering-without-pid` | 兼容读旧认领名 `x.json.delivering` | 0.10.4 | 1.0.0 | 新写方写 `x.json.<pid>.delivering` | 仍在跑旧版写方（≤0.10.2）留在 inbox 里的旧名文件不再被回收：既不投递也不清走，只能人工删 |
+| `format:legacy-auto-delivery` | 旧 Auto 来源提示与遗留件处理 | 0.22.2 | 1.0.0 | 停用旧 Auto 写方，清点旧交接件；普通重试复用稳定的 `id` | 旧来源每进程提示一次；普通件按条投递，不再按 `dedupeKey` 判重；同时带 `from: "pi-auto"` 和 `kind: "handoff"` 的件认领时隔离，不再注入 |
 | `export:pi-mailbox-index-legacy-names` | `index.ts` 对 0.6.x 老导出名的 re-export | 0.10.4 | 1.0.0 | 从 `pi-mailbox/contract` 导入 | 按老名 `import { planDelivery } from "pi-mailbox"` 的脚本运行时报 `SyntaxError`（ESM 取不到导出名） |
 
 ## 完成回调与同批合并
@@ -101,7 +102,7 @@
 
 ## 旧版 Auto 迁移
 
-**源码变更（未发布）：不再兼容 Auto ≤1.x 的唤醒队列**。升级前先停用旧写方、核对未处理的件。若脚本需要重试去重，改用稳定的 `--id`，不要依赖 `dedupeKey`。
+**源码变更（0.22.2）：不再兼容 Auto ≤1.x 的唤醒队列**。升级前先停用旧写方、核对未处理的件。若脚本需要重试去重，改用稳定的 `--id`，不要依赖 `dedupeKey`。
 
 - `mailbox-send --from pi-auto` 和 `MAILBOX_FROM=pi-auto` 都是合法来源名。普通件逐条按文件名顺序投递，各自保留时机与附件；同文同 key 但没有相同有效 `id` 也会逐条投递。
 - 只有旧协议的 `from: "pi-auto"` **且** `kind: "handoff"` 不能安全转交。通过实例和到期校验后，认领时改名 `.json.stale`，在 `logs/dropped.log` 记 `legacy-auto-handoff`，不注入、不占用 ID。重启、恢复、换实例和超时放回都一样。需继续的工作请确认目标后重新发普通件。
@@ -292,7 +293,7 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
 - 只在交互会话工作；一次投递等于一句「用户插话」，不会自动回滚、不会替代会话自己的续轮（那是 `grow_loop` 的事）。
 - 名册里的 `busy` 只是提示，投递不排队等待空闲（`steer`/`followUp` 本身就是排队语义）。
 - 本包正在**逐步淘汰 legacy 面**（见上文「弃用与不兼容预告」）：0.10.4 起新增的每一项都会先警告、再在下一个
-  不兼容版本移除；`1.0.0` 之前不会有别的语义突变。旧 Auto 读侧兼容变化属于未发布的源码，发布须遵守[文件契约](../docs/contract-mailbox.md) §5/§9。
+  不兼容版本移除；`1.0.0` 之前不会有别的语义突变。旧 Auto 读侧兼容变化已随 0.22.2 发布，发布须遵守[文件契约](../docs/contract-mailbox.md) §5/§9。
 
 ## 排障（失败看哪里）
 

@@ -1,8 +1,8 @@
 # pi-mailbox 文件契约（contractVersion: 2）
 
 > 真源：本文件。所有写方与读方（`index.ts`）都指这一份；改字段先改这里，再改写方。
-> **源码迁移说明（未发布）**：[Auto 2.0 起在进程内自唤醒](../pi-auto-unified/pi-auto/extensions/pi-auto.ts)，不再写信箱。读方不再为 ≤1.x 合并、去重或在换会话时预扫；旧交接件统一隔离（§2 语义 7）。
-> 不与旧写方混用。现役写入字段与公开导出名未改；旧协议行为不兼容，集成发布前须按 §5、§9 处理版本与通知。
+> **源码迁移说明（0.22.2）**：[Auto 2.0 起在进程内自唤醒](../pi-auto-unified/pi-auto/extensions/pi-auto.ts)，不再写信箱。读方不再为 ≤1.x 合并、去重或在换会话时预扫；旧交接件统一隔离（§2 语义 7）。
+> 不与旧写方混用。现役写入字段与公开导出名未改；旧协议行为不兼容，0.22.2 起按 §5、§9 处理版本与通知。
 > 读方在 `session_start` 会跑一次自检（`selfCheckMailbox()`）：目录可创建 + presence 可解析 +
 > presence 里的 `contractVersion` 与本读方一致。**只有真失败**（目录不可创建 / presence 不可解析 /
 > 缺必填字段 / 版本字段非整数）才 `ui.notify` 一次并写 `<root>/logs/error.log`；版本漂移（缺字段、旧版本、
@@ -318,7 +318,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | 2026-12-25 | 2 | 新增 §8.1 直接唤醒（兼容变更，版本不变）：`mailbox-send --wake` 跳过 inbox 直接调同一个 `pi-peer-agent`（hub `POST /v1/handoff`）拉起平级会话并把正文当 kickoff；cwd 取 `-C` 或身份选择器命中唯一在线会话的 cwd；成功 `woken <sessionId> (kickoff=delivered)`、失败 stderr 首行 `wake: <reason>`；协议/字段/写方清单不变 |
 | 2026-12-30 | 2 | 新增 §8.3 认领任务可见与 `--avoid-claimed`（兼容变更，版本不变）：新增纯 Node 只读契约 `pi-taskboard/contract` / `pi-agent-handoff/contract` 与 `pi-mailbox/tasks` 派生读面；`mailbox-send --list [--json]` 追加派生字段 `claimedTask`；新增 opt-in `--avoid-claimed`（只配 `-C`，排除已认领会话；剩 0 且配 `--spawn-if-missing` 走 §8 peer 拉起新会话，未配则 exit 3 `[all-claimed]`）；缺来源/读失败/未命中一律 fail-open 回退旧模式；`PI_MAILBOX_CLAIMED_TASKS=0` kill switch；presence/inbox 字段不变 |
 | 2026-12-13 | 2 | 新增 §9 弃用与移除时间表（**协议面不变**，但对外行为有预告的不兼容点）：6 项 legacy 面（旧 env 别名 ×2 / `PI_MAILBOX_INSTANCE_GUARD=0` / `--no-pin` / 旧认领名 `x.json.delivering` / `index.ts` 老导出名）自 0.10.4 弃用、1.0.0 移除；真源 `pi-mailbox/src/deprecations.mjs`，判据 `pi-mailbox/test/deprecations.test.mjs` |
-| 未发布 | 待定 | 退役 Auto ≤1.x 同批合并、专属键台账和换会话预扫；同源普通件逐件投递，旧交接留证隔离。现役写方字段与名册 v2 不变。 |
+| 2027-01-02 | 2 | 退役 Auto ≤1.x 同批合并、专属键台账和换会话预扫；同源普通件逐件投递，旧交接留证隔离；`format:legacy-auto-delivery` 来源提示自 0.22.2 登记、1.0.0 移除。现役写方字段与名册 v2 不变。 |
 
 ## 8. spawn-on-miss（`mailbox-send -C <dir> --spawn-if-missing`）
 
@@ -413,6 +413,7 @@ Hub 端点和授权由 `pi-hub-client` 解析；不跟随重定向、不在鉴�
 | `env:PI_MAILBOX_INSTANCE_GUARD=0` | 读方语义 10 的 kill switch | 0.10.4 | 1.0.0 | 不设（默认校验） |
 | `cli:--no-pin` | §2 写方实例指纹的逃生口 | 0.10.4 | 1.0.0 | 不给（默认 `--pin`） |
 | `format:delivering-without-pid` | §2/§6 旧认领名兼容读 | 0.10.4 | 1.0.0 | `x.json.<pid>.delivering` |
+| `format:legacy-auto-delivery` | 旧 Auto 来源提示与遗留件处理 | 0.22.2 | 1.0.0 | 停用旧 Auto 写方，清点旧交接件，普通重试复用稳定的 `id` |
 | `export:pi-mailbox-index-legacy-names` | `index.ts` 老导出名 re-export | 0.10.4 | 1.0.0 | `pi-mailbox/contract` |
 
 口径（三条，缺一条就不算登记）：
