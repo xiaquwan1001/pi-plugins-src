@@ -94,7 +94,7 @@ test("parseAfter：认 25m / 90s / 2h / 150分钟 / 1天 / 40ms，拒绝裸数�
 
 // ---------------------------------------------------------------- 投递（waker）
 
-test("waker：单条原样投递；多条合并成「汇总 N 条」；任一条 followUp 即整批 followUp", async () => {
+test("waker：单条原样投递；多条合并成「汇总 N 条」；即使入参带 followUp 也一律走 steer", async () => {
 	const sent = [];
 	const w = createWaker((text, opts) => sent.push({ text, opts }), { coalesceMs: 0 });
 	w.wake({ text: "A", kind: "timer", cwd: "/p" });
@@ -103,7 +103,7 @@ test("waker：单条原样投递；多条合并成「汇总 N 条」；任一条
 	assert.equal(sent.length, 1, "同一窗口只注入一次");
 	assert.match(sent[0].text, /^【pi:batch】/);
 	assert.match(sent[0].text, /同批 2 条/);
-	assert.match(sent[0].opts.deliverAs, /followUp/);
+	assert.equal(sent[0].opts.deliverAs, "steer");
 	w.dispose();
 });
 
@@ -146,11 +146,11 @@ test("waker：发送端抛错不炸定时器（记审计）", async () => {
 	w.dispose();
 });
 
-test("mergeWakes：单条不加抬头；多条按顺序编号", () => {
+test("mergeWakes：单条不加抬头；多条按顺序编号；一律走 steer", () => {
 	assert.deepEqual(mergeWakes([{ text: "A" }]), { text: "A", deliverAs: "steer" });
 	const merged = mergeWakes([{ text: "A" }, { text: "B", deliverAs: "followUp" }]);
 	assert.match(merged.text, /1\) A\n2\) B/);
-	assert.equal(merged.deliverAs, "followUp");
+	assert.equal(merged.deliverAs, "steer");
 	assert.equal(coalesceMs({ PI_AUTO_WAKE_MS: "0" }), 0);
 	assert.equal(coalesceMs({}), 50);
 });

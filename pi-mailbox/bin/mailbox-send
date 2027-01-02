@@ -27,7 +27,8 @@
  * exit 3 并列出候选，「剩 1 个」永远不作为投递依据。要指名就用 `--to` / `--session-id` / `--pid`。
  *
  * 选项：--from NAME（写进日志，默认 $MAILBOX_FROM 或调用者脚本名）、--stale SEC（心跳超过这么久的名册
- * 视为僵尸，默认 90s）、--json（配合 --list）、--follow-up（等这一轮收尾再插入；默认下一个窗口就插）、
+ * 视为僵尸，默认 90s）、--json（配合 --list）、--steer（插队：下一个窗口注入；所有投递固定 steer，
+ * 旧参数 --follow-up / --deliver-as followUp 仅兼容接收并仍按 steer 写盘）、
  * --id ID（幂等键，≤128 字符；给了就写进 `id`，读方据此去重）、
  * --pin / --no-pin（默认 `--pin`：写方给件盖收件实例指纹 `toPid`/`toSessionId`/`toLabel`，
  * 读方据此扣下不属于本实例的件；`--no-pin` 退回旧写方形，逃生口）、
@@ -73,8 +74,9 @@
  * `<信箱根>/logs/delivered.log`。
  *
  * 插什么时机：默认 `steer` —— agent 忙时在**下一个窗口**（当前 turn 的工具调用跑完、下一次 LLM
- * 调用之前）就进上下文，不等它正式收尾（`followUp` 会排在一整轮长活后面，通知会过期）。
- * 需要「等这轮干完」的用 `--follow-up`（或 env `PI_MAILBOX_DELIVER=followUp`）。
+ * 调用之前）就进上下文，不等它正式收尾（`followUp` 会排在一整轮长活后面，导致派发与通知时序错乱）。
+ * 为避免时序问题，所有投递一律写 `deliverAs: "steer"`；旧参数 `--follow-up` / `--deliver-as followUp`
+ * 与 `PI_MAILBOX_DELIVER=followUp` 仅兼容接收，不再排队。
  *
  * 退出码（统一口径，2026-12-07 审计 §2.10）：0 成功（含 `--list`/`--help`/`-n`）·
  * 2 用法错（未知选项、`--pid`/`--stale` 值不对、两个身份选择器同时给、`--to` 的值里没有非空标签、没有消息正文）·
@@ -132,7 +134,7 @@ const HELP = `mailbox-send —— 给交互式 pi 会话投递一条「用户消
 消息绕一圈回到本上下文、被当成「别人发来的协调」）。确实要投给自己加 --include-self。
 
 选项：--from NAME · --stale SEC（默认 90）· --json（配合 --list）
-      --steer（插队：下一个窗口就注入，默认）· --follow-up（排队：等本轮收尾再插）· --deliver-as steer|followUp（同一口径的显式写法）
+      --steer（插队：下一个窗口就注入，唯一投递时机；--follow-up / --deliver-as followUp 仅兼容接收，仍按 steer 插队）
       --id ID（幂等键，≤128；给同一个 id 重投，读方只投一次）
       --pin / --no-pin（默认 --pin：盖收件实例指纹 toPid/toSessionId/toLabel，读方据此扣下不属于本实例的件）
       --include-self（连本会话自己也投；身份选择器指向自己时也必须显式给）
@@ -172,8 +174,8 @@ function parse(argv) {
 		json: false,
 		stale: DEFAULT_STALE_SECONDS,
 		from: process.env.MAILBOX_FROM || path.basename(process.argv[1] ?? "mailbox-send"),
-		/** 投递时机：null = 不写字段（由读方默认 steer）；显式 --follow-up/--steer 才落盘。 */
-		deliver: null,
+		/** 投递时机：固定 `"steer"`（插队）；旧 `--follow-up` / `--deliver-as followUp` 仅兼容接收。 */
+		deliver: "steer",
 		/** 幂等键（契约 §2）：给了就读方按它去重，同一个 id 重投只投一次；null = 不写字段。 */
 		id: null,
 		/** 附件路径引用（契约 §2）：只写 {path,mimeType?,name?}，不传二进制。 */
@@ -320,15 +322,13 @@ function parse(argv) {
 				return opts;
 			}
 			opts.expiresAt = iso;
-		} else if (a === "--follow-up" || a === "--followup") opts.deliver = "followUp";
-		else if (a === "--steer") opts.deliver = "steer";
+		} else if (a === "--follow-up" || a === "--followup" || a === "--steer") opts.deliver = "steer";
 		else if (a === "--deliver-as") {
 			i += 1;
 			const raw = String(argv[i] ?? "").trim().toLowerCase();
-			if (raw === "steer") opts.deliver = "steer";
-			else if (raw === "followup" || raw === "follow-up" || raw === "follow_up") opts.deliver = "followUp";
+			if (raw === "steer" || raw === "followup" || raw === "follow-up" || raw === "follow_up") opts.deliver = "steer";
 			else {
-				opts.error = "mailbox-send: --deliver-as 需要 steer 或 followUp";
+				opts.error = "mailbox-send: --deliver-as 需要 steer（旧值 followUp 仅兼容接收并仍按 steer 投递）";
 				return opts;
 			}
 		}
@@ -746,7 +746,7 @@ async function queueOffline(o, text, { resume = false } = {}) {
 		from: o.from ?? "unknown",
 		ts: new Date(now).toISOString(),
 		id,
-		...(o.deliver ? { deliverAs: o.deliver } : {}),
+		deliverAs: "steer",
 		...(o.pin ? { toSessionId: sessionId } : {}),
 		...(o.expiresAt ? { expiresAt: o.expiresAt } : {}),
 		...(Array.isArray(o.attachments) && o.attachments.length ? { attachments: o.attachments } : {}),
@@ -978,7 +978,8 @@ async function main(argv) {
 		console.error("mailbox-send: 没有匹配的在线会话（--list 看名册；自动化 tmux 会话默认跳过，走它们自己的通道）");
 		return EXIT.precondition;
 	}
-	const deliverAs = opts.deliver ?? ((process.env.PI_MAILBOX_DELIVER || "").trim() || null);
+	// 所有投递统一插队（steer），避免派发与通知因 followUp 排队产生时序错乱。
+	const deliverAs = "steer";
 	let ok = 0;
 	for (const entry of targets) {
 		if (deliver(entry, text, { ...opts, deliver: deliverAs })) ok += 1;

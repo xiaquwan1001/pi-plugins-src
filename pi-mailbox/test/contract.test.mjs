@@ -247,7 +247,7 @@ test("真实 mailbox-send --from pi-auto 和 MAILBOX_FROM 都是普通件，来�
 			const message = newPayload(inbox, seen);
 			assert.equal(message.from, "pi-auto");
 			assert.equal(message.kind, undefined);
-			assert.equal(message.deliverAs, i ? "followUp" : "steer");
+			assert.equal(message.deliverAs, "steer");
 			return { file: [...seen].at(-1), message };
 		});
 		assert.deepEqual(planDelivery(items), { singles: items, merged: null, dropped: [] });

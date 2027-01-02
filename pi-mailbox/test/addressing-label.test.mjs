@@ -279,7 +279,8 @@ test("T10 --no-pin ⇒ 旧写方形（不写 toPid/toSessionId/toLabel）", () =
 		assert.equal("toPid" in payload, false);
 		assert.equal("toSessionId" in payload, false);
 		assert.equal("toLabel" in payload, false);
-		assert.deepEqual(Object.keys(payload).sort(), ["from", "text", "ts"], "只剩基础三字段（读方 fail-open 照投）");
+		assert.equal(payload.deliverAs, "steer");
+		assert.deepEqual(Object.keys(payload).sort(), ["deliverAs", "from", "text", "ts"], "只剩基础字段 + steer（读方 fail-open 照投）");
 	});
 });
 

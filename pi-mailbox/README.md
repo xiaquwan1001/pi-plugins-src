@@ -1,8 +1,8 @@
 # pi-mailbox
 
 **给正在跑的交互式 pi 会话递一句话。** 外部脚本（夜间收尾、watchdog、微信网关、手工 nudge）把一个 JSON
-落进文件信箱，插件在 4 秒内用 `pi.sendUserMessage(text, { deliverAs })` 注入 —— 等同于用户自己
-敲了这句话，会真正起一轮。默认 `deliverAs="steer"`：**会话忙时在下一个窗口就插进去**
+落进文件信箱，插件在 4 秒内用 `pi.sendUserMessage(text, { deliverAs: "steer" })` 注入 —— 等同于用户自己
+敲了这句话，会真正起一轮。所有投递统一走 `deliverAs="steer"`：**会话忙时在下一个窗口就插进去**
 （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前），不等 agent 正式收尾。
 
 不需要 tmux `send-keys`，也不需要 GUI 焦点。
@@ -21,7 +21,7 @@
                  │ 认领后进程被杀（认领 pid 已死）由卫生放回；活着的慢投递只在超 3× stale 时放回
                  │ 幂等键 id 命中 <root>/state/delivered-ids.json ⇒ 扣下，不投第二遍
                  ▼
-            该会话上下文（steer：下一个窗口；跟 followUp 才等收尾）
+            该会话上下文（一律 steer：下一个窗口就插队，不排队）
 ```
 
 `<root>` = 信箱根，默认 `~/.pi/agent/mailbox`（`PI_MAILBOX_DIR` 可改，`~` / `~/x` 会展开）。
@@ -58,7 +58,7 @@
 | 变量 | 默认 | 关掉 / 改法 |
 |---|---|---|
 | `PI_MAILBOX_DIR` | 未设置 ⇒ `~/.pi/agent/mailbox` | 指向别的根（两侧都认 `~` 前缀）；删键即回默认 |
-| `PI_MAILBOX_DELIVER` | `steer`（下一个窗口就插） | `followUp` = 等本轮收尾再插（旧口径）；写错的值当没写，不吞消息 |
+| `PI_MAILBOX_DELIVER` | 兼容保留（无效） | 所有投递已统一为 `steer`（插队），设 `followUp` 不再排队 |
 | `PI_MAILBOX_RESUME_IF_OFFLINE` | 普通发送和任务板创建者自订阅默认关闭；peer 和其他精确会话完成回调默认 `1` | 发送端设 `1` 允许精确离线目标尝试恢复；`0` 只排队 |
 | `PI_MAILBOX_LABELS` | 未设置 ⇒ 回退 `<cwd>/.pi/mailbox-target` | 逗号分隔，整体**覆盖**标签文件；删键即用文件。条数默认不限制（`PI_MAILBOX_LABELS_MAX` 可设）、每条 ≤64 字符，非法条目逐条丢弃 |
 | `PI_MAILBOX_INSTANCE_GUARD` | 开 | 置 `0` = 关掉收件实例指纹校验（运行期 kill switch，退化为旧口径 fail-open）；**已弃用**（0.10.4 起，1.0.0 移除），命中时警告一次 |
@@ -98,7 +98,7 @@
 
 **失败后暂停自动回调**：[Auto 准入](../pi-auto-unified/pi-auto-core/README.md#完成回调准入) 为 `paused` 或 `stopped` 时，按来源和稳定 ID 识别的任务板与 peer 纯文本完成回调不尝试离线恢复。离线仍留 pending；认领后与在线件一样，投递前逐件检查。扣下的原件改名为 `.json.held`，按收件箱证据规则清理；`logs/held.log` 记录会话、消息 ID 和原因，不记正文。不计已投递，不自动重放；任务结果仍从 `/board inbox` 核验。发送端成功仅代表写入。普通信件、复用 kickoff 和附件不变；无准入记录或不可判定时保持原行为。发件 CLI 和接收端需共用 Auto 状态根。
 
-**完成回调**：peer 和任务板的纯文本完成通知统一用 `pi.sendUserMessage(text, { deliverAs: "steer" })` 插队，包括旧版写成 `followUp` 的通知和离线补投。同轮相邻回调按行合成一次注入，每件仍单独校验实例、有效期和投递 ID，成功后逐件记账。普通消息、复用 kickoff 和附件分开投递，保留原时机。
+**完成回调**：peer 和任务板（含 `done`/`failed`/`blocked`/`cancelled`/`review-required`/`follow-up`/`todo`）的纯文本回调同轮相邻时按行合成一次注入，每件仍单独校验实例、有效期和投递 ID，成功后逐件记账。普通消息、复用 kickoff 和附件分开投递；所有投递一律用 `pi.sendUserMessage(text, { deliverAs: "steer" })` 插队。
 
 ## 旧版 Auto 迁移
 
@@ -116,20 +116,16 @@
 一样注入。微信网关据此给入站消息写 12 小时有效期（`PI_WECHAT_INBOX_TTL_MS`，`0` = 不过期）。
 不带 `expiresAt` 的消息（如未给 `--expires-at` 的 `mailbox-send` 手工投递）照旧投递；`mailbox-send --expires-at <ISO>` 可显式写入。
 
-## 投递时机：默认「下一个窗口」（`steer`）
+## 投递时机：统一插队（`steer`）
 
-`followUp` 要等 agent「本轮所有工具调用跑完、正式收尾」才注入 —— 一条「后台命令结束」的通知会
-排在一整轮长活后面，信箱里积压一串、时效性全丢（2026-12-05 实测：通知等了一整轮 40 分钟）。
-所以默认改成 `steer`：当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前就进上下文，
-即「下一个窗口」；会话空闲时两种模式都是立即起一轮，没区别。
+`followUp` 要等 agent「本轮所有工具调用跑完、正式收尾」才注入，与 `steer` 通知混用时会造成派发任务、
+状态回报和完成通知之间的时序错乱（且通知容易积压过期）。现在所有信箱消息统一走 `steer`：
+当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前就进上下文，即「下一个窗口」；会话空闲时立即起一轮。
 
-| 谁 | 怎么写 |
+| 谁 | 行为 |
 |---|---|
-| 插队（默认） | 不写（`steer`），或 `mailbox-send --steer` / `--deliver-as steer` |
-| 排队（必须等这一轮干完） | 消息里 `"deliverAs": "followUp"`（或 `mailbox-send --follow-up` / `--deliver-as followUp`） |
-| 未指定时机的普通件默认排队（不影响完成回调） | `PI_MAILBOX_DELIVER=followUp` |
-
-普通件逐条解析时机；写错的值当没写（不吞消息）。
+| 所有在线/离线投递 | 一律写 `deliverAs: "steer"` 并按 `steer` 插队注入 |
+| 旧写法（`--follow-up` / `--deliver-as followUp` / `PI_MAILBOX_DELIVER=followUp` / 遗留 `"deliverAs": "followUp"` 件） | 兼容接收不报错，但统一按 `steer` 投递，不再排队 |
 
 ## 发送端
 
@@ -144,9 +140,7 @@ mailbox-send -C ~/some/repo "消息"    # 该目录下**恰好一个**会话时�
 mailbox-send --all "消息…"           # 显式广播：所有在线的手开会话（默认跳过自动化托管会话；按 pid 去重）
 mailbox-send --all --to role:reviewer "…" # 显式 --all 优先：广播给**所有**满足 --to 的会话（与 `--to … --all` 换序同义）
 mailbox-send --id req-42 "消息…"      # 幂等键：同一个 id 重复投递（重试/双击）读方只投一次
-mailbox-send --steer "消息…"          # 插队：下一个窗口就插（默认）
-mailbox-send --follow-up "消息…"      # 排队：等这一轮收尾再插
-mailbox-send --deliver-as steer|followUp "消息…"  # 同一口径的显式写法
+mailbox-send --steer "消息…"          # 插队：下一个窗口就插（所有投递唯一时机；旧 --follow-up 兼容接收并同样按 steer 插队）
 mailbox-send --expires-at 2026-12-31T23:59:59Z "消息…"  # 过期时间（ISO；过期件读方扣下不注入）
 mailbox-send --no-pin "消息…"         # 不盖收件实例指纹（旧写方形，逃生口）
 mailbox-send -n …                   # 干跑，只打印会投给谁

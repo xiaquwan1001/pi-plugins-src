@@ -164,7 +164,7 @@ test("normalize 可选字段：id/from/spawn/attachments/meta/expiresAt/policy �
 	assert.equal(event.kind, "done");
 	assert.equal(event.from, "peer");
 	assert.equal(event.target.cwd, "/repo/a");
-	assert.equal(event.deliverAs, "followUp");
+	assert.equal(event.deliverAs, "steer");
 	assert.equal(event.expiresAt, iso);
 	assert.deepEqual(event.policy, {
 		queueIfOffline: false,
@@ -177,7 +177,7 @@ test("normalize 可选字段：id/from/spawn/attachments/meta/expiresAt/policy �
 	assert.deepEqual(event.spawn, { goal: "把活干完", allow: true, bin: "/bin/true" });
 	assert.deepEqual(event.attachments, ["/tmp/a.png", "/tmp/b.png"]);
 	assert.deepEqual(event.meta, { attempt: 2 });
-	assert.equal(mustNormalize({ source: "x", text: "t", target: { pid: 42 }, deliverAs: "follow-up" }).deliverAs, "followUp");
+	assert.equal(mustNormalize({ source: "x", text: "t", target: { pid: 42 }, deliverAs: "follow-up" }).deliverAs, "steer");
 	assert.equal(mustNormalize({ source: "x", text: "t", target: { label: "lane:L1" } }).deliverAs, "steer");
 });
 
@@ -648,7 +648,7 @@ test("plan audit 与 policy/event 透传：action/reason/targetKind/targetValue"
 	assert.equal(missing.reason, "missing");
 });
 
-test("buildMailboxSendArgs session 队列：顺序、pin/follow-up/queue/include-self/expiresAt/attach，正文末尾", () => {
+test("buildMailboxSendArgs session 队列：顺序、pin/steer/queue/include-self/expiresAt/attach，正文末尾", () => {
 	const event = sessionEvent({
 		id: "notify-1",
 		policy: { queueIfOffline: true, includeSelf: true },
@@ -665,7 +665,7 @@ test("buildMailboxSendArgs session 队列：顺序、pin/follow-up/queue/include
 		"--id",
 		"notify-1",
 		"--pin",
-		"--follow-up",
+		"--steer",
 		"--queue-if-offline",
 		"--include-self",
 		"--expires-at",
@@ -678,16 +678,17 @@ test("buildMailboxSendArgs session 队列：顺序、pin/follow-up/queue/include
 		"hello",
 	]);
 	assert.equal(args.at(-1), "hello");
-	assert.ok(args.indexOf("--follow-up") > args.indexOf("--pin"));
-	assert.ok(args.indexOf("--queue-if-offline") > args.indexOf("--follow-up"));
+	assert.equal(args.includes("--follow-up"), false);
+	assert.ok(args.indexOf("--steer") > args.indexOf("--pin"));
+	assert.ok(args.indexOf("--queue-if-offline") > args.indexOf("--steer"));
 	assert.ok(args.indexOf("--include-self") > args.indexOf("--queue-if-offline"));
 	assert.ok(args.indexOf("--expires-at") > args.indexOf("--include-self"));
 });
 
-test("buildMailboxSendArgs label 无 queue；steer 无 follow-up；pin false 出 --no-pin；from 缺省回退 source、空值省略", () => {
+test("buildMailboxSendArgs label 无 queue；统一出 --steer 无 --follow-up；pin false 出 --no-pin；from 缺省回退 source、空值省略", () => {
 	const label = sessionEvent({ target: { label: "lane:L1" } });
 	const labelArgs = buildMailboxSendArgs(label);
-	assert.deepEqual(labelArgs, ["--to", "lane:L1", "--from", "taskboard", "--pin", "--", "hello"]);
+	assert.deepEqual(labelArgs, ["--to", "lane:L1", "--from", "taskboard", "--pin", "--steer", "--", "hello"]);
 	assert.equal(labelArgs.includes("--follow-up"), false);
 	assert.equal(labelArgs.includes("--queue-if-offline"), false);
 	// 即使手工 event 带 queueIfOffline，label 目标也绝不输出 --queue-if-offline。
@@ -698,12 +699,12 @@ test("buildMailboxSendArgs label 无 queue；steer 无 follow-up；pin false 出
 	assert.equal(buildMailboxSendArgs(forcedSurplus).includes("--queue-if-offline"), false);
 
 	const noPin = buildMailboxSendArgs(sessionEvent({ id: "x", from: "custom", policy: { pin: false } }));
-	assert.deepEqual(noPin, ["--session-id", "sid-1", "--from", "custom", "--id", "x", "--no-pin", "--", "hello"]);
+	assert.deepEqual(noPin, ["--session-id", "sid-1", "--from", "custom", "--id", "x", "--no-pin", "--steer", "--", "hello"]);
 	assert.equal(noPin.includes("--pin"), false);
 
 	// 手工事件既无 from 也无 source（空串解析结果）时不输出 --from。
 	const noFrom = buildMailboxSendArgs({ text: "hi", target: { label: "lane:L1" }, policy: { pin: true } });
-	assert.deepEqual(noFrom, ["--to", "lane:L1", "--pin", "--", "hi"]);
+	assert.deepEqual(noFrom, ["--to", "lane:L1", "--pin", "--steer", "--", "hi"]);
 	assert.equal(noFrom.includes("--from"), false);
 });
 
@@ -719,12 +720,12 @@ test("buildMailboxSendArgs pid/cwd/wake/spawn 参数形态", () => {
 			deliverAs: "followUp",
 		}),
 	);
-	assert.deepEqual(cwdArgs, ["-C", "/repo/a", "--from", "x", "--follow-up", "--", "t"]);
+	assert.deepEqual(cwdArgs, ["-C", "/repo/a", "--from", "x", "--steer", "--", "t"]);
 	assert.equal(cwdArgs.includes("--pin"), false);
 	const cwdNoPin = buildMailboxSendArgs(
 		mustNormalize({ source: "x", text: "t", target: { cwd: "/repo/a" }, policy: { pin: false } }),
 	);
-	assert.deepEqual(cwdNoPin, ["-C", "/repo/a", "--from", "x", "--no-pin", "--", "t"]);
+	assert.deepEqual(cwdNoPin, ["-C", "/repo/a", "--from", "x", "--no-pin", "--steer", "--", "t"]);
 
 	const wakeArgs = buildMailboxSendArgs(
 		mustNormalize({
@@ -758,6 +759,7 @@ test("buildMailboxSendArgs pid/cwd/wake/spawn 参数形态", () => {
 		"--spawn-allow",
 		"--spawn-bin",
 		"/bin/foo",
+		"--steer",
 		"--",
 		"t",
 	]);

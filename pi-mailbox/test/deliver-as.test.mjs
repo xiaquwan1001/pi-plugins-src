@@ -1,4 +1,4 @@
-// 投递语义二选一（插队 steer / 排队 followUp）：CLI 写字段 + 读方按 pi 原版 sendUserMessage({deliverAs}) 注入。
+// 投递语义统一走 steer（插队）：CLI 一律写 deliverAs=steer（兼容接收旧 --follow-up），读方一律按 steer 注入。
 // 每个用例临时信箱根 + 临时 presence，不碰真实名册。
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -36,26 +36,23 @@ function sendFile(root) {
 	return JSON.parse(readFileSync(join(inbox, names[0]), "utf8"));
 }
 
-test("mailbox-send --steer 写 deliverAs=steer（插队）；--follow-up 写 followUp（排队）", () => {
+test("mailbox-send 默认与 --steer / --follow-up / --deliver-as followUp 一律写 deliverAs=steer（插队）", () => {
 	const saved = saveEnv();
 	try {
-		for (const [flag, expected] of [
-			["--steer", "steer"],
-			["--follow-up", "followUp"],
-			["--deliver-as", null],
+		for (const args of [
+			["--pid", String(process.pid), "默认插队"],
+			["--steer", "--pid", String(process.pid), "消息"],
+			["--follow-up", "--pid", String(process.pid), "消息"],
+			["--deliver-as", "followUp", "--pid", String(process.pid), "消息"],
 		]) {
 			const root = makeRoot();
 			try {
-				const args =
-					flag === "--deliver-as"
-						? ["--deliver-as", "followUp", "--pid", String(process.pid), "消息"]
-						: [flag, "--pid", String(process.pid), "消息"];
 				execFileSync(process.execPath, [MAILBOX_SEND, ...args], {
-					env: { ...process.env, PI_MAILBOX_DIR: root },
+					env: { ...process.env, PI_MAILBOX_DIR: root, PI_MAILBOX_DELIVER: "followUp" },
 					stdio: ["ignore", "ignore", "pipe"],
 				});
 				const payload = sendFile(root);
-				assert.equal(payload.deliverAs, expected ?? "followUp", `${flag} must persist the requested mode`);
+				assert.equal(payload.deliverAs, "steer", `${args[0]} must always persist steer`);
 			} finally {
 				rmSync(root, { recursive: true, force: true });
 			}
@@ -65,16 +62,11 @@ test("mailbox-send --steer 写 deliverAs=steer（插队）；--follow-up 写 fol
 	}
 });
 
-test("mailbox-send 默认不写 deliverAs（读方走 steer 默认）；非法 --deliver-as 是用法错 exit 2", () => {
+test("mailbox-send 非法 --deliver-as 仍是用法错 exit 2", () => {
 	const saved = saveEnv();
 	try {
 		const root = makeRoot();
 		try {
-			execFileSync(process.execPath, [MAILBOX_SEND, "--pid", String(process.pid), "默认插队"], {
-				env: { ...process.env, PI_MAILBOX_DIR: root },
-				stdio: ["ignore", "ignore", "pipe"],
-			});
-			assert.equal("deliverAs" in sendFile(root), false, "default path leaves field absent (reader defaults steer)");
 			const bad = spawnSync(process.execPath, [MAILBOX_SEND, "--deliver-as", "bogus", "--pid", String(process.pid), "x"], {
 				env: { ...process.env, PI_MAILBOX_DIR: root },
 				encoding: "utf8",
@@ -89,12 +81,12 @@ test("mailbox-send 默认不写 deliverAs（读方走 steer 默认）；非法 -
 	}
 });
 
-test("读方把两种语义原样交给 pi 原版 sendUserMessage({deliverAs})", async () => {
+test("读方一律按 steer 交给 pi 原版 sendUserMessage({deliverAs: 'steer'})，包括旧 followUp 件", async () => {
 	const saved = saveEnv();
 	const root = mkdtempSync(join(tmpdir(), "pi-mailbox-deliver-inject-"));
 	try {
 		process.env.PI_MAILBOX_DIR = root;
-		delete process.env.PI_MAILBOX_DELIVER;
+		process.env.PI_MAILBOX_DELIVER = "followUp";
 		const mod = await import(`../index.ts?t=${Math.random()}`);
 		const handlers = {};
 		const sent = [];
@@ -116,11 +108,11 @@ test("读方把两种语义原样交给 pi 原版 sendUserMessage({deliverAs})",
 		const inbox = join(root, "inbox", String(process.pid));
 		mkdirSync(inbox, { recursive: true });
 		writeFileSync(join(inbox, "1-a.json"), JSON.stringify({ text: "插队消息", from: "test", ts: new Date().toISOString(), deliverAs: "steer" }));
-		writeFileSync(join(inbox, "2-b.json"), JSON.stringify({ text: "排队消息", from: "test", ts: new Date().toISOString(), deliverAs: "followUp" }));
+		writeFileSync(join(inbox, "2-b.json"), JSON.stringify({ text: "旧排队消息", from: "test", ts: new Date().toISOString(), deliverAs: "followUp" }));
 		await handlers.session_start?.({}, ctx);
 		assert.deepEqual(
 			sent.map((s) => s.options?.deliverAs),
-			["steer", "followUp"],
+			["steer", "steer"],
 		);
 		handlers.session_shutdown?.();
 	} finally {

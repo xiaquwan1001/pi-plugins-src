@@ -55,7 +55,7 @@ test("--queue-if-offline：仅 --session-id；离线落 pending/<sessionId>/<id>
 		assert.equal(msg.from, "taskboard");
 		assert.equal(msg.id, "msg-1");
 		assert.equal(msg.toSessionId, "sid-off");
-		assert.equal(msg.deliverAs, "followUp");
+		assert.equal(msg.deliverAs, "steer");
 
 		// 同 id 重投：同路径覆盖，不产生第二份
 		send(g.env, ["--session-id", "sid-off", "--from", "taskboard", "--id", "msg-1", "--queue-if-offline", "hello offline"]);

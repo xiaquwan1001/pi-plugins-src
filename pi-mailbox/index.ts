@@ -13,9 +13,9 @@
  *   3. 本插件每 4s 扫自己的收件箱，读到就经 `injectUserMessage(pi, content, { deliverAs })` 注入 ——
  *      等同于用户自己敲这句话（会真正起一轮）。`content` 默认是正文纯字符串；消息带 `attachments[]`
  *      且其中有图片时变成 pi 原生 content 数组（`ImageContent`，不复制字节；见 `src/attachments.ts`）。
- *      `deliverAs` 默认 `"steer"`：忙时在**下一个窗口**
- *      （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前）就进上下文，不等 agent 收尾；
- *      需要「等这轮干完再说」的发送方写 `deliverAs: "followUp"`（见 `resolveDeliverAs()`）。
+ *      `deliverAs` 固定 `"steer"`：忙时在**下一个窗口**
+ *      （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前）就进上下文，不等 agent 收尾，
+ *      避免派发任务与消息通知排队错序（见 `resolveDeliverAs()`）。
  *
  * 边界：
  *   - 只在有 UI 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
@@ -126,7 +126,7 @@ function pollIntervalMs(): number {
  * 为什么不让 session_start 立刻把 pending 注入：不活跃会话被 hub 用户发言唤醒时，session_start
  * 先跑；立刻 drain pending 会先起一轮 run，紧随其后的用户 kickoff prompt 到 pi 时已 streaming、
  * 又没带 streamingBehavior，就被以 409 拒掉（2026-12-27 冷启动竞态）。宽限一拍让用户 kickoff
- * 先落地；宽限内用户先起 run 后，pending 件按自身 deliverAs（steer/followUp）排进队列而不是抢跑。
+ * 先落地；宽限内用户先起 run 后，pending 件按 `steer` 排进插队队列而不是抢跑。
  */
 const DEFAULT_STARTUP_PENDING_GRACE_MS = 1000;
 function startupPendingGraceMs(): number {

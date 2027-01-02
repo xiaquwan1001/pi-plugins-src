@@ -3,7 +3,7 @@
  *
  * 合并：50ms 窗口内到达的多条合成一次注入（`PI_AUTO_WAKE_MS` 可调，0 = 每个 tick 立即）。
  * `dedupeKey` 相同的队列内只留一条，但**正文合并保留**（按到达顺序拼接，不丢前一条的 note）；
- * `deliverAs` 取保守口径（任一条 followUp ⇒ 整批 followUp）。
+ * `deliverAs` 固定 `"steer"`（插队，避免排在整轮之后与派发/通知错序）。
  */
 import { mergeBatch } from "pi-plugin-kit";
 
@@ -25,20 +25,19 @@ export function mergeWakes(list) {
 		isSource: () => true,
 		keyOf: (m) => m.dedupeKey,
 		textOf: (m) => m.text,
-		deliverAsOf: (m) => m.deliverAs,
+		deliverAsOf: () => "steer",
 	});
-	if (merged) return { text: merged.text, deliverAs: merged.deliverAs };
-	return { text: batch[0]?.text ?? "", deliverAs: batch[0]?.deliverAs ?? "steer" };
+	if (merged) return { text: merged.text, deliverAs: "steer" };
+	return { text: batch[0]?.text ?? "", deliverAs: "steer" };
 }
 
 /** 同 key 多次入队：保留前一条并追加后一条正文（顺序 = 到达顺序）。 */
 function mergeSameKey(prev, next) {
 	const text = `${prev.text}\n\n${next.text}`;
-	const followUp = prev.deliverAs === "followUp" || next.deliverAs === "followUp";
 	return {
 		...prev,
 		text,
-		deliverAs: followUp ? "followUp" : (prev.deliverAs ?? next.deliverAs),
+		deliverAs: "steer",
 		kind: prev.kind ?? next.kind,
 		cwd: prev.cwd ?? next.cwd,
 	};

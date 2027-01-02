@@ -150,11 +150,12 @@ function normalizeSpawn(raw) {
 
 function normalizeDeliverAs(raw) {
 	if (raw === undefined || raw === null) return { deliverAs: "steer" };
-	if (typeof raw !== "string") return { error: "deliverAs 必须是 steer 或 followUp" };
+	if (typeof raw !== "string") return { error: "deliverAs 必须是 steer（旧值 followUp 仅兼容并归一为 steer）" };
 	const value = raw.trim().toLowerCase();
-	if (value === "steer") return { deliverAs: "steer" };
-	if (value === "followup" || value === "follow-up" || value === "follow_up") return { deliverAs: "followUp" };
-	return { error: "deliverAs 必须是 steer 或 followUp" };
+	if (value === "steer" || value === "followup" || value === "follow-up" || value === "follow_up") {
+		return { deliverAs: "steer" };
+	}
+	return { error: "deliverAs 必须是 steer（旧值 followUp 仅兼容并归一为 steer）" };
 }
 
 function normalizeExpiresAt(raw) {
@@ -477,7 +478,7 @@ export function planNotification(event, ctx = {}) {
 
 /**
  * 把标准化事件（+可选 plan）映射为 `mailbox-send` 的 argv（不含 bin）。
- * 顺序：身份/范围参数在最前 → --from（空值省略）→ --id → --pin/--no-pin → 动作旗标 → --follow-up/--steer →
+ * 顺序：身份/范围参数在最前 → --from（空值省略）→ --id → --pin/--no-pin → 动作旗标 → --steer →
  * --queue-if-offline → --include-self/--include-boot → --expires-at → --attach… → `--` → 正文（必须在末尾）。
  * @param {Record<string, any>} event
  * @param {{action?: string, policy?: Record<string, boolean>} | undefined} [planOrContext]
@@ -520,8 +521,8 @@ export function buildMailboxSendArgs(event, planOrContext) {
 		if (typeof event.spawn.bin === "string" && event.spawn.bin) args.push("--spawn-bin", event.spawn.bin);
 	}
 
-	if (event?.deliverAs === "followUp") args.push("--follow-up");
-	else if (event?.kind === "completion" && event.deliverAs === "steer") args.push("--steer");
+	// 统一插队（steer）：禁止发 --follow-up，显式传 --steer 避免旧版 mailbox-send 受环境影响回退排队。
+	args.push("--steer");
 
 	// label 目标绝不输出 --queue-if-offline（只有 session 目标可排队）。
 	if (typeof target.sessionId === "string" && (policy.queueIfOffline === true || action === "queue")) {

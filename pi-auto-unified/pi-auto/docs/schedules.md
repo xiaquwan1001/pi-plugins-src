@@ -66,6 +66,6 @@ systemctl --user daemon-reload && systemctl --user enable --now pi-auto-morning.
   `No such file or directory` 就是 `mailbox-send` 不在该 unit 的 PATH 里，回到开头「前置」第 2 条。
 - **投不进去**：`mailbox-send --list` 看有没有在线会话（presence 心跳 90s 过期）；
   `mailbox-send -C <目录> -n "文本"` 是干跑，只打印会投给谁。
-- **会话在但没反应**：pi-mailbox 默认 `steer`（下一个窗口插入）；要等这一轮干完用 `--follow-up`。
+- **会话在但没反应**：pi-mailbox 统一走 `steer`（下一个窗口插队注入，不再排队）。
 - **投递记录**：`~/.pi/agent/mailbox/logs/delivered.log`；过期件在 `expired.log`。
 - **一次性任务别用 `Persistent=true`**：机器隔天开机会把几天前的任务补跑出来。

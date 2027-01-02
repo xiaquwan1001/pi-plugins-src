@@ -122,7 +122,7 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 | `cwd` | 可选 | string \| null | 旧元数据，不分组 |
 | `kind` | 可选 | string \| null | 只与来源联合识别旧交接件（见语义 7） |
 | `dedupeKey` | 可选 | string \| null | 历史字段，忽略；重试请用 `id` |
-| `deliverAs` | 可选 | `"steer"` \| `"followUp"` | 投递时机（见读方语义 6）；缺失 = 跟读方默认（`steer`） |
+| `deliverAs` | 可选 | `"steer"`（历史兼容值 `"followUp"`） | 投递时机（见读方语义 6）；写方一律落 `"steer"`，读方一律按 `"steer"` 注入 |
 | `attachments` | 可选 | `Array<{ path: string; mimeType?: string; name?: string }>` | 附件路径引用（见读方语义 8）：只写路径、不传二进制；缺失/空数组 = 老行为（纯文本，零回归） |
 | `toPid` | 可选 | number | **收件实例指纹**（2026-12-11）：写方解析出的目标 pid。文件落错目录时读方也能看出来（`wrong-pid`） |
 | `toSessionId` | 可选 | string | **实例钉**：写方发件时刻目标名册里的 `sessionId`。`/new` 换实例后旧件不再投给新实例（`wrong-instance`） |
@@ -133,16 +133,16 @@ boot 会话（被启动器拉起的 `boot-*`）通常跑在任意 cwd，读不�
 
 读方语义（[收件路径](../pi-mailbox/src/delivery/drain.ts)；编号用于引用，不代表执行顺序）：
 
-1. **全额投递**：普通件逐条投递。例外：同轮相邻、无附件的完成回调按行合并注入（`from: "pi-peer-agent"` + `peer-agent:done:` ID，或 `from: "taskboard"` + 带 attempt、终态/blocked、version 的任务通知 ID）。原件各自过收件、有效期和幂等检查，成功逐 ID 记账；不与复用 kickoff 合并。
+1. **全额投递**：普通件逐条投递。例外：同轮相邻、无附件的完成回调按行合并注入（`from: "pi-peer-agent"` + `peer-agent:done:` ID，或 `from: "taskboard"` + 带 attempt、状态 `done|failed|blocked|cancelled|review-required|follow-up|todo`、version 的任务通知 ID）。原件各自过收件、有效期和幂等检查，成功逐 ID 记账；不与复用 kickoff 合并。
 2. **回调准入**：在线与离线补投的每份完成回调在同批去重和合并前单独检查 [Auto 准入](../pi-auto-unified/pi-auto-core/README.md#完成回调准入)。暂停或停用时改名 `.held`，记 `held.log`，不注入、不记已投、不重放。普通信件不受影响。
 3. **普通件顺序**：按文件名排序，不按 `from`、`ts` 或 `dedupeKey` 选最新、合并或重排。同步发送失败时停止后续发送，未投件放回；异步拒绝见 §6。
 4. **过期**：`expiresAt` 已过 ⇒ 扣下留证。
 5. 解析失败 ⇒ 改名 `.bad` 并记 `<root>/logs/error.log`（不静默丢）。
-6. **投递时机（`deliverAs`，2026-12-05 新增）**：默认 `steer` —— 会话忙时在**下一个窗口**
-   （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前）就进上下文，不等 agent 正式收尾；
-   会话空闲时两种模式都立即起一轮，没有区别。第 1 条定义的纯文本完成回调始终用原生 `steer`，
-   包括旧版显式 `followUp` 和离线补投件。其他消息的优先级：消息 `deliverAs` > 环境变量 `PI_MAILBOX_DELIVER`
-   > `steer`；写错的值当没写（不丢消息）。
+6. **投递时机（`deliverAs`，2026-12-05 新增；2027-01-02 收口为全 `steer`）**：所有信箱投递一律走原生
+   `steer`（插队：当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前就进上下文，空闲时立即起一轮），
+   不再排队（`followUp`），避免派发任务、状态回报与通知之间出现时序错乱。旧件里的 `deliverAs: "followUp"`、
+   CLI 旧参数 `--follow-up` / `--deliver-as followUp` 与环境变量 `PI_MAILBOX_DELIVER=followUp` 均兼容接收但仍按
+   `steer` 投递；写方（`mailbox-send`）一律显式落盘 `deliverAs: "steer"`。
 
 7. **隔离旧交接**：通过实例和过期检查后，仅 `from === "pi-auto"` **且** `kind === "handoff"` 的旧格式件改名 `<name>.json.stale`，记 `logs/dropped.log`（`legacy-auto-handoff`），不注入、不转移附件、不占用同批 ID 或记已投。改名失败保留认领件、记错误，等待 GC 放回。证据按收件箱卫生规则清理。
    - PID 不能证明原会话仍在；无需判断换会话原因或比较时间戳。重启、恢复、GC 放回或 pending 认领后均适用，不预扫、不抢活跃认领。要继续工作，先确认目标再发普通件。

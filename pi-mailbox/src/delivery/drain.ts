@@ -351,8 +351,8 @@ function deliverClaimed(
 ): boolean {
 	const { deps, inboxDir, claimedByFile, messageByFile, heldDuplicates } = ctx;
 	try {
-		// steer（默认）：忙时在下一个窗口（当前 turn 的工具调用跑完后、下次 LLM 调用前）就注入，
-		// 等同用户插话；空闲时直接起一轮。followUp：等本轮收尾（发送方显式要求时才用）。
+		// 统一走 steer（插队）：忙时在下一个窗口（当前 turn 的工具调用跑完后、下次 LLM 调用前）注入，
+		// 空闲时直接起一轮；不再排队（followUp），避免派发与通知错序。
 		const result = deps.send(text, attachments, deliverAs);
 		if (isThenable(result)) {
 			// 投递结果还没定论：**先不删件**。resolve 才算投出去（删件 + delivered++），

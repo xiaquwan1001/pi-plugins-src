@@ -2,7 +2,7 @@
  * 投递决策（纯函数，无盘/进程副作用）：类型、常量与 `planDelivery()` / `resolveDeliverAs()` / `isExpired()` /
  * 收件实例判据 / 幂等键纯 helper。副作用侧（台账与 `drainInbox()`）在 `drain.ts`。
  */
-import { deliverAsOf, sha256Hex } from "pi-plugin-kit";
+import { sha256Hex } from "pi-plugin-kit";
 
 import { isCompletion, messageIdOf } from "./completion.mjs";
 export { isCompletion, messageIdOf };
@@ -30,7 +30,7 @@ export type InboxMessage = {
 	kind?: string | null;
 	/** @deprecated 仅兼容历史文件；幂等请用 id。 */
 	dedupeKey?: string | null;
-	/** 发送方指定的投递时机：`"steer"`（下一个窗口，默认）/ `"followUp"`（等本轮收尾）。 */
+	/** 历史字段：读方一律按 `"steer"`（插队）投递，避免派发与通知排队错序。 */
 	deliverAs?: string | null;
 	/** 附件路径引用；缺字段 = 老行为（纯文本，零回归）。 */
 	attachments?: InboxAttachment[] | null;
@@ -56,22 +56,17 @@ export type DeliveryPlan = {
 };
 
 /**
- * 这条消息什么时候进上下文（2026-12-05 用户反馈修正）。
+ * 所有信箱投递统一走 `"steer"`（插队：下一个窗口注入）。
  *
- * 旧口径一律 `followUp`：它要等 agent「这一轮所有工具调用跑完、正式收尾」才注入，于是
- * 「后台命令结束」这种通知会排在一整轮长活后面 —— 信箱积压、失去时效性（实测一条 bg-done 通知
- * 等了整轮 40 分钟）。`steer` 是 pi 的默认口径：当前 assistant turn 的工具调用跑完、下一次 LLM
- * 调用之前就注入，即「下一个窗口」；空闲时两者都立即起一轮，没有区别。
- *
- * 完成回调固定插队；普通件优先级：消息自带 `deliverAs` > 环境变量 `PI_MAILBOX_DELIVER` > `"steer"`。
- * 写错的值一律当没写（老写方没有这个字段，不能因为读方升级就吞消息）。
+ * 历史 `followUp` 会排在当前整轮所有工具调用之后，与 `steer` 通知混用时会造成派发任务、
+ * 状态回报和完成通知之间的时序错乱。无论旧件是否写 `deliverAs: "followUp"` 或环境是否设
+ * `PI_MAILBOX_DELIVER=followUp`，读方一律按 `"steer"` 注入。
  */
 export function resolveDeliverAs(
-	message: InboxMessage,
-	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+	_message?: InboxMessage,
+	_env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): DeliverAs {
-	// 旧 watcher 显式写 followUp，旧任务板可能没写时机；inbox 和离线补投走同一判据。
-	return isCompletion(message) ? "steer" : deliverAsOf(message, env);
+	return "steer";
 }
 
 /**

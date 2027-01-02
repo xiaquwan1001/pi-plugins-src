@@ -13,5 +13,5 @@ export function isCompletion(message) {
 	const id = messageIdOf(message);
 	if (!id || message.attachments?.length) return false;
 	return (message.from === "pi-peer-agent" && id.startsWith("peer-agent:done:")) ||
-		(message.from === "taskboard" && /^taskboard:.+:\d+:(done|failed|blocked|cancelled):v\d+$/.test(id));
+		(message.from === "taskboard" && /^taskboard:.+:\d+:(done|failed|blocked|cancelled|review-required|follow-up|todo):v\d+$/.test(id));
 }

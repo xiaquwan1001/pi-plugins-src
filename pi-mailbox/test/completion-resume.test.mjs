@@ -110,7 +110,7 @@ test("negative admission keeps offline callbacks from resuming the owner; receiv
 	assert.equal(requests.length, 1, "explicit reuse is not a completion");
 });
 
-test("pending: manual --from pi-auto keeps its timing, old handoff stays out and paused callbacks stay held", async t => {
+test("pending: manual --from pi-auto steers, old handoff stays out and paused callbacks stay held", async t => {
 	const { env, root, inboxDir, requests, send, pending } = await fixture(t);
 	const target = { sessionId: recipient };
 	assert.ok(recordAutoWakeAdmission({ ...target, reason: "session-stopped" }, { env }));
@@ -125,16 +125,16 @@ test("pending: manual --from pi-auto keeps its timing, old handoff stays out and
 	const sent = [];
 	assert.equal(drainInbox({ root, inboxDir, self: { pid: process.pid, ...target },
 		send: (text, attachments, mode) => sent.push([text, attachments, mode]) }), 1);
-	assert.deepEqual(sent, [["【pi:mailbox】 test", [], "followUp"]]);
+	assert.deepEqual(sent, [["【pi:mailbox】 test", [], "steer"]]);
 	assert.deepEqual(fs.readdirSync(inboxDir).map(f => path.extname(f)).sort(), [".held", ".stale"]);
 	const ledger = JSON.parse(fs.readFileSync(path.join(root, "state", "delivered-ids.json"), "utf8"));
 	assert.deepEqual(Object.keys(ledger.ids), ["manual"]);
 });
 
-test("only recognized text callbacks override the receiver default and legacy followUp", () => {
+test("all mailbox messages resolve to steer; taskboard review/round callbacks are recognized as completions", () => {
 	const env = { PI_MAILBOX_DELIVER: "followUp" };
 	const peer = { from: "pi-peer-agent", id: "peer-agent:done:worker:caller" };
-	const tasks = ["done", "failed", "blocked", "cancelled"].map(status => ({
+	const tasks = ["done", "failed", "blocked", "cancelled", "review-required", "follow-up", "todo"].map(status => ({
 		from: "taskboard", id: `taskboard:project:ticket:1:${status}:v2`,
 	}));
 	for (const message of [peer, ...tasks]) {
@@ -144,10 +144,10 @@ test("only recognized text callbacks override the receiver default and legacy fo
 	for (const message of [
 		{ ...peer, from: "manual" }, { ...peer, attachments: [{ path: "/tmp/file" }] },
 		{ ...peer, id: "peer-agent:reuse:w:digest" }, { from: "taskboard", id: "taskboard:t:1:claimed:v4" },
-	]) assert.equal(resolveDeliverAs(message, env), "followUp");
+	]) assert.equal(resolveDeliverAs(message, env), "steer");
 });
 
-test("ordinary mail and reuse keep their timing and separate batches; adjacent legacy callbacks steer together", async t => {
+test("ordinary mail and reuse steer in separate batches; adjacent callbacks (including review-required/follow-up) steer together", async t => {
 	const { root, inboxDir } = await fixture(t);
 	const items = [
 		["pi-peer-agent", "peer-agent:done:w:p", "first"],
@@ -160,19 +160,21 @@ test("ordinary mail and reuse keep their timing and separate batches; adjacent l
 		["manual", "message", "hello", "followUp"],
 		["pi-peer-agent", "peer-agent:done:w2:p", "fourth"],
 		["taskboard", "taskboard:t:3:blocked:v6", "fifth", "followUp"],
+		["taskboard", "taskboard:t:4:review-required:v7", "sixth", "followUp"],
+		["taskboard", "taskboard:t:5:follow-up:v8", "seventh", "followUp"],
 	];
 	const sent = [];
 	for (const [i, [from, id, text, deliverAs = "steer"]] of items.entries()) {
-		fs.writeFileSync(path.join(inboxDir, i + ".json"), JSON.stringify({ from, id, text, deliverAs }));
+		fs.writeFileSync(path.join(inboxDir, String(i).padStart(2, "0") + ".json"), JSON.stringify({ from, id, text, deliverAs }));
 	}
 	drainInbox({ root, inboxDir, self: { pid: process.pid, sessionId: recipient },
 		send: (text, _attachments, mode) => sent.push([text, mode]) });
 	assert.deepEqual(sent, [
-		["【pi:mailbox】 first", "steer"], ["【pi:mailbox】 kickoff", "followUp"],
-		["【pi:mailbox】 second", "steer"], ["【pi:mailbox】 A", "followUp"],
+		["【pi:mailbox】 first", "steer"], ["【pi:mailbox】 kickoff", "steer"],
+		["【pi:mailbox】 second", "steer"], ["【pi:mailbox】 A", "steer"],
 		["【pi:mailbox】 note", "steer"], ["【pi:mailbox】 B", "steer"],
-		["【pi:mailbox】 third", "steer"], ["【pi:mailbox】 hello", "followUp"],
-		["【pi:mailbox】 fourth\n【pi:mailbox】 fifth", "steer"],
+		["【pi:mailbox】 third", "steer"], ["【pi:mailbox】 hello", "steer"],
+		["【pi:mailbox】 fourth\n【pi:mailbox】 fifth\n【pi:mailbox】 sixth\n【pi:mailbox】 seventh", "steer"],
 	]);
 });
 

@@ -61,7 +61,7 @@ if (normalized.ok) {
   cwd 离线且 `spawnIfMissing` → spawn，否则 reject offline。
 - `buildMailboxSendArgs(event, planOrContext?)`：生成 `mailbox-send` argv（`--` 分隔后正文永远在末尾，正文以
   `-` 开头也不会被当选项）；身份参数在最前，`--from` 解析为空时省略，`pin === false` 输出 `--no-pin`；
-  label 目标绝不会带 `--queue-if-offline`，steer 省略 `--follow-up`。
+  label 目标绝不会带 `--queue-if-offline`，所有出口统一带 `--steer`（绝不发 `--follow-up`）。
 - `buildReuseDeliveryEvent(input)` / `planReuseDelivery(event)` / `buildReuseDeliveryArgs(event, plan?)`：
   复用投递（`pi-peer-agent` 复用已有会话投 kickoff）的事件/计划/argv 构造。固定 `source:"pi-peer-agent"`、
   `kind:"reuse"`、`from` 默认 `"pi-peer-agent"`，目标优先 `sessionId` 否则 `pid`；`id` 由调用方传入

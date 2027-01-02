@@ -129,22 +129,22 @@ test("默认投递时机是 steer（下一个窗口），不是等收尾的 foll
 	rmSync(home, { recursive: true, force: true });
 });
 
-test("消息自带 deliverAs 优先：handoff 这类必须等本轮收尾的写 followUp", async () => {
+test("旧件显式写 followUp 也统一走 steer，不排队", async () => {
 	const { home, handlers, sentOptions } = await boot({ mode: "tui", hasUI: true });
 	writeOne(home, { text: "交接提醒", from: "manual", kind: "handoff", deliverAs: "followUp" });
 	await handlers.session_start?.({}, ctxOf);
-	assert.equal(sentOptions[0]?.deliverAs, "followUp");
+	assert.equal(sentOptions[0]?.deliverAs, "steer");
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
 });
 
-test("PI_MAILBOX_DELIVER 可整体回退旧口径；写错的值当没写（不能因为读方升级就吞消息）", async () => {
-	assert.equal(resolveDeliverAs({}, { PI_MAILBOX_DELIVER: "followUp" }), "followUp");
-	assert.equal(resolveDeliverAs({}, { PI_MAILBOX_DELIVER: "followup" }), "followUp");
+test("resolveDeliverAs 恒定返回 steer（忽略旧 followUp 与 PI_MAILBOX_DELIVER）", async () => {
+	assert.equal(resolveDeliverAs({}, { PI_MAILBOX_DELIVER: "followUp" }), "steer");
+	assert.equal(resolveDeliverAs({}, { PI_MAILBOX_DELIVER: "followup" }), "steer");
 	assert.equal(resolveDeliverAs({}, { PI_MAILBOX_DELIVER: "steer" }), "steer");
 	assert.equal(resolveDeliverAs({}, { PI_MAILBOX_DELIVER: "乱写" }), "steer");
-	assert.equal(resolveDeliverAs({ deliverAs: "steer" }, { PI_MAILBOX_DELIVER: "followUp" }), "steer", "消息自带优先于环境变量");
-	assert.equal(resolveDeliverAs({ deliverAs: "？？" }, { PI_MAILBOX_DELIVER: "followUp" }), "followUp", "写错就落到下一级");
+	assert.equal(resolveDeliverAs({ deliverAs: "followUp" }, { PI_MAILBOX_DELIVER: "followUp" }), "steer");
+	assert.equal(resolveDeliverAs({ deliverAs: "？？" }, { PI_MAILBOX_DELIVER: "followUp" }), "steer");
 });
 
 // ---------------------------------------------------------------- 防丢消息 / 收件箱卫生（2026-12-05 审计）
@@ -379,7 +379,7 @@ test("契约自检：名册干净 ⇒ 一次都不打扰", async () => {
 });
 
 for (const modes of [["followUp", "steer"], ["steer", "followUp"], ["steer", "steer"], ["followUp", "followUp"]]) {
-	test(`同批普通件逐条决定时机，保持文件顺序：${modes.join(" → ")}`, async () => {
+	test(`同批普通件保持文件顺序并统一走 steer：${modes.join(" → ")}`, async () => {
 		const { home, handlers, ctx, sent, sentOptions } = await boot({ mode: "tui", hasUI: true });
 		try {
 			const inbox = join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid));
@@ -388,7 +388,7 @@ for (const modes of [["followUp", "steer"], ["steer", "followUp"], ["steer", "st
 			}
 			await handlers.session_start({ reason: "new" }, ctx);
 			assert.deepEqual(sent, [M("item-0"), M("item-1")]);
-			assert.deepEqual(sentOptions.map(o => o.deliverAs), modes);
+			assert.deepEqual(sentOptions.map(o => o.deliverAs), ["steer", "steer"]);
 		} finally {
 			handlers.session_shutdown();
 			rmSync(home, { recursive: true, force: true });
