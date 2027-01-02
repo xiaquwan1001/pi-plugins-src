@@ -1,6 +1,9 @@
 # pi-last-report
 
-只读 pi 插件：注册一个 deferred 工具 `last_report`，从**别的** pi 会话 JSONL（透明支持 `.jsonl.gz`）里取「活跃分支上最后一条正式汇报」正文，方便交接/审阅直接复用，不再手写进度文档。
+**复制当前会话的最后回答，不必安装。** Pi 1.12 用 `/copy`，RPC 客户端用 `get_last_assistant_text`。原生入口取的是当前会话里的回答文本，可能只是工具调用前的说明，不保证是正式汇报。
+
+- 有[任务板](../pi-taskboard/README.md#在原工作区找回派出的任务)任务 ID：先用 `taskboard show <任务ID>` 核对本次结果与证据；0.16 的 `taskboard report <任务ID>` 可按本次绑定查汇报，复用本包的库，无需再加载工具。任务完成时汇报可能还没写入。
+- 要从**其他会话**的 `.jsonl` 或 `.jsonl.gz` 里只读提取活跃分支上的正式汇报，才选装 `last_report`。它不启动或切换目标会话。
 
 ## 安装
 
@@ -8,7 +11,7 @@
 pi install npm:pi-last-report
 ```
 
-装进 pi 即可用；无 CLI、无独立库出口。工具默认 `exposure:"deferred"`，不占常驻工具面，`tool_search` 可发现、`codemode` 可直接调 `tools.last_report(...)`。
+工具按需发现（`deferred`），可用 `tool_search` 查找，或在 `codemode` 调 `tools.last_report(...)`。只用任务板时可以移除单独的扩展声明，不要删除任务板安装的依赖。需要恢复跨会话查询时，按原来源、版本和作用域装回并重载。
 
 ## 用法
 
@@ -32,7 +35,7 @@ last_report({
 
 ## 永不读自己
 
-当前会话的身份来自宿主 ctx（`sessionId` / `sessionFile` / `cwd`）。三重排除，无放行开关：
+工具从宿主 ctx 取得身份（`sessionId` / `sessionFile` / `cwd`），三重排除，无放行开关：
 
 1. `session` 显式 id 前缀命中当前会话 → `self_session`；
 2. `session` 显式路径（或 cwd 最新兜底）是当前会话文件 → `self_session`；
@@ -55,6 +58,8 @@ cwd 兜底会自动跳过自己，取最新的别人；目录里只有自己则 
 
 只读会话文件：不启动 pi 进程、不写/追加/删除/加锁会话文件、不碰 state、不读 `PI_SESSION_*` 身份 env、不回退到上一个会话、不发网络。
 
-## 内部核心库
+## 在 Node 中复用
 
-`src/last-report.mjs` 是扩展与测试共用的只读核心（不对外发布 export）：`LAST_REPORT_API_VERSION === 2`；导出 `parseEntries` / `activeBranchEntries` / `selectLastReport` / `resolveSession` / `readSessionEntries` / `truncateUtf8` / `slugOf`。通用 JSONL 只读原语（解析/活跃分支/compaction/尾信号/截断/.gz/列表/布局）由零依赖 `pi-session-jsonl` 提供并在本模块原样转出；汇报选择与自我排除策略仍只在本包。
+没有独立 CLI。直接从 `pi-last-report/service` 导入 [`readLastReport`](src/service.d.mts)。会话内调用时请传入 `ownSessionId` 和 `ownSessionFile`，库不会自行推断调用者。成功时 `text` 含提示，`reportText` 只含截断后的正文；失败时检查 `reason`。
+
+汇报选择与自我排除是本包的职责。通用解析由 `pi-session-jsonl` 提供，`src/last-report.mjs` 不作为公开入口。

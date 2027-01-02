@@ -9,6 +9,8 @@
 | 安装、固定版本、移除 | `pi install`、`pi list`、`pi remove` | [只读目录](pi-plugins-ecosystem/README.md#tiers)核对家族依赖和重复声明 |
 | 修改旧问题、另试一条分支 | `/tree`、`/fork` | [Undo](pi-undo/README.md) 连退、保护草稿和队列、保留重开落点 |
 | 查看上下文占比和窗口 | Pi 底栏 | [Context](context-meter/README.md) 给工具调用方提供分支轮次与嵌套调用计数 |
+| 复制当前回答、核对任务结果 | `/copy`、`taskboard show <任务ID>` | [Last Report](pi-last-report/README.md) 只读提取其他会话的正式汇报 |
+| 查看模型池快照 | `pool-gate signal --json`，先核对时间戳 | [Pool Signal](pi-pool-signal/README.md) 按需返回摘要，对过期读数标为未知 |
 | 公开检索、抓取 | [pi-web-access](https://github.com/nicobailon/pi-web-access) 的 Pi 扩展或独立 MCP 二选一 | [本地 1.x](web-search/README.md#usage) 只负责专用 Firefox；先排查 0.x 冲突 |
 
 ## 查看插件目录
@@ -67,7 +69,7 @@ python3 bin/pi-plugins release plan --ref HEAD --intents docs/release-2027-01-06
 | `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
 | `pi-notify-core` | `pi-notify-core` | 统一通知核心（L1 库）：normalizeNotificationEvent（事件契约/互斥校验）/ planNotification（deliver/queue/spawn/wake/reject/drop 纯决策… |
 | `pi-project-rules` | `pi-project-rules` | 项目自注册规则：校验准则文档、引导工具调用、保护规则文件；Shell 引号与 heredoc 遮蔽复用 `pi-bash-guard`。 |
-| `pi-pool-signal` | `pi-pool-signal` | 只读模型池网关信号（quota_cooldown/rpm_throttled/upstream_blocked/flaky/healthy/unknown）：deferred 工具 pool_signal… |
+| [pi-pool-signal](pi-pool-signal/README.md) | `pi-pool-signal` | `pool_signal` 只读查询网关，校验时间戳，CLI 不可用时可读本地快照。 |
 | [pi-last-report](pi-last-report/README.md) | `pi-last-report` | 用 `last_report` 或 `pi-last-report/service` 只读查询其他会话的正式汇报。 |
 
 `pi-reload-queue` 和 `pi-sudo-gate` 已退役。目录只识别旧配置，请从个人或项目的 `settings.json` 移除对应声明。Hub 不依赖 `pi-sudo-gate`，无需补装替代插件。

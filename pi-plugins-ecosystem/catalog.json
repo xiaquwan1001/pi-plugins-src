@@ -150,7 +150,7 @@
         "tools",
         "command"
       ],
-      "summary": "Measured context usage only: context_usage tool, /context command and footer threshold marks; it never nags.",
+      "summary": "Use the Pi footer for context usage. Add context_usage and /context for active-branch counts, recorded nested calls and custom thresholds.",
       "requires": [
         "pi-session-jsonl"
       ]
@@ -239,7 +239,7 @@
         "extension",
         "command"
       ],
-      "summary": "/undo: pop the last user message back into the editor through the native tree navigation, repeatably.",
+      "summary": "Use /tree to edit a question. Add /undo for repeated steps, draft and queue checks, and a saved branch position.",
       "requires": [
         "pi-session-inject"
       ]
@@ -316,7 +316,7 @@
         "extension",
         "tools"
       ],
-      "summary": "Read-only model pool gateway signal plugin: deferred pool_signal tool (quota/rpm/upstream/flaky/unknown; CLI + contract-file fallback; fail-open unknown).",
+      "summary": "Use pool-gate signal --json for a snapshot. Add pool_signal for on-demand summaries, freshness checks and a local fallback when the CLI is unavailable.",
       "requires": [
         "pi-plugin-kit"
       ]
@@ -343,7 +343,7 @@
       "loadsAs": [
         "extension"
       ],
-      "summary": "Read-only deferred last_report tool: last (or pick=Nth-from-end) formal assistant report from another pi session JSONL (active branch, non-empty text, .jsonl.gz); self excluded; strict/degraded, UTF-8 truncation, incomplete-tail hint.",
+      "summary": "Use /copy for the current reply or taskboard report for a task. Add last_report to read formal reports from other sessions without opening them in Pi.",
       "requires": [
         "pi-plugin-kit",
         "pi-session-jsonl"
