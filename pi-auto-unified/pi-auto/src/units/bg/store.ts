@@ -6,9 +6,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, auditLegacyOnce, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { audit, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
 import { bgIndexPath as contractBgIndexPath } from "pi-auto-core/contract";
 import type { WaitOrigin, WaitScope } from "pi-auto-core";
+import { currentIndex, isWaitingEntry, readWaitingIndex, writeWaitingIndex } from "../waiting-index.ts";
 
 export type BgJob = {
 	id: string;
@@ -43,17 +44,6 @@ export type BgJob = {
 	timeoutError?: string;
 };
 
-/** 盘上的条目：`sessionId`/`origin` 可选只是为**读完就退休**的 v1 老索引留一个读形状（见 `retireLegacyBgJobs`）。 */
-export type StoredBgJob = Omit<BgJob, "sessionId" | "origin"> & { sessionId?: string; origin?: WaitOrigin };
-
-/** 索引信封（v2）；读侧仍认 v1 裸数组（只为认出并退休它们，见 `retireLegacyBgJobs`）。 */
-export type BgIndexFile = {
-	v: 1 | 2;
-	pid: number;
-	procStart: string | null;
-	entries: StoredBgJob[];
-};
-
 /** `<autoRoot>/bg` —— 由 `pi-auto-core/contract` 的 `bgIndexPath` 派生（路径口径唯一真源）。 */
 export function bgRoot(): string {
 	return path.dirname(bgIndexPath());
@@ -64,26 +54,22 @@ export function bgIndexPath(pid: number = process.pid): string {
 	return contractBgIndexPath(pid);
 }
 
-/** 读整份索引（v2 信封 / v1 裸数组归一成 `v:1`）；坏 JSON 按「没有后台命令」处理。 */
-export function readBgIndex(pid: number = process.pid): BgIndexFile | null {
-	let raw: unknown;
-	try {
-		raw = JSON.parse(fs.readFileSync(bgIndexPath(pid), "utf8"));
-	} catch {
-		return null;
-	}
-	const shaped = (job: unknown): boolean => typeof (job as BgJob)?.pid === "number";
-	if (Array.isArray(raw)) return { v: 1, pid, procStart: null, entries: raw.filter(shaped) as StoredBgJob[] };
-	const envelope = raw as { entries?: unknown; procStart?: unknown } | null;
-	if (envelope && typeof envelope === "object" && Array.isArray(envelope.entries)) {
-		return {
-			v: 2,
-			pid,
-			procStart: typeof envelope.procStart === "string" ? envelope.procStart : null,
-			entries: envelope.entries.filter(shaped) as StoredBgJob[],
-		};
-	}
-	return null;
+const timestamp = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
+
+function isJob(value: unknown): value is BgJob {
+	const job = value as BgJob;
+	return isWaitingEntry(value) && Number.isInteger(job.pid) && job.pid > 1 && job.pid <= 0x7fffffff &&
+		typeof job.command === "string" && !!job.command.trim() && typeof job.cwd === "string" &&
+		typeof job.log === "string" && typeof job.rcFile === "string" && timestamp(job.startedAt) &&
+		(job.procStart === undefined || (typeof job.procStart === "string" && /^[1-9]\d*$/.test(job.procStart))) &&
+		(job.deadlineAt === undefined || timestamp(job.deadlineAt)) &&
+		(job.timeoutMs === undefined || (Number.isFinite(job.timeoutMs) && job.timeoutMs >= 0 && Number.isFinite(new Date(Date.parse(job.startedAt) + job.timeoutMs).getTime()))) &&
+		(job.settledAt === undefined || timestamp(job.settledAt)) &&
+		(job.rc === undefined || typeof job.rc === "string");
+}
+
+export function readBgIndex(pid: number = process.pid) {
+	return currentIndex("bg", bgIndexPath(pid), pid, isJob);
 }
 
 /**
@@ -94,7 +80,7 @@ export function readBgIndex(pid: number = process.pid): BgIndexFile | null {
  * 把空串当成 `rc=""` 会让「settledAt 已留档、rc 却空」的条目出现（公开镜像 CI 实测
  * `pi-auto` 用例 ⑫ `'' !== '3'`），而且空串不是合法退出码，只可能是这个窗口。
  */
-export function readJobRc(job: StoredBgJob): string | undefined {
+export function readJobRc(job: BgJob): string | undefined {
 	if (!validJobPaths(job)) return undefined;
 	const rc = readWindow(job.rcFile, 64)?.text.trim();
 	return rc || undefined;
@@ -110,7 +96,7 @@ function jobDir(id: string): string | undefined {
 	return undefined;
 }
 
-export function validJobPaths(job: StoredBgJob): boolean {
+export function validJobPaths(job: BgJob): boolean {
 	const dir = jobDir(job.id);
 	return !!dir && job.log === path.join(dir, "out.log") && job.rcFile === path.join(dir, "rc");
 }
@@ -133,7 +119,7 @@ function readWindow(file: string, limit: number, tail = false) {
 	} catch { return undefined; }
 }
 
-export function readLogTail(job: StoredBgJob): string {
+export function readLogTail(job: BgJob): string {
 	const data = validJobPaths(job) && readWindow(job.log, 16_384, true);
 	if (!data) return "（日志缺失或不可读）";
 	const chars = Array.from(data.text);
@@ -142,21 +128,21 @@ export function readLogTail(job: StoredBgJob): string {
 }
 
 /** 在现场目录留一份收据，不把它放进等待索引。shared 的共享范围仍限本宿主进程。 */
-export function archiveJob(job: StoredBgJob): void {
-	if (!job.sessionId || !validJobPaths(job)) return;
+export function archiveJob(job: BgJob): void {
+	if (!validJobPaths(job)) return;
 	const file = path.join(bgRoot(), job.id, "result.json");
 	const record = { host: process.pid, start: procStartTime(), job: { ...job, settledAt: job.settledAt ?? new Date().toISOString() } };
 	if (!writeJsonAtomic(file, record, { mode: 0o600, compact: true })) audit({ kind: "bg-archive-failed", id: job.id });
 }
 
-export function readReceipt(id: string, scope: WaitScope): StoredBgJob | undefined {
+export function readReceipt(id: string, scope: WaitScope): BgJob | undefined {
 	const dir = jobDir(id);
 	if (!dir) return undefined;
 	try {
 		const raw = readWindow(path.join(dir, "result.json"), 1_048_576);
 		if (!raw) return undefined;
 		const { host, start, job } = JSON.parse(raw.text);
-		if (job?.id !== id || typeof job.command !== "string" || typeof job.sessionId !== "string" || !job.sessionId || !validJobPaths(job) || !isOwnJob(job, scope)) return undefined;
+		if (!isJob(job) || !job.settledAt || job.id !== id || !validJobPaths(job) || !isOwnJob(job, scope)) return undefined;
 		if (job.sessionId !== scope.sessionId && (host !== process.pid || !start || start !== procStartTime())) return undefined;
 		const age = Date.now() - Date.parse(job.settledAt);
 		if (age >= 0 && age < DEAD_JOB_DIR_AGE_MS) return job;
@@ -164,65 +150,16 @@ export function readReceipt(id: string, scope: WaitScope): StoredBgJob | undefin
 	return undefined;
 }
 
-/** 索引里的原始条目（**不过滤** `pid ≤ 1`）：清孤儿时要看到脏条目才能删掉它们。 */
-function readRawJobs(pid: number): StoredBgJob[] {
+export function readJobs(pid: number = process.pid): BgJob[] {
 	return readBgIndex(pid)?.entries ?? [];
 }
 
-export function readJobs(pid: number = process.pid): StoredBgJob[] {
-	// pid ≤ 1 是脏条目（起进程失败写成 -1、被写坏的 0）：-1 取反后是 kill(1)，0 会打自己的进程组。
-	return readRawJobs(pid).filter((job) => job.pid > 1);
+export function isOwnJob(job: BgJob, scope: WaitScope): boolean {
+	return isOwnWaitingEntry(job, scope.sessionId);
 }
 
-/**
- * 这条命令会不会叫醒本会话：自己的 + 显式共享。
- *
- * v1 老条目（没有 `sessionId`）**一律不算自己的**：归属只能靠时间窗猜，猜错就会在 `/new` 之后被上一进程的
- * 作业叫醒（2026-12-10 的 bug）。它们由 `retireLegacyBgJobs()` 退休，不参与归属判定。
- */
-export function isOwnJob(job: StoredBgJob, scope: WaitScope): boolean {
-	return !!job.sessionId && isOwnWaitingEntry(job, scope.sessionId);
-}
-
-/** 老件退休的审计去重由 `pi-auto-core#auditLegacyOnce` 统一维护（按批指纹只记一次）。 */
-/**
- * **退休 v1 老索引里的条目**（没有 `sessionId` 的那些）：从索引移除并落一条 `bg-legacy-retired` 审计。
- *
- * 为什么是退休而不是「迁移/认领」（2026-12-12 决定）：
- *   - 2.0 起写口一律 v2 信封 + 每条带 `sessionId`，v1 只可能来自 ≤3.2.x，用户已经升了一整个发布周期；
- *   - 「按时间窗猜归属」是这套机制里唯一会**猜错**的地方（猜错就跨会话叫醒），而它的收益只剩给早已不存在的
- *     会话补一次通知；
- *   - 条目移除后，`bg/<id>/` 现场按 `pruneDeadBgDirs()` 的年龄口径自然回收（out.log/rc 还能被人看到一天），
- *     审计里留着 id，事后能查「哪几条被退休了」。
- *
- * 读侧仍认 v1 裸数组（这一版只为认出它们；下一版连同裸数组读兼容一起删）。
- */
-export function retireLegacyBgJobs(pid: number = process.pid): { retired: number } {
-	const jobs = readBgIndex(pid)?.entries ?? [];
-	const legacy = jobs.filter((job) => !job.sessionId);
-	if (!legacy.length) return { retired: 0 };
-	const keep = jobs.filter((job) => job.sessionId);
-	auditLegacyOnce(pid, "bg-legacy-retired", legacy.map((job) => job.id), {
-		since: "v2-only",
-		pid,
-		firstStartedAt: legacy.map((job) => job.startedAt).sort()[0] ?? null,
-	});
-	writeJobs(keep, pid);
-	return { retired: legacy.length };
-}
-
-export function writeJobs(list: StoredBgJob[], pid: number = process.pid): void {
-	const file = bgIndexPath(pid);
-	if (!list.length) {
-		try {
-			fs.rmSync(file, { force: true });
-		} catch {
-			/* 删不掉就留一份空索引：读侧过滤后等于没有后台命令 */
-		}
-		return;
-	}
-	// 原子写只有一处实现（kit：`<file>.<pid>.tmp` + rename）；写不进去只影响本会话的索引。
-	writeJsonAtomic(file, { v: 2, pid, procStart: procStartTime() ?? null, entries: list } satisfies BgIndexFile);
+export function writeJobs(list: BgJob[], pid: number = process.pid): void {
+	writeWaitingIndex(bgIndexPath(pid), pid, list);
 }
 
 /**
@@ -232,7 +169,7 @@ export function writeJobs(list: StoredBgJob[], pid: number = process.pid): void 
 export const DEAD_JOB_DIR_AGE_MS = 86_400_000;
 
 /**
- * 清掉本会话索引里的孤儿条目：`pid ≤ 1` 的脏条目、以及 pid 已经不在的（命令被 kill/重启后
+ * 清掉本会话索引里 pid 已经不在的孤儿条目（命令被 kill/重启后
  * 永远没人写 rc，留一行「running」只会让人以为还有活在跑）。返回删掉的条数。
  *
  * 每条被删的死 job 都落 `bg-lost`（A3-P1-2）：否则「命令被 kill」与「命令还在跑」在磁盘上不可区分 ——
@@ -245,17 +182,17 @@ export const DEAD_JOB_DIR_AGE_MS = 86_400_000;
 export function pruneDeadBgJobs(
 	isAlive: (pid: number) => boolean = pidAlive,
 	pid: number = process.pid,
-	onLost?: (lost: StoredBgJob[]) => void,
+	onLost?: (lost: BgJob[]) => void,
 	/** 归属判据：别人的死条目静默回收（只落审计），不叫醒本会话。 */
-	isOwn: (job: StoredBgJob) => boolean = () => true,
+	isOwn: (job: BgJob) => boolean = () => true,
 	/** 归属会话回来收货：这一批终态留档交给本会话报告一次（随后条目从索引移除）。 */
-	onSettled?: (received: StoredBgJob[]) => void,
+	onSettled?: (received: BgJob[]) => void,
 ): number {
-	const jobs = readRawJobs(pid);
-	const keep: StoredBgJob[] = [];
-	const lost: StoredBgJob[] = [];
-	const received: StoredBgJob[] = [];
-	const foreignSettled: StoredBgJob[] = [];
+	const jobs = readJobs(pid);
+	const keep: BgJob[] = [];
+	const lost: BgJob[] = [];
+	const received: BgJob[] = [];
+	const foreignSettled: BgJob[] = [];
 	let foreign = 0;
 	let alreadyReported = 0;
 	for (const job of jobs) {
@@ -269,7 +206,7 @@ export function pruneDeadBgJobs(
 			} else foreignSettled.push(job);
 			continue;
 		}
-		if (Number.isInteger(job.pid) && job.pid > 1 && job.pid <= 0x7fffffff && isAlive(job.pid)) {
+		if (isAlive(job.pid)) {
 			keep.push(job);
 			continue;
 		}
@@ -293,7 +230,7 @@ export function pruneDeadBgJobs(
 	if (!removed) return 0;
 	for (const job of lost) audit({ kind: "bg-lost", id: job.id, pid: job.pid, via: "prune", cwd: job.cwd });
 	for (const job of foreignSettled) {
-		audit({ kind: "bg-settled-pruned", id: job.id, pid: job.pid, rc: job.rc ?? null, sessionId: job.sessionId ?? null, via: "prune", cwd: job.cwd });
+		audit({ kind: "bg-settled-pruned", id: job.id, pid: job.pid, rc: job.rc ?? null, sessionId: job.sessionId, via: "prune", cwd: job.cwd });
 	}
 	writeJobs(keep, pid);
 	if (lost.length) onLost?.(lost);
@@ -307,18 +244,17 @@ export function pruneDeadBgJobs(
  * 死会话的 `bg/<pid>.json` 先回收（A3-P1-2）：没人再收货的索引会把 job 目录**永久**钉住
  * （目录清理按「有人认领」跳过），而索引本身只是本会话的一张快照，删了不丢现场（out.log/rc 还在目录里）。
  */
-function referencedJobIds(): Set<string> {
+function referencedJobIds(): Set<string> | null {
 	const ids = new Set<string>();
 	let files: string[] = [];
 	try {
 		files = fs.readdirSync(bgRoot());
 	} catch {
-		return ids;
+		return null;
 	}
 	for (const file of files) {
-		if (!file.endsWith(".json")) continue;
 		const pid = Number(/^(\d+)\.json$/.exec(file)?.[1]);
-		if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff) continue;
+		if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) continue;
 		if (pid !== process.pid && !pidAlive(pid)) {
 			try {
 				fs.rmSync(path.join(bgRoot(), file), { force: true });
@@ -328,8 +264,13 @@ function referencedJobIds(): Set<string> {
 				/* 删不掉就继续当它在（宁可不收目录，也不要把有人认领的现场清掉） */
 			}
 		}
-		// 两种形状都要认（v1 裸数组 / v2 信封）：写口已经一律 v2，只认裸数组会让引用集为空。
-		for (const job of readBgIndex(pid)?.entries ?? []) ids.add(job.id);
+		// 不按本宿主、会话或可执行性筛选。活索引不可读时无法证明无引用，本轮不删目录。
+		const index = readWaitingIndex(path.join(bgRoot(), file), pid);
+		if (!index) return null;
+		for (const entry of index.entries) {
+			const id = (entry as { id?: unknown } | null)?.id;
+			if (typeof id === "string") ids.add(id);
+		}
 	}
 	return ids;
 }
@@ -340,6 +281,7 @@ function referencedJobIds(): Set<string> {
  */
 export function pruneDeadBgDirs(now: number = Date.now(), maxAgeMs: number = DEAD_JOB_DIR_AGE_MS): number {
 	const referenced = referencedJobIds();
+	if (!referenced) return 0;
 	let entries: string[] = [];
 	try {
 		entries = fs.readdirSync(bgRoot());

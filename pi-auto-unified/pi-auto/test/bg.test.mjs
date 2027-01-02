@@ -1,16 +1,17 @@
 // pi-auto-bg 门禁（拆分自 pi-auto/test）：auto_bg 工具 / 后台命令状态根 / 超时保底 / 会话归属。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import fs from "node:fs";
 import test from "node:test";
 
 import { createHost, sleep, waitFor } from "./helpers.mjs";
 import { DEFAULT_BG_TIMEOUT_MS } from "pi-auto-core/policy";
 import { bgTimeoutMs, bgPollIntervalMs } from "../src/policy/bg.ts";
-import { bgIndexPath, bgRoot, pruneDeadBgDirs, readJobs, retireLegacyBgJobs, writeJobs } from "../src/units/bg/store.ts";
+import { bgIndexPath, bgRoot, pruneDeadBgDirs, readBgIndex, readJobs, writeJobs } from "../src/units/bg/store.ts";
 import { createBgUnit } from "../src/units/bg/index.ts";
-import { MAX_TIMEOUT_MS } from "pi-auto-core";
+import { MAX_TIMEOUT_MS, procStartTime } from "pi-auto-core";
 
 // 这里只跑会自然退出的短命令。假死 pid 不查真实 /proc；连判活探针也不发给系统。
 test.beforeEach((t) => {
@@ -35,6 +36,13 @@ test("bgPollIntervalMs：默认 5s、正常覆盖生效、超 2^31-1 夹到 MAX_
 	}
 });
 
+function assertShortWake(text, log) {
+	assert.ok(text.includes(log), "唤醒消息必须包含完整日志路径");
+	// 只统一测试机的临时目录前缀，日志相对路径、命令摘要和提示仍计入预算。
+	const length = text.replace(tmpdir(), "<tmp>").length;
+	assert.ok(length < 300, `唤醒消息要短（实得 ${length} 字符）`);
+}
+
 test("auto_bg：起进程、结束带回 rc 与日志路径指针（不内联长日志尾），并从 list 里移除", async () => {
 	const h = createHost({ cwd: "/tmp" });
 	try {
@@ -51,8 +59,7 @@ test("auto_bg：起进程、结束带回 rc 与日志路径指针（不内联长
 		assert.equal(readJobs().length, 1);
 		assert.ok(await waitFor(() => h.woken().some((m) => /rc=7/.test(m.text))), "应带回 rc=7");
 		const msg = h.woken().find((m) => /rc=7/.test(m.text));
-		assert.ok(msg.text.includes(job.log), "唤醒消息必须包含日志路径");
-		assert.ok(msg.text.length < 300, `唤醒消息要短（实得 ${msg.text.length} 字符）`);
+		assertShortWake(msg.text, job.log);
 		assert.doesNotMatch(msg.text, /tail-line-1\b/, "日志尾不内联进模型消息");
 		assert.match(readFileSync(job.log, "utf8"), /tail-line-40/, "日志文件本身仍有尾部现场");
 		const tail = await h.callTool("auto_bg", { action: "tail", id: job.id });
@@ -66,7 +73,6 @@ test("auto_bg：起进程、结束带回 rc 与日志路径指针（不内联长
 test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost），索引移除并唤醒（P1-4）", async () => {
 	const h = createHost();
 	const wakes = [];
-	// 归属判据按真实注入给（生产里 startedAt 一定有值）；缺它的旧口径会把 v1 条目当自己的。
 	const ownScope = () => ({ sessionId: "s1", startedAt: new Date(Date.now() - 60_000).toISOString() });
 	const unit = createBgUnit({ registerTool: () => undefined }, (m) => wakes.push(m), () => undefined, ownScope);
 	try {
@@ -83,7 +89,6 @@ test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost）�
 				log: join(dir, "out.log"),
 				rcFile: join(dir, "rc"),
 				startedAt: new Date().toISOString(),
-				// v2 起每条必带归属（v1 条目现在会被 retireLegacyBgJobs 退休，不再参与叫醒判定）。
 				sessionId: "s1",
 				origin: "session",
 			},
@@ -92,8 +97,7 @@ test("auto_bg：rc 缺失但 pid 已死 ⇒ 按命令消失结单（bg-lost）�
 		assert.ok(await waitFor(() => wakes.some((m) => /后台命令消失/.test(m.text))), "死 pid 且无 rc 必须结单唤醒");
 		const msg = wakes.find((m) => /后台命令消失/.test(m.text));
 		assert.match(msg.text, /long-command --flag/);
-		assert.ok(msg.text.includes(join(dir, "out.log")), "唤醒消息必须包含日志路径");
-		assert.ok(msg.text.length < 300, `唤醒消息要短（实得 ${msg.text.length} 字符）`);
+		assertShortWake(msg.text, join(dir, "out.log"));
 		assert.doesNotMatch(msg.text, /lost-tail-content/, "日志尾不内联进模型消息");
 		assert.equal(msg.kind, "bg");
 		assert.equal(readJobs().length, 0, "索引条目必须移除");
@@ -129,7 +133,6 @@ test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，
 		}
 		const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
 		utimesSync(stale, twoDaysAgo, twoDaysAgo);
-		// 归属必填（v2）：没有 sessionId 的 v1 条目按「startedAt >= 会话开始」判领，测试不该靠那条兜底。
 		const entry = (id, pid, dir) => ({
 			id,
 			pid,
@@ -142,16 +145,12 @@ test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，
 			origin: "session",
 		});
 		// 一条真活（当前进程）、一条已死 pid、两条脏 pid≤1；目录一个有人认领、一个超过 1 天没人认领。
-		writeFileSync(
-			bgIndexPath(),
-			JSON.stringify([
-				entry("bg-live", process.pid, fresh),
-				// 已死且**没落 rc** 的条目才是「命令消失」；rc 还在的死条目按完成收货（见 session-scope ⑱#）。
-				{ ...entry("bg-dead", 999_999, stale), rcFile: join(root, "bg-dead-missing.rc") },
-				entry("bg-zero", 0, stale),
-				entry("bg-neg", -1, stale),
-			]),
-		);
+		writeJobs([
+			entry("bg-live", process.pid, fresh),
+			entry("bg-dead", 999_999, join(root, "bg-dead")),
+			entry("bg-zero", 0, stale),
+			entry("bg-neg", -1, stale),
+		]);
 
 		await h.boot();
 		assert.deepEqual(
@@ -159,6 +158,7 @@ test("session_start 清孤儿 bg：索引里 pid≤1 或已死的条目删掉，
 			["bg-live"],
 			"死 pid 与 pid≤1 的条目都该删",
 		);
+		assert.doesNotMatch(h.audit(), /bg-zero|bg-neg/, "脏 pid 不触发丢失通知");
 		assert.ok(existsSync(fresh), "还有条目的目录不能动");
 		assert.equal(existsSync(stale), false, "没人认领且超过 1 天的目录该清掉");
 		assert.match(h.audit(), /bg-prune/);
@@ -186,20 +186,9 @@ test("bg 死索引被回收：不再钉住 job 目录，并落 bg-index-pruned�
 		const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
 		utimesSync(dir, twoDaysAgo, twoDaysAgo);
 		const deadIndex = join(root, "999997.json");
-		writeFileSync(
-			deadIndex,
-			JSON.stringify([
-				{
-					id: "bg-pinned",
-					pid: 999_997,
-					command: "sleep 1",
-					cwd: "/tmp",
-					log: join(dir, "out.log"),
-					rcFile: join(dir, "rc"),
-					startedAt: "",
-				},
-			]),
-		);
+		writeFileSync(deadIndex, JSON.stringify({
+			v: 2, pid: 999_997, procStart: "123", entries: [{ id: "bg-pinned", pid: 999_997, sessionId: "gone" }],
+		}));
 		await h.boot();
 		assert.equal(existsSync(deadIndex), false, "死会话的索引没人再收货");
 		assert.equal(existsSync(dir), false, "索引没了才算「没人认领」，目录才能按年龄清");
@@ -231,8 +220,7 @@ test("⑫ 阴性控制：/new 之后别人的后台命令结单留档，不叫�
 		assert.equal(archived.rc, "3");
 
 		// prune 路径：别人的死 job 静默回收（审计 foreign:true），一次 wake 都不发。
-		const raw = JSON.parse(readFileSync(bgIndexPath(process.pid), "utf8"));
-		const entries = (Array.isArray(raw) ? raw : raw.entries).concat([
+		writeJobs([...readJobs(),
 			{
 				id: "bg-foreign-dead",
 				pid: 999_999,
@@ -245,7 +233,6 @@ test("⑫ 阴性控制：/new 之后别人的后台命令结单留档，不叫�
 				origin: "session",
 			},
 		]);
-		writeFileSync(bgIndexPath(process.pid), JSON.stringify(Array.isArray(raw) ? entries : { ...raw, entries }));
 		await b.boot({ reason: "new" });
 		await sleep(50);
 		assert.ok(!readJobs().some((j) => j.id === "bg-foreign-dead"), "别人的死条目静默回收");
@@ -259,95 +246,52 @@ test("⑫ 阴性控制：/new 之后别人的后台命令结单留档，不叫�
 // ---------------------------------------------------------------- 辅助单测（不启宿主）
 
 
-test("⑬ bg 索引两种形状都钉住 job 目录：v1 裸数组与 v2 信封各自 pruneDeadBgDirs 返回 0", () => {
-	const h = createHost({ sessionId: "s1" });
-	try {
-		const root = bgRoot();
-		mkdirSync(root, { recursive: true });
-		const job = (id) => ({
-			id,
-			pid: process.pid,
-			command: "sleep 1",
-			cwd: "/tmp",
-			log: join(root, id, "out.log"),
-			rcFile: join(root, id, "rc"),
-			startedAt: new Date().toISOString(),
-			sessionId: "s1",
-			origin: "session",
-		});
-		const mdDir = (id) => {
-			const dir = join(root, id);
-			mkdirSync(dir, { recursive: true });
-			writeFileSync(join(dir, "rc"), "0");
-			const old = new Date(Date.now() - 2 * 86_400_000);
-			utimesSync(dir, old, old);
-			return dir;
-		};
-
-		// v1 裸数组（手写老索引）：id 有人认领 ⇒ 目录不许动。
-		const d1 = mdDir("bg-v1-ref");
-		writeFileSync(bgIndexPath(), JSON.stringify([job("bg-v1-ref")]));
-		assert.equal(pruneDeadBgDirs(), 0, "v1 裸数组里的 id 也算「有人认领」");
-		assert.ok(existsSync(d1));
-
-		// v2 信封（写口现在的形状）：以前 referencedJobIds 只认裸数组 ⇒ 引用集为空 ⇒ 活 job 目录被删。
-		writeJobs([job("bg-v1-ref")]);
-		assert.deepEqual(Object.keys(JSON.parse(readFileSync(bgIndexPath(), "utf8"))), ["v", "pid", "procStart", "entries"]);
-		assert.equal(pruneDeadBgDirs(), 0, "v2 信封同样必须钉住目录");
-		assert.ok(existsSync(d1), "仍在索引、进程还活着的 job 目录不许删（否则 out.log/rc 丢 ⇒ 假超时）");
-
-		// 阴性控制：条目真的从索引消失 ⇒ 目录按年龄回收（别把清理本身打死）。
-		writeJobs([]);
-		assert.equal(pruneDeadBgDirs(), 1);
-		assert.equal(existsSync(d1), false);
-	} finally {
-		h.cleanup();
+test("⑬ 活宿主索引保护日志：无法解码时停收；合法 v2 按引用收，去引用后按年龄收", (t) => {
+	const h = createHost();
+	t.after(() => h.cleanup());
+	const dir = join(bgRoot(), "bg-log");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "out.log"), "evidence");
+	const old = new Date(Date.now() - 2 * 86_400_000);
+	utimesSync(dir, old, old);
+	const ref = { id: "bg-log", pid: process.pid };
+	for (const raw of ["{", JSON.stringify([ref]), JSON.stringify({ v: 3, entries: [ref] })]) {
+		writeFileSync(bgIndexPath(), raw);
+		assert.equal(pruneDeadBgDirs(), 0);
+		assert.equal(readFileSync(bgIndexPath(), "utf8"), raw);
+		assert.equal(readFileSync(join(dir, "out.log"), "utf8"), "evidence");
 	}
+	writeJobs([ref]); // 有 id 但无归属：保护现场，不进入轮询。
+	assert.deepEqual(readJobs(), []);
+	assert.deepEqual(Object.keys(JSON.parse(readFileSync(bgIndexPath(), "utf8"))), ["v", "pid", "procStart", "entries"]);
+	assert.equal(pruneDeadBgDirs(), 0);
+	assert.ok(existsSync(dir));
+	writeJobs([]);
+	assert.equal(pruneDeadBgDirs(), 1);
+	assert.equal(existsSync(dir), false);
 });
 
-
-test("⑮ v1 老 bg 条目（无 sessionId）一律退休：不认领、不叫醒，落 bg-legacy-retired 后索引只剩 v2 条目", async () => {
-	const a = createHost({ sessionId: "s1", cwd: "/tmp" });
-	await a.boot({ reason: "startup" });
-	await a.shutdown("new");
-	const b = createHost({ dir: a.dir, sessionId: "s2", cwd: "/tmp" });
-	try {
-		process.env.PI_AUTO_BG_POLL_MS = "20";
-		const root = bgRoot();
-		const mkDir = (id) => {
-			const dir = join(root, id);
-			mkdirSync(dir, { recursive: true });
-			writeFileSync(join(dir, "rc"), "0");
-			return dir;
-		};
-		const before = mkDir("bg-legacy-old");
-		const after = mkDir("bg-legacy-new");
-		const v1 = (id, dir, startedAt) => ({
-			id,
-			pid: process.pid,
-			command: "sleep 1",
-			cwd: "/tmp",
-			log: join(dir, "out.log"),
-			rcFile: join(dir, "rc"),
-			startedAt,
-		});
-		writeFileSync(
-			bgIndexPath(),
-			JSON.stringify([
-				v1("bg-legacy-old", before, new Date(Date.now() - 3_600_000).toISOString()),
-				v1("bg-legacy-new", after, new Date(Date.now() + 1_000).toISOString()),
-			]),
-		);
-		await b.boot({ reason: "new" });
-		await sleep(400);
-		assert.equal(b.woken().length, 0, "v1 条目一条都不叫醒（旧口径会把「晚于会话开始」的那条认领）");
-		assert.match(b.audit(), /"kind":"bg-legacy-retired","ids":\["bg-legacy-old","bg-legacy-new"\]/);
-		assert.equal(readJobs().length, 0, "退休 = 从索引移除，不再长期挂着「休眠」条目");
-		// 现场目录按年龄回收（条目没了就不再「有人认领」）：一天内的现场仍在，够人看。
-		assert.ok(existsSync(before) && existsSync(after), "现场目录不在退休时删（out.log/rc 留一天）");
-	} finally {
-		b.cleanup();
-	}
+test("⑮ v1 裸数组：有无归属、时间早晚均不认领、收货或迁移，保留现场", async (t) => {
+	const h = createHost({ sessionId: "s2" });
+	t.after(() => h.cleanup());
+	const dir = join(bgRoot(), "bg-legacy");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "rc"), "0");
+	const job = { id: "bg-legacy", pid: 999_999, command: "fake", cwd: h.dir, log: join(dir, "out.log"),
+		rcFile: join(dir, "rc"), startedAt: new Date(Date.now() - 3_600_000).toISOString() };
+	const raw = JSON.stringify([job, { ...job, startedAt: new Date(Date.now() + 1000).toISOString() },
+		{ ...job, sessionId: "s1" }, { ...job, sessionId: "s2", origin: "shared" }]);
+	writeFileSync(bgIndexPath(), raw);
+	await h.boot({ reason: "new" });
+	assert.equal(h.units.bg.adoptWaiting("fork", "s1"), 0);
+	assert.equal(readBgIndex(), null);
+	assert.deepEqual(readJobs(), []);
+	assert.equal(h.units.bg.dropWaiting().stopped, false);
+	h.units.waker.flush();
+	assert.deepEqual(h.woken(), []);
+	assert.doesNotMatch(h.audit(), /bg-legacy-retired|bg-received|bg-adopted/);
+	assert.equal(readFileSync(bgIndexPath(), "utf8"), raw);
+	assert.equal(readFileSync(job.rcFile, "utf8"), "0");
 });
 
 test("⑯ 已结单（settledAt）条目有归宿：外来件 pruner 带审计回收，归属会话回来则收货一次后移除", async () => {
@@ -386,37 +330,30 @@ test("⑯ 已结单（settledAt）条目有归宿：外来件 pruner 带审计�
 	}
 });
 
-test("⑰ bg 退休审计按批指纹去重：同一批不重复刷，同进程第二批不同的老条目照常落审计", () => {
+test("⑰ v2 混合索引：只收养合法来源；缺归属、未知 origin、坏字段不结单或唤醒", async (t) => {
 	const h = createHost({ sessionId: "s2" });
-	try {
-		const oldEntry = (id) => ({
-			id,
-			pid: process.pid,
-			command: "sleep 1",
-			cwd: "/tmp",
-			log: "/tmp/out.log",
-			rcFile: "/tmp/rc",
-			startedAt: new Date(Date.now() - 60_000).toISOString(),
-		});
-		const retiredAudits = () => h.audit().match(/"kind":"bg-legacy-retired"/g)?.length ?? 0;
-
-		writeJobs([oldEntry("d1")]);
-		assert.equal(retireLegacyBgJobs().retired, 1);
-		assert.equal(retiredAudits(), 1);
-
-		// 同一批再来一遍（重复 reconcile / 写失败重试的等价场景）：没有可退休的 ⇒ 不再刷。
-		writeJobs([oldEntry("d1")]);
-		assert.equal(retireLegacyBgJobs().retired, 1);
-		assert.equal(retiredAudits(), 1, "同一批重复退休不重复刷审计");
-
-		// 同进程第二批（/new 后又来一份老索引）：旧键 `${pid}:${kind}` 会把它整批吞掉。
-		writeJobs([oldEntry("d2")]);
-		assert.equal(retireLegacyBgJobs().retired, 1);
-		assert.equal(retiredAudits(), 2, "不同批必须各记一次");
-		assert.match(h.audit(), /"kind":"bg-legacy-retired","ids":\["d2"\]/);
-	} finally {
-		h.cleanup();
-	}
+	t.after(() => h.cleanup());
+	await h.boot();
+	const root = bgRoot();
+	const job = (id, sessionId) => ({ id, pid: process.pid, sessionId, command: "fixture", cwd: h.dir, startedAt: new Date().toISOString(),
+		log: join(root, id, "out.log"), rcFile: join(root, id, "rc") });
+	const keep = [job("bg-other", "s0"), { ...job("bg-shared", "s0"), origin: "shared" }];
+	const parent = job("bg-parent", "s1");
+	const invalid = [undefined, "", " ", "unknown", 123].map(id => ({ ...job("bg-invalid", id), origin: "shared", pid: 999_999 }));
+	writeJobs([null, ...keep, ...invalid, { ...parent, origin: "other" }, { ...parent, command: 5 }, parent]);
+	const raw = readFileSync(bgIndexPath(), "utf8");
+	assert.deepEqual(readJobs(), [...keep, parent]);
+	assert.equal(h.units.bg.count(), 1);
+	assert.equal(h.units.bg.prune().jobs, 0);
+	assert.equal(readFileSync(bgIndexPath(), "utf8"), raw);
+	assert.equal(h.units.bg.adoptWaiting("fork", "s1"), 1);
+	assert.deepEqual(JSON.parse(readFileSync(bgIndexPath(), "utf8")), {
+		v: 2, pid: process.pid, procStart: procStartTime() ?? null, entries: [...keep, { ...parent, sessionId: "s2" }],
+	});
+	assert.equal(h.units.bg.count(), 2);
+	h.units.waker.flush();
+	assert.deepEqual(h.woken(), []);
+	assert.doesNotMatch(h.audit(), /bg-lost|bg-received/);
 });
 
 test("⑱ off = 本会话不再被 shared 后台命令叫醒：轮询立即撤，进程照跑完、索引与 out.log/rc 照留", async () => {

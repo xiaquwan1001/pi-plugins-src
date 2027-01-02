@@ -15,9 +15,6 @@ export type TimerEntry = {
 	origin?: WaitOrigin;
 };
 
-/** 盘上的条目：`sessionId`/`origin` 可选只是为**读完就退休**的 v1 老文件留一个读形状（见 `retireLegacyTimers`）。 */
-export type StoredTimerEntry = Omit<TimerEntry, "sessionId" | "origin"> & { sessionId?: string; origin?: WaitOrigin };
-
 /** 计时器上限：会话内 setTimeout 只可靠到几小时~几天。 */
 export const MAX_TIMER_MS = 7 * 86_400_000;
 
@@ -27,8 +24,8 @@ export const MAX_TIMER_MS = 7 * 86_400_000;
  * 2026-12-05 事故（两个长跑项目各一次）：一轮里每到 checkpoint 就再排一个 `auto_timer`，
  * 旧条目没人撤 ⇒ 6 条 dueAt 挤在 15 分钟内，到点各塞一条，同一个收口动作被叫 4 次。
  */
-export function supersedePendingTimers(list: StoredTimerEntry[], entry: TimerEntry): { list: StoredTimerEntry[]; replaced: StoredTimerEntry[] } {
-	const key = (t: StoredTimerEntry) => t.cwd ?? "";
+export function supersedePendingTimers(list: TimerEntry[], entry: TimerEntry): { list: TimerEntry[]; replaced: TimerEntry[] } {
+	const key = (t: TimerEntry) => t.cwd ?? "";
 	const replaced = list.filter((t) => key(t) === key(entry) && t.id !== entry.id);
 	return { list: [...list.filter((t) => !replaced.includes(t)), entry], replaced };
 }

@@ -17,7 +17,7 @@ for (const reason of ["fork", "new"]) {
 			await h.callTool("auto_timer", { action: "set", after: "2h", note: id, shared, stack: true });
 			writeJobs([...readJobs(), {
 				id, sessionId, origin: shared ? "shared" : "session", pid: process.pid,
-				cwd: h.ctx.cwd, startedAt: new Date().toISOString(), command: id, rcFile: h.dir + "/no-rc",
+				cwd: h.ctx.cwd, startedAt: new Date().toISOString(), command: id, log: h.dir + "/out.log", rcFile: h.dir + "/no-rc",
 			}]);
 		};
 		await h.boot({ reason: "startup" });

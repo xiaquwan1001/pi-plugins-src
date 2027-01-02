@@ -1,14 +1,15 @@
 import fs from "node:fs";
-import type { StoredBgJob } from "./store.ts";
+import { validJobPaths, type BgJob } from "./store.ts";
 
 export type SignalResult = { sent: true } | { sent: false; reason: string };
 
 /** pidAlive 允许无法读 /proc 时降级为存在性探测，不能用它授权发信号。每次都从同一份
  * stat 核对 pid、进程组、会话和 starttime。detached 的 bash 必须是独立会话及组的首进程。 */
-export function signalJobGroup(job: StoredBgJob, signal: "SIGTERM" | "SIGKILL"): SignalResult {
+export function signalJobGroup(job: BgJob, signal: "SIGTERM" | "SIGKILL"): SignalResult {
 	const { pid, procStart } = job;
 	if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff || pid === process.pid) return { sent: false, reason: "invalid-pid" };
 	if (typeof procStart !== "string" || !/^[1-9]\d*$/.test(procStart)) return { sent: false, reason: "missing-starttime" };
+	if (!validJobPaths(job)) return { sent: false, reason: "invalid-paths" };
 	let raw: string;
 	try {
 		raw = fs.readFileSync(`/proc/${pid}/stat`, "utf8");

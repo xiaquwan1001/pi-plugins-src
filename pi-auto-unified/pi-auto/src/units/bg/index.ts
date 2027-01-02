@@ -26,14 +26,11 @@ import {
 	pruneDeadBgJobs,
 	readJobRc,
 	readJobs,
-	retireLegacyBgJobs,
 	writeJobs,
 } from "./store.ts";
-import type { StoredBgJob } from "./store.ts";
+import type { BgJob } from "./store.ts";
 import { signalJobGroup } from "./signal.ts";
-
-/** 命令条目在内部按盘上形状走（v1 老索引可能没有归属字段）。 */
-type BgJob = StoredBgJob;
+import { validSessionId } from "../waiting-index.ts";
 
 /** 超时保底：先 SIGTERM 整个进程组，宽限 10s 仍在就 SIGKILL（不宽限会漏掉挡住 TERM 的批）。 */
 const BG_KILL_GRACE_MS = 10_000;
@@ -45,7 +42,7 @@ function shortCommand(command: string): string {
 }
 
 /** 唤醒正文的日志指针：只给路径 + 读尾部的办法，不把 800 字符日志尾塞进模型消息。 */
-function logPointer(job: StoredBgJob): string {
+function logPointer(job: BgJob): string {
 	return `  日志：${job.log}（尾部：auto_bg({action:"tail", id:"${job.id}"})）`;
 }
 
@@ -117,11 +114,11 @@ export function createBgUnit(
 	/** 只收养直接来源的非共享条目。 */
 	const adoptWaiting = (by: string, source: string | null): number => {
 		const sessionId = selfScope().sessionId;
+		if (!validSessionId(sessionId) || !source) return 0;
 		const plan = planAdoptWaiting(readJobs(), sessionId, source);
 		if (!plan.ids.length) return 0;
 		writeJobs(plan.entries);
 		audit(bgAdoptedAudit(by, plan.ids, sessionId));
-		refresh();
 		return plan.ids.length;
 	};
 
@@ -161,7 +158,7 @@ export function createBgUnit(
 				const rc = readJobRc(job);
 				if (rc === undefined) {
 					// 判活仅用于轮询；它不能授权负 PID 信号。
-					if (Number.isInteger(job.pid) && job.pid <= 0x7fffffff && pidAlive(job.pid)) {
+					if (pidAlive(job.pid)) {
 						const deadline = bgDeadlineAt(job, bgTimeoutMs(process.env), Date.now());
 						if (Date.now() < deadline || job.timeoutError) {
 							keep.push(job);
@@ -229,7 +226,7 @@ export function createBgUnit(
 				if (!own(job)) {
 					// 别的会话的命令结束了：结单留档，**不叫醒**本会话（否则 /new 之后会被上一会话的作业打扰）。
 					keep.push(done);
-					audit({ kind: "bg-done-foreign", id: job.id, rc, sessionId: job.sessionId ?? null, log: job.log, command: job.command.slice(0, 120) });
+					audit({ kind: "bg-done-foreign", id: job.id, rc, sessionId: job.sessionId, log: job.log, command: job.command.slice(0, 120) });
 					continue;
 				}
 				wake({
@@ -263,7 +260,7 @@ export function createBgUnit(
 		return { stopped, jobs };
 	};
 
-	const state = (job: StoredBgJob): string => {
+	const state = (job: BgJob): string => {
 		if (job.settledAt) {
 			if (job.outcome === "cancelled") return "已取消（已发 SIGTERM）";
 			if (job.outcome === "timeout") return "已超时";
@@ -365,6 +362,8 @@ export function createBgUnit(
 			if (action !== "run") return fail(`未知 action：${action}（run | list | tail | cancel）`);
 			const command = String(p.command ?? "").trim();
 			if (!command) return fail("run 需要 command");
+			const sessionId = sessionIdOf(ctx);
+			if (!validSessionId(sessionId)) return fail("无法确认后台命令归属会话");
 			if (!fs.existsSync(ctx.cwd) || !fs.statSync(ctx.cwd).isDirectory()) return fail(`cwd 不存在：${ctx.cwd}`);
 			let timeoutMs = bgTimeoutMs(process.env);
 			const timeoutRaw = String(p.timeout ?? "").trim();
@@ -410,7 +409,7 @@ export function createBgUnit(
 					procStart: procStartTime(child.pid),
 					timeoutMs,
 					deadlineAt: new Date(Date.now() + timeoutMs).toISOString(),
-					sessionId: sessionIdOf(ctx) || "unknown",
+					sessionId,
 					// 默认只叫醒排它的会话；显式 shared:true 才是跨会话长期命令。
 					origin: p.shared ? "shared" : "session",
 				};
@@ -449,9 +448,6 @@ export function createBgUnit(
 		prune() {
 			// `off` 的会话不收货：索引与现场一律保留（含已结束未报告的），等 on 或下一个会话装载。
 			if (!receiving()) return { jobs: 0, dirs: 0 };
-			// 先退休 v1 老索引里没有归属字段的条目（不猜归属），再清条目、再清目录：
-			// 条目没删的话，目录还会被当成「有人认领」。
-			retireLegacyBgJobs();
 			// 删掉的死条目在本会话 wake 一次（A3-P1-2；以前只在轮询路径发 bg-lost，启动清理静默丢）。
 			// 别的会话的死条目静默回收（`bg-lost foreign:true` 审计，不 wake）：换会话不该被上一会话的尸检打扰。
 			const jobs = pruneDeadBgJobs(pidAlive, process.pid, (lost) => {

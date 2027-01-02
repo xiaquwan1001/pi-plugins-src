@@ -8,18 +8,12 @@ import crypto from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { notifyTag, sessionIdOf } from "pi-plugin-kit";
-import { audit, formatLocal, once, parseAfter, planAdoptWaiting, timerAdoptedAudit } from "pi-auto-core";
+import { audit, formatLocal, isOwnWaitingEntry, once, parseAfter, planAdoptWaiting, timerAdoptedAudit } from "pi-auto-core";
 import { MAX_TIMER_MS, supersedePendingTimers, timerLateMinutes } from "../../policy/timer.ts";
 import type { WakeMessage, WaitScope } from "pi-auto-core";
-import {
-	isOwnTimer,
-	pruneDeadTimerFiles,
-	readTimers,
-	readTimersFor,
-	retireLegacyTimers,
-	writeTimers,
-} from "./store.ts";
-import type { StoredTimerEntry, TimerEntry } from "../../policy/timer.ts";
+import { pruneDeadTimerFiles, readTimers, readTimersFor, writeTimers } from "./store.ts";
+import type { TimerEntry } from "../../policy/timer.ts";
+import { validSessionId } from "../waiting-index.ts";
 
 /** `off` 清场的结果：撤掉的条数 + **保留的**显式共享条数（后者必须在文案与审计里点名）。 */
 export interface DroppedWaiting {
@@ -43,10 +37,16 @@ export interface TimerUnit {
 	dispose(event: { reason?: string }): void;
 }
 
+function partitionTimers(sessionId: string) {
+	const own: TimerEntry[] = [], dormant: TimerEntry[] = [];
+	for (const t of readTimers()) (isOwnWaitingEntry(t, sessionId) ? own : dormant).push(t);
+	return { own, dormant };
+}
+
 /** 已经报过的休眠条目（每次 `reconcile` 都看盘，重复告警只会淹没日志）。 */
 const dormantWarned = new Set<string>();
 
-function timerText(entry: StoredTimerEntry): string {
+function timerText(entry: TimerEntry): string {
 	const at = formatLocal(new Date(entry.dueAt));
 	const lateMin = timerLateMinutes(entry.dueAt, Date.now());
 	return (
@@ -72,10 +72,14 @@ export function createTimerUnit(
 ): TimerUnit {
 	const handles = new Map<string, ReturnType<typeof setTimeout>>();
 
-	const fire = (entry: StoredTimerEntry): void => {
-		handles.delete(entry.id);
-		if (!receiving() || !isOwnTimer(entry, selfScope().sessionId)) return;
-		writeTimers(readTimers().filter((t) => t.id !== entry.id));
+	const fire = (armed: TimerEntry): void => {
+		handles.delete(armed.id);
+		if (!receiving()) return;
+		// 旧句柄不能绕过盘上的版本、进程或归属变化，也不能把失效的读取结果当空列表写回。
+		const disk = readTimers();
+		const entry = disk.find(t => t.id === armed.id && t.dueAt === armed.dueAt && isOwnWaitingEntry(t, selfScope().sessionId));
+		if (!entry) return;
+		writeTimers(disk.filter(t => t !== entry));
 		onChange();
 		wake({
 			text: timerText(entry),
@@ -95,7 +99,7 @@ export function createTimerUnit(
 		});
 	};
 
-	const arm = (entry: StoredTimerEntry): void => {
+	const arm = (entry: TimerEntry): void => {
 		const prev = handles.get(entry.id);
 		if (prev) clearTimeout(prev);
 		const handle = once(Math.max(0, entry.dueAt - Date.now()), () => fire(entry));
@@ -112,11 +116,7 @@ export function createTimerUnit(
 	 */
 	const reconcile = (): void => {
 		const scope = selfScope();
-		// v1 老条目（无 `sessionId`）与「整份是别的进程写的」都不猜归属：退休掉（见 store.ts）。
-		retireLegacyTimers();
-		const disk = readTimers();
-		const own = disk.filter((t) => isOwnTimer(t, scope.sessionId));
-		const dormant = disk.filter((t) => !isOwnTimer(t, scope.sessionId));
+		const { own, dormant } = partitionTimers(scope.sessionId);
 		if (dormant.length) {
 			const sig = dormant.map((t) => t.id).sort().join(",");
 			if (!dormantWarned.has(sig)) {
@@ -173,12 +173,11 @@ export function createTimerUnit(
 	/** `fork` / `new+parentSession`（交棒、克隆）：同一段对话的分支，等待的是同一件事 ⇒ 改写成认领。 */
 	const adoptWaiting = (by: string, source: string | null): number => {
 		const scope = selfScope();
-		retireLegacyTimers();
+		if (!validSessionId(scope.sessionId) || !source) return 0;
 		const plan = planAdoptWaiting(readTimers(), scope.sessionId, source);
 		if (!plan.ids.length) return 0;
 		writeTimers(plan.entries);
 		audit(timerAdoptedAudit(by, plan.ids, scope.sessionId, plan.from));
-		reconcile();
 		return plan.ids.length;
 	};
 
@@ -234,13 +233,11 @@ export function createTimerUnit(
 			const action = String(p.action ?? "list");
 			// 工具结果契约要求 details（AgentToolResult）；失败路径没有结构性数据，给空对象而不是省略字段。
 			const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: {}, isError: true });
-			const describe = (t: StoredTimerEntry) =>
+			const describe = (t: TimerEntry) =>
 				`  ${t.id}  ${formatLocal(new Date(t.dueAt))}${t.dueAt <= Date.now() ? "（已到点）" : ""}\n      ${t.note.replace(/\s+/g, " ").slice(0, 160)}`;
 
 			if (action === "list") {
-				const scope = selfScope();
-				const list = readTimersFor(scope.sessionId);
-				const dormant = readTimers().filter((t) => !isOwnTimer(t, scope.sessionId));
+				const { own: list, dormant } = partitionTimers(selfScope().sessionId);
 				const dormantNote = dormant.length
 					? `\n另休眠 ${dormant.length} 条（其他会话的，不会叫醒本会话；auto_timer cancel <id> 可清）`
 					: "";
@@ -270,7 +267,7 @@ export function createTimerUnit(
 						handles.delete(t.id);
 					}
 				}
-				writeTimers(after);
+				if (before.length !== after.length) writeTimers(after);
 				onChange();
 				audit({ kind: "timer-cancel", id, removed: before.length - after.length, cwd: ctx.cwd });
 				if (before.length === after.length) return fail(`没有这个计时器：${id}`);
@@ -289,7 +286,8 @@ export function createTimerUnit(
 			if (due.getTime() - Date.now() > MAX_TIMER_MS) {
 				return fail(`计时器最长 ${MAX_TIMER_MS / 86_400_000} 天；跨天开工请用 systemd timer + mailbox-send（见 README）`);
 			}
-			const sessionId = sessionIdOf(ctx) || "unknown";
+			const sessionId = sessionIdOf(ctx);
+			if (!validSessionId(sessionId)) return fail("无法确认计时器归属会话");
 			const entry: TimerEntry = {
 				id: `tm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
 				dueAt: due.getTime(),
@@ -303,7 +301,7 @@ export function createTimerUnit(
 			};
 			const all = readTimers();
 			// 互斥只在本会话自己的同 cwd 条目之间做：别的会话（休眠）与共享件一条都不许被这条顶掉。
-			const mutable = all.filter((t) => isOwnTimer(t, sessionId) && t.origin !== "shared" && (t.cwd ?? "") === (entry.cwd ?? ""));
+			const mutable = all.filter((t) => t.sessionId === sessionId && t.origin !== "shared" && (t.cwd ?? "") === (entry.cwd ?? ""));
 			const others = all.filter((t) => !mutable.includes(t));
 			const sup = p.stack ? { list: [...mutable, entry], replaced: [] as TimerEntry[] } : supersedePendingTimers(mutable, entry);
 			for (const t of sup.replaced) {
@@ -356,7 +354,7 @@ export function createTimerUnit(
 				const id = parts[1] ?? "all";
 				const before = readTimers();
 				const after = id === "all" ? [] : before.filter((t) => t.id !== id);
-				writeTimers(after);
+				if (before.length !== after.length) writeTimers(after);
 				reconcile();
 				audit({ kind: "timer-cancel", id, source: "tui", removed: before.length - after.length, cwd: ctx.cwd });
 				ctx.ui?.notify?.(`已取消 ${before.length - after.length} 条计时器（${id}）`, "info");
@@ -373,13 +371,18 @@ export function createTimerUnit(
 				ctx.ui?.notify?.("上限 7 天；跟进程走的计时器不适合跨天（跨天用 systemd timer + mailbox-send）", "error");
 				return;
 			}
+			const sessionId = sessionIdOf(ctx);
+			if (!validSessionId(sessionId)) {
+				ctx.ui?.notify?.("无法确认计时器归属会话", "error");
+				return;
+			}
 			const entry: TimerEntry = {
 				id: `tm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
 				dueAt: due.getTime(),
 				note: parts.slice(1).join(" ") || "（TUI 计时器）",
 				createdAt: new Date().toISOString(),
 				source: "tui",
-				sessionId: sessionIdOf(ctx) || "unknown",
+				sessionId,
 				// 用户显式排的：不绑定工作目录、不随 agent 收工消失（off 只清本会话的 agent 等待件）。
 				origin: "shared",
 			};

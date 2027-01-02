@@ -4,12 +4,13 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { bgIndexPath } from "pi-auto-core";
+import { bgIndexPath, procStartTime } from "pi-auto-core";
 import { createHost, sleep, waitFor } from "./helpers.mjs";
 import { MAX_TIMER_MS } from "../src/policy/timer.ts";
-import { pruneDeadTimerFiles, readTimerFile, readTimers, retireLegacyTimers, timersPath } from "../src/units/timer/store.ts";
+import { pruneDeadTimerFiles, readTimerFile, readTimers, timersPath } from "../src/units/timer/store.ts";
 
 const TIMER_FILE = () => timersPath(process.pid);
+const envelope = (entries) => ({ v: 2, pid: process.pid, procStart: procStartTime() ?? null, entries });
 function writeTimerFile(value) {
 	mkdirSync(dirname(TIMER_FILE()), { recursive: true });
 	writeFileSync(TIMER_FILE(), JSON.stringify(value));
@@ -176,7 +177,7 @@ test("timers 坏件：备份成 <pid>.json.bad + 审计 timers-corrupt（不再�
 		assert.equal(existsSync(timersPath(process.pid)), false, "挪走而不是留下，下一次读不再重复告警");
 		assert.match(h.audit(), /timers-corrupt/);
 		// 阴性对照：干净文件不产生 timers-corrupt
-		writeFileSync(timersPath(process.pid), "[]");
+		writeTimerFile(envelope([]));
 		assert.deepEqual(readTimers(), []);
 		assert.equal(h.audit().match(/timers-corrupt/g).length, 1, "只有那次坏件落审计");
 	} finally {
@@ -360,48 +361,27 @@ test("⑥ 阴性控制：/new 但 parentSession 是空串 ⇒ 不收养（审计
 	}
 });
 
-test("⑦ v1 老文件（无 sessionId）读完就退休：不叫醒、不猜归属，落 timer-legacy-retired 后从盘上移除", async () => {
-	const h = createHost({ sessionId: "s2" });
-	try {
-		writeTimerFile([
-			entry("legacy-1", {
-				// 早于本会话开始（boot 之后 startedAt 才写入状态）⇒ 旧口径会判「休眠」，现在一律退休。
-				createdAt: new Date(Date.now() - 60_000).toISOString(),
-				source: "agent",
-			}),
-		]);
+for (const source of ["agent", "tui"]) {
+	test(`v1 裸数组（${source}）：包括自称 shared / 直接来源的条目都不读、不收养、不迁移`, async (t) => {
+		const h = createHost({ sessionId: "s2" });
+		t.after(() => h.cleanup());
+		const bare = [
+			entry("old", { source, dueAt: 1, createdAt: new Date(Date.now() - 60_000).toISOString() }),
+			entry("shared", { source, dueAt: 1, sessionId: "s2", origin: "shared" }),
+			entry("parent", { source, dueAt: 1, sessionId: "s1" }),
+		];
+		writeTimerFile(bare);
 		await h.boot({ reason: "new" });
-		await sleep(400);
-		assert.equal(h.woken().length, 0, "退休条目不许叫醒本会话");
-		assert.match(h.audit(), /"kind":"timer-legacy-retired","ids":\["legacy-1"\]/);
-		assert.equal(readTimers().length, 0, "退休 = 从盘上移除（不再永久挂着休眠条目）");
-		assert.equal(existsSync(timersPath()), false, "空列表落盘即删文件");
-		const list = await h.callTool("auto_timer", { action: "list" });
-		assert.doesNotMatch(list.content[0].text, /legacy-1/, "退休条目不再出现在 list（它不是等待件了）");
-	} finally {
-		h.cleanup();
-	}
-});
-
-test("⑧ 退休不再按 source 分叉：v1 的用户 /timer 也退休（会话进程/会话没了就不存在唤醒），审计可查", async () => {
-	const h = createHost({ sessionId: "s2" });
-	try {
-		writeTimerFile([
-			entry("legacy-tui", {
-				createdAt: new Date(Date.now() - 60_000).toISOString(),
-				source: "tui",
-				cwd: undefined,
-			}),
-		]);
-		await h.boot({ reason: "new" });
-		await sleep(300);
-		assert.equal(h.woken().length, 0, "v1 用户 /timer 不再被收养（旧口径会 arm 它）");
-		assert.match(h.audit(), /"kind":"timer-legacy-retired","ids":\["legacy-tui"\]/);
-		assert.equal(readTimers().length, 0);
-	} finally {
-		h.cleanup();
-	}
-});
+		assert.equal(h.units.timer.adoptWaiting("fork", "s1"), 0);
+		h.units.timer.reconcile();
+		h.units.waker.flush();
+		assert.deepEqual(h.woken(), []);
+		assert.equal(readTimerFile(), null);
+		assert.deepEqual((await h.callTool("auto_timer", { action: "list" })).details, { timers: [], dormant: [] });
+		assert.equal(readFileSync(TIMER_FILE(), "utf8"), JSON.stringify(bare));
+		assert.doesNotMatch(h.audit(), /timer-legacy-retired|timer-adopted|timer-fired/);
+	});
+}
 
 test("⑨ v2 信封但 procStart 是别的进程（pid 复用）⇒ 整份退休：不 arm、不 wake，盘上清空", async () => {
 	const h = createHost({ sessionId: "s2" });
@@ -447,65 +427,81 @@ test("⑩ off = 清本会话：agent 的计时器撤掉，显式共享（/timer�
 });
 
 
-test("readTimerFile：v2 信封 / v1 裸数组 / 坏 JSON 三种形状", () => {
-	const h = createHost({ sessionId: "s1" });
-	try {
-		writeTimerFile([entry("bare", { sessionId: "s1" })]);
-		const v1 = readTimerFile();
-		assert.equal(v1.v, 1);
-		assert.equal(v1.procStart, null, "v1 没有进程身份 ⇒ 只用来认出它，交给 retireLegacyTimers 退休");
-
-		writeTimerFile({ v: 2, pid: process.pid, procStart: "123", entries: [entry("env", { sessionId: "s1" })] });
-		const v2 = readTimerFile();
-		assert.equal(v2.v, 2);
-		assert.equal(v2.procStart, "123");
-		assert.deepEqual(v2.entries.map((t) => t.id), ["env"]);
-	} finally {
-		h.cleanup();
+test("readTimerFile：只读 v2，拒绝缺版本、未知版本、错误 pid 和坏信封，不重写", async (t) => {
+	const h = createHost({ sessionId: "s2" });
+	t.after(() => h.cleanup());
+	await h.boot();
+	const v2 = envelope([entry("parent", { sessionId: "s1" }), entry("shared", { sessionId: "s1", origin: "shared", dueAt: 1 })]);
+	for (const patch of [{ v: undefined }, { v: 1 }, { v: "2" }, { v: 3 }, { pid: process.pid + 1 }, { entries: {} }, { procStart: 7 }]) {
+		const disk = { ...v2, ...patch };
+		writeTimerFile(disk);
+		assert.equal(readTimerFile(), null);
+		assert.equal(h.units.timer.adoptWaiting("fork", "s1"), 0);
+		h.units.timer.reconcile();
+		assert.equal(h.units.timer.count(), 0);
+		assert.equal(readFileSync(TIMER_FILE(), "utf8"), JSON.stringify(disk));
 	}
+	h.units.waker.flush();
+	assert.deepEqual(h.woken(), []);
+	writeTimerFile(v2);
+	assert.deepEqual(readTimerFile(), v2);
 });
 
-test("retireLegacyTimers：v1 条目（不分 source）一律退休、写回只剩 v2 条目、审计按批去重", () => {
+test("v2 混合条目：坏件和无归属共享件不参与；只收养来源，其他有效条目原样保留", async (t) => {
 	const h = createHost({ sessionId: "s2" });
-	try {
-		writeTimerFile([
-			entry("v1-agent", { createdAt: new Date(Date.now() - 60_000).toISOString() }),
-			entry("v1-tui", { createdAt: new Date(Date.now() - 60_000).toISOString(), source: "tui" }),
-			entry("v2-own", { sessionId: "s2" }),
-			entry("v2-shared", { sessionId: "s1", origin: "shared" }),
-		]);
-		const first = retireLegacyTimers();
-		assert.equal(first.entries, 2);
-		assert.equal(first.foreignProcess, false);
-		assert.deepEqual(first.ids, ["v1-agent", "v1-tui"]);
-		assert.match(h.audit(), /"kind":"timer-legacy-retired","ids":\["v1-agent","v1-tui"\]/);
-		assert.deepEqual(readTimers().map((t) => t.id), ["v2-own", "v2-shared"], "v2 条目一条都不动");
-
-		// 幂等：同一批再来一遍没有可退休的，也不再刷审计。
-		const second = retireLegacyTimers();
-		assert.equal(second.entries, 0);
-		assert.equal(h.audit().match(/"kind":"timer-legacy-retired"/g)?.length, 1, "同一批只记一次");
-	} finally {
-		h.cleanup();
-	}
+	t.after(() => h.cleanup());
+	await h.boot();
+	const keep = [entry("private", { sessionId: "s0", dueAt: 1 }), entry("shared", { sessionId: "s1", origin: "shared", dueAt: Date.now() + 60_000 })];
+	const source = entry("source", { sessionId: "s1", dueAt: Date.now() + 60_000 });
+	writeTimerFile(envelope([null, ...keep, source, ...[undefined, "", " ", "unknown", 123].map(sessionId =>
+		entry("bad", { sessionId, dueAt: 1, origin: "shared" })),
+		entry("bad-owner", { sessionId: "s1", origin: "other" }), entry("bad-note", { sessionId: "s1", note: 7, dueAt: 1 }),
+	]));
+	const raw = readFileSync(TIMER_FILE(), "utf8");
+	assert.deepEqual(readTimers(), [...keep, source]);
+	assert.equal(h.units.timer.count(), 1);
+	assert.equal(readFileSync(TIMER_FILE(), "utf8"), raw);
+	assert.equal(h.units.timer.adoptWaiting("fork", "s1"), 1);
+	h.units.timer.reconcile();
+	h.units.waker.flush();
+	assert.deepEqual(h.woken(), []);
+	assert.equal(h.units.timer.count(), 2);
+	assert.deepEqual(JSON.parse(readFileSync(TIMER_FILE(), "utf8")), envelope([...keep, { ...source, sessionId: "s2" }]));
 });
 
-test("retireLegacyTimers：信封 procStart 是别的进程 ⇒ 整份退休（含 v2 条目），审计带 ids", () => {
+test("无法确认会话时，工具和 TUI 都不会写入无归属的计时器", async (t) => {
+	const h = createHost();
+	t.after(() => h.cleanup());
+	await h.boot();
+	h.setSessionId("");
+	assert.equal((await h.callTool("auto_timer", { action: "set", after: "1h", shared: true })).isError, true);
+	await h.commands.timer.handler("1h note", h.ctx);
+	assert.equal(h.notifies.at(-1).level, "error");
+	assert.equal(existsSync(TIMER_FILE()), false);
+});
+
+test("已武装后换成未知版本：旧句柄不唤醒、不清盘", async (t) => {
+	const h = createHost();
+	t.after(() => h.cleanup());
+	await h.boot();
+	await h.callTool("auto_timer", { action: "set", after: "40ms" });
+	const unknown = { ...readTimerFile(), v: 3 };
+	writeTimerFile(unknown);
+	await sleep(100);
+	assert.deepEqual(h.woken(), []);
+	assert.equal(readFileSync(TIMER_FILE(), "utf8"), JSON.stringify(unknown));
+});
+
+test("复用 PID：收养前已拒绝，只退休旧宿主的索引", async (t) => {
 	const h = createHost({ sessionId: "s2" });
-	try {
-		writeTimerFile({
-			v: 2,
-			pid: process.pid,
-			procStart: "999999",
-			entries: [entry("a", { sessionId: "s2" }), entry("b", { sessionId: "s1", origin: "shared" })],
-		});
-		const out = retireLegacyTimers();
-		assert.deepEqual([out.entries, out.foreignProcess, out.ids], [2, true, ["a", "b"]]);
-		assert.match(h.audit(), /"kind":"timers-foreign-process-retired"/);
-		assert.equal(readTimers().length, 0);
-	} finally {
-		h.cleanup();
-	}
+	t.after(() => h.cleanup());
+	await h.boot();
+	writeTimerFile({ ...envelope([entry("a", { sessionId: "s1" })]), procStart: "999999999999999" });
+	assert.equal(h.units.timer.adoptWaiting("fork", "s1"), 0);
+	assert.equal(existsSync(TIMER_FILE()), false);
+	assert.equal(readTimerFile(), null);
+	assert.match(h.audit(), /timers-foreign-process-retired/);
+	assert.doesNotMatch(h.audit(), /timer-adopted/);
 });
 
 // ---------------------------------------------------------------- L3 reviewer 漏网（P1-1/P1-2/P2-1/P2-2/P2-3）

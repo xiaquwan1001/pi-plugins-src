@@ -4,24 +4,14 @@
  * **文件名按 pid，身份在条目里**（v2）：一个 pid 只有一份文件（`writeJsonAtomic` 并发语义不变），每条
  * 自带 `sessionId` + `origin`；`/new`、`/fork` reload 扩展实例而 pid 不变，`/reload`、`/resume` 的
  * sessionId 不变 ⇒ 继承/归属只看条目字段，零特判。
- * v1 老文件（裸数组、无 `sessionId`）读完就退休（`retireLegacyTimers()` 摘掉并落审计），不做「按时间窗
- * 猜归属」的迁移：唯一收益是给已不存在的会话补一次唤醒，代价是猜错就跨会话叫醒。
  */
 import fs from "node:fs";
 import path from "node:path";
 
-import { audit, auditLegacyOnce, isOwnWaitingEntry, pidAlive, procStartTime, writeJsonAtomic } from "pi-auto-core";
+import { audit, isOwnWaitingEntry, pidAlive } from "pi-auto-core";
 import { timersPath as contractTimersPath } from "pi-auto-core/contract";
-import type { StoredTimerEntry, TimerEntry } from "../../policy/timer.ts";
-
-/** 文件信封（v2）；读侧仍认 v1 裸数组（只为认出并退休它们，见 `retireLegacyTimers`）。 */
-export type TimerFile = {
-	v: 1 | 2;
-	pid: number;
-	/** 写这份文件的进程启动时刻（kit 的 `procStart` 口径）：pid 复用的防线。 */
-	procStart: string | null;
-	entries: StoredTimerEntry[];
-};
+import type { TimerEntry } from "../../policy/timer.ts";
+import { currentIndex, isWaitingEntry, writeWaitingIndex } from "../waiting-index.ts";
 
 /** `<autoRoot>/timers` —— 由 `pi-auto-core/contract` 的 `timersPath` 派生（路径口径唯一真源）。 */
 export function timersRoot(): string {
@@ -33,11 +23,6 @@ export function timersPath(pid: number = process.pid): string {
 	return contractTimersPath(pid);
 }
 
-/** 这条会不会叫醒本会话：自己的会话条目 + 显式共享（判据唯一实现 = pi-auto-core#isOwnWaitingEntry）。 */
-export function isOwnTimer(entry: StoredTimerEntry, sessionId: string): boolean {
-	return isOwnWaitingEntry(entry, sessionId);
-}
-
 /**
  * 同一进程里已经告警过的坏件。
  *
@@ -47,7 +32,6 @@ export function isOwnTimer(entry: StoredTimerEntry, sessionId: string): boolean 
  */
 const salvageWarned = new Set<string>();
 
-/** 老件退休的审计去重由 `pi-auto-core#auditLegacyOnce` 统一维护（按批指纹只记一次）。 */
 /**
  * 坏件处理：把解析不了的列表挪到 `<pid>.json.bad` 并落一条审计，再按「没有计时器」返回。
  *
@@ -68,119 +52,28 @@ function salvageCorruptTimers(file: string, reason: string): void {
 	audit({ kind: "timers-corrupt", pid: process.pid, file, backup, moved, reason });
 }
 
-const isTimerShaped = (t: unknown): boolean =>
-	Boolean(t) && typeof (t as TimerEntry).dueAt === "number" && typeof (t as TimerEntry).id === "string";
-
-/**
- * 读整份文件（v2 信封 / v1 裸数组）。坏 JSON 与既不是数组也不是信封的东西走 `timers-corrupt` 的旧口径。
- */
-export function readTimerFile(pid: number = process.pid): TimerFile | null {
-	const file = timersPath(pid);
-	let text: string;
-	try {
-		text = fs.readFileSync(file, "utf8");
-	} catch {
-		return null; // 没有这份文件 = 本会话没排过计时器（正常路径，不告警）
-	}
-	let raw: unknown;
-	try {
-		raw = JSON.parse(text);
-	} catch (error) {
-		salvageCorruptTimers(file, String(error).slice(0, 200));
-		return null;
-	}
-	if (Array.isArray(raw)) {
-		// v1：裸数组，条目没有 sessionId/origin/procStart（交给 retireLegacyTimers 退休）。
-		return { v: 1, pid, procStart: null, entries: raw.filter(isTimerShaped) as StoredTimerEntry[] };
-	}
-	const envelope = raw as { entries?: unknown; procStart?: unknown } | null;
-	if (envelope && typeof envelope === "object" && Array.isArray(envelope.entries)) {
-		return {
-			v: 2,
-			pid,
-			procStart: typeof envelope.procStart === "string" ? envelope.procStart : null,
-			entries: envelope.entries.filter(isTimerShaped) as StoredTimerEntry[],
-		};
-	}
-	salvageCorruptTimers(file, `not-array:${typeof raw}`);
-	return null;
+function isTimer(value: unknown): value is TimerEntry {
+	const t = value as TimerEntry;
+	return isWaitingEntry(value) && Number.isSafeInteger(t.dueAt) && t.dueAt > 0 && Number.isFinite(new Date(t.dueAt).getTime()) &&
+		typeof t.note === "string" && typeof t.createdAt === "string" && Number.isFinite(Date.parse(t.createdAt)) &&
+		(t.cwd === undefined || typeof t.cwd === "string");
 }
 
-/** 盘上所有条目（**不过滤归属**）：`reconcile` 判休眠、`off` 文案、`auto_timer list` 要看得见别会话的件。 */
-export function readTimers(pid: number = process.pid): StoredTimerEntry[] {
+export function readTimerFile(pid: number = process.pid) {
+	return currentIndex("timers", timersPath(pid), pid, isTimer, salvageCorruptTimers);
+}
+
+/** 包含其他会话的休眠件。 */
+export function readTimers(pid: number = process.pid): TimerEntry[] {
 	return readTimerFile(pid)?.entries ?? [];
 }
 
-/** 只会叫醒这个会话的条目（自己的 + `origin:"shared"`）。读/武装/计数都走这个口径。 */
-export function readTimersFor(sessionId: string, pid: number = process.pid): StoredTimerEntry[] {
-	return readTimers(pid).filter((t) => isOwnTimer(t, sessionId));
+export function readTimersFor(sessionId: string, pid: number = process.pid): TimerEntry[] {
+	return readTimers(pid).filter(t => isOwnWaitingEntry(t, sessionId));
 }
 
-export function writeTimers(list: StoredTimerEntry[], pid: number = process.pid): boolean {
-	const file = timersPath(pid);
-	if (!list.length) {
-		try {
-			fs.rmSync(file, { force: true });
-		} catch {
-			/* 删不掉就留一份空列表：读侧过滤后等于没有计时器 */
-		}
-		return true;
-	}
-	// 原子写只有一处实现（kit：`<file>.<pid>.tmp` + rename）；写不进去就少一次唤醒，不阻断会话。
-	return writeJsonAtomic(file, { v: 2, pid, procStart: procStartTime() ?? null, entries: list } satisfies TimerFile);
-}
-
-/**
- * **退休 v1 老条目**（无 `sessionId`）与「整份文件不是本进程写的」两种情况。
- *
- * 为什么不「按时间窗猜归属」：猜测（`createdAt >= sessionStartedAt` 认领、`source:"tui"` 收养）是唯一会
- * 猜错的地方——把别的会话等待当成本会话的（或静默吃掉用户意图），收益仅是给已不存在的会话补唤醒；
- * 留着 `legacy-unknown` 条目只会让索引增长且每次 `reconcile` 重判。
- * 退休口径：从盘移除 + 一条审计（`timer-legacy-retired` 按批去重），`auto_timer list` 不再看见；
- * 整份文件属别的进程（信封 `procStart` 不同 = pid 复用）整份退休，否则下次同 pid 起来会被误判成自己的。
- * 读侧仍认 v1 裸数组（这一版只为认出它们；下一版连同裸数组读兼容一起删）。
- */
-export interface LegacyRetirement {
-	entries: number;
-	foreignProcess: boolean;
-	/** 两条审计的批次 id 快照（排障用）。 */
-	ids: string[];
-}
-
-export function retireLegacyTimers(pid: number = process.pid): LegacyRetirement {
-	const out: LegacyRetirement = { entries: 0, foreignProcess: false, ids: [] };
-	const file = readTimerFile(pid);
-	if (!file) return out;
-	const ownProcStart = procStartTime();
-	const foreignProcess = Boolean(file.procStart && ownProcStart && file.procStart !== ownProcStart);
-	const legacy = file.entries.filter((entry) => !entry.sessionId);
-	if (!foreignProcess && !legacy.length) return out;
-
-	if (foreignProcess) {
-		// 整份文件属于上一个进程（pid 复用）：一条都不留，先审计再删。
-		const ids = file.entries.map((entry) => entry.id);
-		auditLegacyOnce(pid, "timers-foreign-process-retired", ids, {
-			pid,
-			file: timersPath(pid),
-			procStart: file.procStart,
-			own: ownProcStart ?? null,
-		});
-		out.foreignProcess = true;
-		out.entries = file.entries.length;
-		out.ids = ids;
-		writeTimers([], pid);
-		return out;
-	}
-
-	const ids = legacy.map((entry) => entry.id);
-	auditLegacyOnce(pid, "timer-legacy-retired", ids, { since: "v2-only", pid });
-	writeTimers(
-		file.entries.filter((entry) => entry.sessionId),
-		pid,
-	);
-	out.entries = legacy.length;
-	out.ids = ids;
-	return out;
+export function writeTimers(list: TimerEntry[], pid: number = process.pid): boolean {
+	return writeWaitingIndex(timersPath(pid), pid, list);
 }
 
 /**

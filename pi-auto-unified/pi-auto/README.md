@@ -66,7 +66,7 @@ src/
 |---|---|
 | `/astra-guard` | 受控模型的分支、预算、任务证据与安全状态；[配置和恢复](docs/model-policy.md) |
 | `auto_switch on\|off\|status`、`/auto on\|off\|status` | 本会话开关（管错误轻推/交接提醒/`on` 立即接上一轮/`off` 清场）；`off` = 收工（撤**本会话**的待响计时器与后台命令轮询 + 扣下未投递唤醒；后台命令进程/索引/out.log 一概不动，`on` 或下一个会话重载；`origin:"shared"` 的显式共享件保留，并在文案 `保留 N 条显式共享等待件` 与 `off-cleared.keptShared` 审计里点名）；`off` 带 `next`（+ 可选 `todo`/`human`/`taskId`/`checkpoints`）= **收工但留下下一批**：在 `<state>/next/<cwd 短哈希>.json` 写一份接手意图 marker（进程退出后才有人接手；`taskId`/`checkpoints` 仅在传入时写出，不传时 JSON 与旧 v1 形状逐键一致；裸 `off` 不写新 marker，但会清掉**本会话自己**留下的同 cwd 旧 marker，别的 `sessionId` 的 marker 不动；同 cwd 的 `on`、或 `session_start(new/fork)` 且开关开着时销掉）。**`on` 时若会话正空闲就立即接上一轮**（等于叫醒），回合中只置位、由 settle 排程。`human` 仅收**已实证且物理/权限上必须人做**的阻塞项（写清证据与具体动作），**禁写推测**（单次探测失败如“设备没插/需上电”应写 todo/next 并标待核实）。**交棒不在这个工具里**（入口唯一 = `session_handoff`）；`action:"handoff"` 只剩一个 deprecated alias，落 `handoff-deprecated-alias` 审计并在文案里指向新入口 |
-| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒**排它的那个会话**；同一 cwd 默认只留一个（`stack:true` 才并存）。条目自带归属（`sessionId` + `origin`）：`auto_timer` 默认 `origin:"session"`（换会话即休眠），`/timer 与 auto_timer({shared:true})` 是显式跨会话的 `"shared"`。开关关闭时两个入口都只保存，`on` 后恢复唤醒（已到点的立即补发）。`list` 会单独列一行「另休眠 N 条（其他会话或旧版本遗留）」 |
+| `auto_timer set\|list\|cancel`、`/timer 25m 备注` | 会话内计时器：到点叫醒**排它的那个会话**；同一 cwd 默认只留一个（`stack:true` 才并存）。条目自带归属（`sessionId` + `origin`）：`auto_timer` 默认 `origin:"session"`（换会话即休眠），`/timer 与 auto_timer({shared:true})` 是显式跨会话的 `"shared"`。开关关闭时两个入口都只保存，`on` 后恢复唤醒（已到点的立即补发）。`list` 会单独列一行「另休眠 N 条（其他会话的计时器）」 |
 | `auto_bg run\|list\|tail\|cancel` | 命令结束后带 rc 和日志路径叫醒归属会话；`shared:true` 允许同一宿主进程的其他会话收货。`list` 只列在途，`tail` 按 id 查运行中或结单后 1 天内的状态和日志（从末尾最多读 16 KiB，显示最多 4000 个字符）；收据随 `bg/<id>/` 清理，不触发轮询或唤醒。`cancel`（id 或 `all`）逐条报告，以 SIGTERM 发出为准，不保证已退出。超时默认 6 h（`timeout:"12h"` 或 `PI_AUTO_BG_TIMEOUT_MS` 可调），发 SIGTERM 后超时结单，10 s 后仍在则复核再发 SIGKILL。每次发信号都须核对 Linux `/proc` 的组长、会话和 `procStart`；无法确认不发信号。取消或超时 TERM 失败仍跟踪活任务，超时只提醒一次，不自动重试。 |
 | 夜间提醒（默认关） | 只给**活着的、开关还开着的**本会话发一条「该收盘了」；显式 `PI_AUTO_NIGHT_REMIND=HH:MM` 才开（如 `23:30`），未设/`off`/空 = 关 |
 | 通用交接线（默认三档 35% / 45% / 60%，提醒模式默认 off） | 上下文到线提醒交接（`PI_AUTO_HANDOFF=off\|remind\|manual\|auto`，默认 `off` 不提醒；显式 `remind` 时开关开着的会话递 wake、开关关着只上 UI，`manual` 连 off 会话也递进 agent）；**每个阈值只触发一次**（已发阈值集合持久化在 `AutoState.handoffFired`，同一会话内掉回低点再升也不重复发；文案体现当前阈值百分比；`PI_AUTO_HANDOFF_AT` 设置时兼容为自定义单阈值；未超阈值/启动时不预注入）；派发动作归 `pi-agent-handoff`。**通道判据**来自交接实现的 `capability()`：不可用（没装 / print / rpc 且 hub provider 不可达）时到线只审计 `handoff-skip` 并提醒一次「写 brief + `off`」，不假装交棒（hub 代管会话的通用 sessions API 可达时 `session_handoff` 可用；旧 hub 才回退 legacy `/v1/handoff`） |
@@ -92,7 +92,7 @@ src/
 ### 等待件归谁：按会话，不按 pid
 
 `timers/<pid>.json`、`bg/<pid>.json` 的文件名仍按 pid（一个 pid 一个写方），**身份在条目里**
-（`sessionId` + `origin`，`{v:2,pid,procStart,entries}` 信封；读侧兼容 v1 裸数组）。`/new`、`/fork`、`/reload`
+（`sessionId` + `origin`，只读写 `{v:2,pid,procStart,entries}` 信封）。`/new`、`/fork`、`/reload`
 都是同进程换实例，所以「谁该被这条叫醒」只能看条目字段：
 
 | `session_start.reason` | 等待件（计时器 / 后台命令） | 交接阈值记录 |
@@ -109,12 +109,11 @@ src/
 不看交接文件。`session_shutdown` 只在 `reason="quit"` 且开关已关时删状态文件 —— 否则 `off` 之后 `/reload` 会因为文件
 没了而静默变回 on。
 
-**v1 老条目（裸数组 / 条目没有 `sessionId`）已退休（2026-12-12）**：读完就摘掉 + 一条批审计
-（`timer-legacy-retired` / `bg-legacy-retired`），**不再按时间窗猜归属**。理由：2.0 起写口一律带 `sessionId`，
-v1 只可能来自 ≤3.2.x，而「猜归属」恰好是这套机制里唯一会猜错（跨会话叫醒）的地方，唯一收益是给已经不存在的
-会话补一次唤醒 —— 会话内等待件本来就没有这个能力。`procStart` 对不上当前进程（pid 复用）的整份索引也整份
-退休（`timers-foreign-process-retired`，带 ids 审计）。读侧仍认 v1 裸数组，**这一版只为认出它们**；下一版连同
-裸数组读兼容一起删。
+**升级边界**：本包不再读取或迁移 v1 裸数组。未知版本、错误 pid、损坏条目和无归属条目不参与收养、计数或唤醒；
+即使显式共享也需要有效的 `sessionId`。缺省 `origin` 按私有处理。确认宿主 `procStart` 不符时，清掉本 pid 的旧索引，
+记录 `timers-foreign-process-retired` 或 `bg-foreign-process-retired`，不向旧命令发信号。
+[BG 日志回收](src/units/bg/store.ts)独立检查各存活宿主的索引引用；无法解读活索引时，本轮不删日志目录。
+
 另外，`auto_switch on` 在空闲会话里本身就等于**立即接上**（`wake` kind=idle、`deliverAs=steer`，
 回合中则只置位）；工具返回文本会写明走的是哪一支，agent 不必猜「到底醒没醒」。
 

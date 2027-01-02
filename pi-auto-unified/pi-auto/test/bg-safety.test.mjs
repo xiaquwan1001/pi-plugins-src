@@ -1,11 +1,13 @@
 // 仅用临时状态根、虚拟时钟和假的 /proc、kill；绝不向真实进程发信号。
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createHost } from "./helpers.mjs";
 import { createBgUnit } from "../src/units/bg/index.ts";
-import { bgRoot, readJobs, writeJobs, DEAD_JOB_DIR_AGE_MS, pruneDeadBgDirs } from "../src/units/bg/store.ts";
+import { signalJobGroup } from "../src/units/bg/signal.ts";
+import { bgIndexPath, bgRoot, readJobs, writeJobs, DEAD_JOB_DIR_AGE_MS, pruneDeadBgDirs } from "../src/units/bg/store.ts";
 
 function fixture(t) {
 	const h = createHost();
@@ -54,11 +56,81 @@ test("cancel all 逐项给出结果：只发给核验通过的本会话/共享�
 	assert.deepEqual(f.signals, [[-7001, "SIGTERM"], [-7005, "SIGTERM"], [-7008, "SIGTERM"]]);
 	assert.equal(res.isError, true);
 	assert.match(res.content[0].text, /bg-denied.*EPERM/);
-	assert.equal(res.details.results.length, jobs.length - 1);
-	assert.deepEqual(readJobs().map(j => j.id), jobs.filter(j => ![7001, 7008].includes(j.pid)).map(j => j.id));
+	const valid = jobs.slice(0, -2);
+	assert.equal(res.details.results.length, valid.length - 1);
+	assert.deepEqual(readJobs().map(j => j.id), valid.filter(j => ![7001, 7008].includes(j.pid)).map(j => j.id));
+	for (const job of jobs.slice(-2)) {
+		assert.deepEqual(signalJobGroup(job, "SIGTERM"), { sent: false, reason: "invalid-pid" });
+	}
 	assert.match((await f.call("tail", "bg-ok")).content[0].text, /取消/);
 	f.denied.clear();
 	assert.match((await f.call("cancel", "bg-denied")).content[0].text, /已取消 1 条/);
+});
+
+test("宿主 PID 复用、未知信封、无归属和坏条目不能收养、轮询、发信号或唤醒", async (t) => {
+	const f = fixture(t);
+	const parent = f.job("parent", 7010, { sessionId: "source" });
+	const shared = f.job("shared", 7011, { origin: "shared" });
+	writeJobs([parent, shared]);
+	const file = bgIndexPath(), index = JSON.parse(fs.readFileSync(file, "utf8"));
+	for (const raw of ["{", JSON.stringify(index.entries), ...[
+		{ v: undefined }, { v: 1 }, { v: "2" }, { v: 3 }, { pid: process.pid + 1 }, { procStart: 1 }, { entries: {} },
+		{ entries: [{ ...shared, sessionId: null }, { ...parent, command: null }, { ...shared, startedAt: "bad" }] },
+	].map(patch => JSON.stringify({ ...index, ...patch }))]) {
+		fs.writeFileSync(file, raw);
+		assert.equal(f.unit.adoptWaiting("fork", "source"), 0);
+		assert.equal(f.unit.prune().jobs, 0);
+		f.unit.refresh();
+		assert.equal((await f.call("cancel", "all")).isError, true);
+		f.tick(300);
+		assert.deepEqual(readJobs(), []);
+		assert.equal(fs.readFileSync(file, "utf8"), raw);
+	}
+	fs.writeFileSync(file, JSON.stringify({ ...index, procStart: "999999999999999" }));
+	assert.equal(f.unit.adoptWaiting("fork", "source"), 0);
+	assert.equal(fs.existsSync(file), false);
+	assert.match(f.audit(), /bg-foreign-process-retired/);
+	f.unit.refresh();
+	f.tick(20_000);
+	assert.deepEqual(f.signals, []);
+	assert.deepEqual(f.wakes, []);
+});
+
+test("宿主 /proc 暂不可读：不收养、不发信号、不清索引；恢复可读后仍能跟踪", async (t) => {
+	const f = fixture(t);
+	const job = f.job("paused", 7012, { sessionId: "source" });
+	writeJobs([job]);
+	const file = bgIndexPath(), raw = fs.readFileSync(file, "utf8");
+	const read = fs.readFileSync;
+	const hold = t.mock.method(fs, "readFileSync", (file, ...args) => {
+		if (file === `/proc/${process.pid}/stat`) throw Object.assign(Error("fixture"), { code: "EACCES" });
+		return read(file, ...args);
+	});
+	assert.equal(f.unit.adoptWaiting("fork", "source"), 0);
+	assert.equal(f.unit.prune().jobs, 0);
+	f.unit.refresh();
+	f.tick(500);
+	assert.deepEqual(f.signals, []);
+	assert.deepEqual(f.wakes, []);
+	assert.equal(fs.readFileSync(file, "utf8"), raw);
+	hold.mock.restore();
+	assert.deepEqual(readJobs(), [job]);
+});
+
+test("跨宿主日志：另一存活 pid 的 v2 保护引用，其余过期目录仍可回收", (t) => {
+	const f = fixture(t);
+	const held = f.job("held", 7021, { sessionId: "other" }), stale = f.job("stale", 7022);
+	for (const job of [held, stale]) fs.writeFileSync(job.log, job.id);
+	f.stat(7020, "2345");
+	fs.writeFileSync(bgIndexPath(7020), JSON.stringify({ v: 2, pid: 7020, procStart: "2345", entries: [held] }));
+	f.tick(DEAD_JOB_DIR_AGE_MS + 1000);
+	assert.equal(pruneDeadBgDirs(), 1);
+	assert.equal(fs.readFileSync(held.log, "utf8"), held.id);
+	assert.equal(fs.existsSync(stale.log), false);
+	assert.deepEqual(readJobs(), []);
+	f.stats.delete(7020);
+	assert.equal(pruneDeadBgDirs(), 1);
+	assert.equal(fs.existsSync(held.log), false);
 });
 
 test("timeout：过线前保持运行，到点 TERM 并只报告一次；宽限后重新核对 starttime、组和可读性", async (t) => {
@@ -74,7 +146,7 @@ test("timeout：过线前保持运行，到点 TERM 并只报告一次；宽限�
 	assert.equal(readJobs().length, 0);
 	assert.match(f.wakes[0].text, /后台命令超时.*fake command[\s\S]*auto_bg\(\{timeout/);
 	assert.ok(f.wakes[0].text.includes(jobs[0].log));
-	assert.ok(f.wakes[0].text.length < 300);
+	assert.ok(f.wakes[0].text.replace(tmpdir(), "<tmp>").length < 300);
 	assert.match(f.audit(), /"kind":"bg-timeout-term".*"identity":"starttime"/);
 	f.stat(8001, "5678");
 	f.stat(8002, "1234", 999);
@@ -168,6 +240,8 @@ test("tail 拒绝越界路径及软链；已落 rc 不发取消信号，prune �
 	fs.writeFileSync(outside, "outside-file");
 	writeJobs([{ ...job, log: outside, rcFile: outside }]);
 	assert.doesNotMatch((await f.call("tail", job.id)).content[0].text, /outside-file/);
+	assert.equal((await f.call("cancel", job.id)).isError, true);
+	assert.deepEqual(f.signals, []);
 	writeJobs([job]);
 	fs.symlinkSync(outside, job.log);
 	fs.writeFileSync(job.rcFile, "5");
