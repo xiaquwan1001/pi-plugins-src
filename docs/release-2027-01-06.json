@@ -1,7 +1,7 @@
 {
   "pi-plugins-ecosystem": {
     "suggestedVersion": "0.5.0",
-    "reason": "安装默认值变化：只补缺少的核心插件，工具按需选装；配置损坏时停止。待搜索 1.x 回读后再发布目录。"
+    "reason": "破坏性变更：目录改为只读，移除 add --run；默认预览缺少的核心插件。待搜索 1.x 回读后再发布目录。"
   },
   "pi-web-search-local": {
     "suggestedVersion": "1.0.0",

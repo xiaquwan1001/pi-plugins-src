@@ -5,8 +5,8 @@
  * (project, only trusted projects count for pi, but this tool only reports). Each entry is
  * either a plain string or an object with `source` plus resource filters; both are read.
  *
- * Identity is resolved the way pi resolves it: an npm source means the npm package name,
- * a local source means the `name` inside that directory's package.json.
+ * Pi distinguishes npm names and absolute local paths. Only the catalog groups
+ * different sources by manifest name. Git declarations are opaque to this CLI.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -22,13 +22,15 @@ export const agentDir = (env = process.env, override) => {
 	return raw ? expandHome(raw, env) : kitAgentDir(env);
 };
 
-/** Read-only reports are best effort. An installer must be able to distinguish missing from unreadable. */
+/** Read-only reports are best effort. A preview must distinguish missing from unreadable. */
 export function readSettings(file, { strict = false } = {}) {
 	let parsed;
 	try {
 		parsed = JSON.parse(fs.readFileSync(file, "utf8"));
 	} catch (error) {
-		if (strict && error.code !== "ENOENT") throw new Error(`cannot read settings: ${file}`);
+		if (strict && (error.code !== "ENOENT" || fs.lstatSync(file, { throwIfNoEntry: false }))) {
+			throw new Error(`cannot read settings: ${file}`);
+		}
 		return { file, exists: false, packages: [] };
 	}
 	if (strict && (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
@@ -51,8 +53,8 @@ export function readSettings(file, { strict = false } = {}) {
 	};
 }
 
-/** Read the package name of a local package directory, or null. */
-function localPackageName(dir) {
+/** Read a package manifest without loading code. */
+export function packageInfo(dir) {
 	try {
 		const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
 		return typeof manifest?.name === "string" ? { name: manifest.name, version: manifest.version ?? null } : null;
@@ -77,14 +79,17 @@ export function resolveSource(source, baseDir, exists = fs.existsSync, env = pro
 		return { source, kind: "git", name: tail || source, version: null, path: null };
 	}
 	const expanded = expandHome(source, env);
-	const abs = path.isAbsolute(expanded) ? expanded : path.resolve(baseDir, expanded);
-	const found = localPackageName(abs);
-	return { source, kind: "local", name: found?.name ?? path.basename(abs), version: found?.version ?? null, path: abs, exists: exists(abs) };
+	const abs = path.resolve(baseDir, expanded);
+	const found = packageInfo(abs);
+	return {
+		source, kind: "local", path: abs, exists: exists(abs), version: found?.version ?? null,
+		name: found?.name || path.basename(abs), hasManifestName: !!found?.name,
+	};
 }
 
 /**
  * Everything declared in the personal and (optionally) project settings.
- * Later declarations win on identity collisions, matching pi's project-overrides-personal rule.
+ * Keep distinct locations visible. This is a declaration report, not a simulation of resource loading.
  */
 export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), env = process.env, strict = false } = {}) {
 	const dir = agentDir(env, dirOverride);
@@ -100,7 +105,8 @@ export function installedPackages({ agentDir: dirOverride, cwd = process.cwd(), 
 			const resolved = resolveSource(decl.source, baseDir, fs.existsSync, env);
 			// Project npm installs live under <cwd>/.pi/npm, not the personal agent dir.
 			if (resolved.kind === "npm") resolved.path = path.resolve(baseDir, "npm", "node_modules", resolved.name);
-			out.set(`${resolved.kind}:${resolved.name}`, { ...resolved, scope, filter: decl.filter });
+			const identity = resolved.kind === "npm" ? resolved.name : resolved.path ?? resolved.source;
+			out.set(`${resolved.kind}:${identity}`, { ...resolved, scope, filter: decl.filter });
 		}
 	}
 	return {

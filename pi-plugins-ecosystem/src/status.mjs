@@ -1,7 +1,7 @@
 /**
  * status —— compare the catalog against what this machine actually declares.
  *
- * Read-only: only the CLI can run `pi install`, and only with `add --run`.
+ * Read-only: installation and activation belong to Pi.
  */
 import fs from "node:fs";
 import { findPackageJSON } from "node:module";
@@ -9,7 +9,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { installable } from "./catalog.mjs";
-import { installedPackages } from "./settings.mjs";
+import { installedPackages, packageInfo } from "./settings.mjs";
+
+// Directory names and repository tails are hints, never package identities.
+const packageName = (p) => (p.kind === "npm" || p.hasManifestName) ? p.name : null;
 
 /**
  * @returns {{catalog, installed: Array, missing: Array, libs: Array, others: Array, settingsFiles: string[]}}
@@ -18,17 +21,16 @@ import { installedPackages } from "./settings.mjs";
  */
 export function statusReport(catalog, options = {}) {
 	const state = installedPackages(options);
-	const byName = new Map(state.packages.map((p) => [p.name, p]));
+	const byName = Map.groupBy(state.packages, packageName);
 	const installed = [];
 	const missing = [];
 	const libs = [];
 	const targets = new Set(installable(catalog, ["core", "optional"]));
 	for (const entry of catalog.packages) {
-		const hit = byName.get(entry.npm) ?? byName.get(entry.dir);
-		if (hit) {
-			installed.push({ entry, installed: hit, version: installedVersion(hit, state.agentDir) });
+		const hits = byName.get(entry.npm);
+		if (hits) {
+			for (const hit of hits) installed.push({ entry, installed: hit, version: installedVersion(hit) });
 			byName.delete(entry.npm);
-			byName.delete(entry.dir);
 		} else if (entry.kind === "lib") {
 			libs.push({ entry });
 		} else if (targets.has(entry)) {
@@ -42,25 +44,15 @@ export function statusReport(catalog, options = {}) {
 		installed,
 		missing,
 		libs,
-		others: [...byName.values()],
+		others: [...byName.values()].flat(),
 	};
 }
 
 /** Installed version when it can be read (local package, or the npm tree pi installed into). */
-export function installedVersion(hit, agentDir) {
-	if (hit.version) return hit.version;
-	const candidates = [];
-	if (hit.path) candidates.push(hit.path);
-	else if (agentDir && hit.kind === "npm") candidates.push(path.join(agentDir, "npm", "node_modules", hit.name));
-	for (const dir of candidates) {
-		try {
-			const manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-			if (manifest?.version) return manifest.version;
-		} catch {
-			/* not readable: report unknown rather than guessing */
-		}
-	}
-	return null;
+export function installedVersion(hit) {
+	if (hit.version || !hit.path) return hit.version ?? null;
+	const info = packageInfo(hit.path);
+	return info?.name === hit.name ? info?.version ?? null : null;
 }
 
 const pad = (s, n) => (String(s).length >= n ? String(s) : String(s) + " ".repeat(n - String(s).length));
@@ -141,7 +133,7 @@ function dependencyPresent(dir, name) {
 /** Check declarations, including providers outside the catalog, without loading them. */
 export function declaredConflict(entry, report) {
 	return entry.conflictsWith?.find((name) =>
-		report.others.some((p) => p.name === name) || report.installed.some((p) => p.entry.npm === name));
+		report.others.some((p) => packageName(p) === name) || report.installed.some((p) => p.entry.npm === name));
 }
 
 /**
@@ -152,6 +144,19 @@ export function declaredConflict(entry, report) {
 export function doctorReport(report, { exists = fs.existsSync } = {}) {
 	const checks = [];
 	const level = (lvl, subject, message) => checks.push({ level: lvl, subject, message });
+	for (const p of report.others) {
+		if (p.kind !== "local" || p.hasManifestName) continue;
+		const entry = report.catalog.packages.find((e) => e.dir === p.name || e.npm === p.name);
+		if (!entry) continue;
+		const reason = p.exists ? "missing or unreadable package.json" : "declared local path does not exist";
+		level("fail", entry.npm, `${reason}: ${p.path}`);
+	}
+	for (const [entry, hits] of Map.groupBy(report.installed, (i) => i.entry)) {
+		if (hits.length > 1) {
+			const sources = hits.map(({ installed: p, version }) => `${p.scope} ${p.path} (${version ?? "unknown"})`);
+			level("fail", entry.npm, `multiple sources; check pi list before migrating: ${sources.join("; ")}`);
+		}
+	}
 	for (const { entry, installed } of report.installed) {
 		const conflict = declaredConflict(entry, report);
 		if (conflict) {

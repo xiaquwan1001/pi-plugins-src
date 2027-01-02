@@ -33,8 +33,7 @@ test("add prints pi install lines and refuses a dependency-only package", () => 
 	const agent = emptyAgent();
 	const ok = run(["add", "pi-mailbox"], agent);
 	assert.equal(ok.status, 0, ok.stderr);
-	assert.match(ok.stdout, /^pi install npm:pi-mailbox(?:\s|$)/m);
-	assert.match(ok.stdout, /add --run to execute/);
+	assert.equal(ok.stdout, "pi install npm:pi-mailbox\n");
 
 	const lib = run(["add", "pi-plugin-kit"], agent);
 	assert.equal(lib.status, 2);
@@ -95,16 +94,46 @@ test("add defaults to missing core, with explicit opt-in for other packages", (t
 	assert.deepEqual(preview(), [core.at(-1)]);
 	assert.deepEqual(preview("--tier", "core"), [core.at(-1)]);
 	assert.deepEqual(preview("--tier", "optional"), optional.filter((name) => name !== tools[0]));
-	assert.deepEqual(preview(tools[0]), [tools[0]]);
+	assert.deepEqual(preview(tools[0]), []);
 
-	fs.writeFileSync(path.join(agent, "pi"), '#!/bin/sh\necho "$@" >> calls\n', { mode: 0o700 });
-	assert.equal(run(["add", "--run"], agent).status, 0);
 	fs.writeFileSync(project, declare(core.slice(1)));
-	assert.equal(run(["add", "--run"], agent).status, 0);
 	assert.deepEqual(preview(), []);
-	assert.equal(fs.readFileSync(path.join(agent, "calls"), "utf8"), `install npm:${core.at(-1)}\n`);
 	fs.writeFileSync(project, declare([...core, ...optional]));
 	assert.deepEqual(preview("--all"), []);
+});
+
+test("installation belongs to pi: no subprocess, alias selection, or unpinning by name", (t) => {
+	const agent = emptyAgent();
+	t.after(() => fs.rmSync(agent, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(agent, "pi"), '#!/bin/sh\necho called >> calls\n', { mode: 0o700 });
+	const pinned = JSON.stringify({ packages: ["npm:pi-mailbox@0.22.2"] });
+	fs.writeFileSync(path.join(agent, "settings.json"), pinned);
+	for (const args of [["--run"], ["--all", "--run"], ["pi-mailbox", "--run"], ["pi-undo"], ["pi-mailbox", "auto"]]) {
+		const res = run(["add", ...args], agent);
+		assert.equal(res.status, 2, args.join(" "));
+		assert.equal(res.stdout, "");
+		if (args.includes("--run")) assert.match(res.stderr, /pi install/);
+	}
+	const named = run(["add", "pi-mailbox", "pi-undo-stack", "pi-undo-stack"], agent);
+	assert.equal(named.status, 0, named.stderr);
+	assert.equal(named.stdout, "pi install npm:pi-undo-stack\n");
+	assert.equal(fs.readFileSync(path.join(agent, "settings.json"), "utf8"), pinned);
+	assert.ok(!fs.existsSync(path.join(agent, "calls")));
+});
+
+test("unrelated npm names that match workspace directories do not hide missing plugins", (t) => {
+	const agent = emptyAgent();
+	t.after(() => fs.rmSync(agent, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(agent, "settings.json"), JSON.stringify({ packages: ["npm:pi-bash-timeout", "npm:pi-undo"] }));
+	fs.mkdirSync(path.join(agent, ".pi"));
+	fs.writeFileSync(path.join(agent, ".pi", "settings.json"), JSON.stringify({ packages: [{ source: "npm:web-search@1.0.0" }] }));
+	const status = JSON.parse(run(["json"], agent).stdout);
+	assert.deepEqual(status.installed, []);
+	assert.equal(status.otherPackages.length, 3);
+	assert.match(run(["add"], agent).stdout, /npm:pi-bash-timeout-guard/);
+	const optional = run(["add", "--tier", "optional"], agent).stdout;
+	assert.match(optional, /npm:pi-web-search-local/);
+	assert.match(optional, /npm:pi-undo-stack/);
 });
 
 test("add never treats broken personal or project settings as an empty install", (t) => {
@@ -115,14 +144,21 @@ test("add never treats broken personal or project settings as an empty install",
 	for (const file of [path.join(agent, "settings.json"), path.join(agent, ".pi", "settings.json")]) {
 		for (const invalid of ['{bad', 'null', '{"packages":{}}', '{"packages":[{}]}']) {
 			fs.writeFileSync(file, invalid);
-			for (const args of [[], ["--all", "--run"], ["pi-mailbox", "--run"]]) {
+			for (const args of [[], ["--all"], ["pi-mailbox"]]) {
 				const result = run(["add", ...args], agent);
 				assert.equal(result.status, 2);
 				assert.equal(result.stdout, "");
 				assert.match(result.stderr, /settings\.json/);
 			}
 		}
-		fs.writeFileSync(file, "{}");
+		fs.unlinkSync(file);
+		fs.symlinkSync("absent.json", file);
+		const broken = run(["add", "--all"], agent);
+		assert.equal(broken.status, 2);
+		assert.equal(broken.stdout, "");
+		assert.match(broken.stderr, /settings\.json/);
+		fs.unlinkSync(file);
+		assert.equal(run(["add"], agent).status, 0);
 	}
 	assert.ok(!fs.existsSync(path.join(agent, "calls")));
 	assert.equal(run(["add"], agent).status, 0);
@@ -135,7 +171,7 @@ test("add rejects invalid or ambiguous selections before running any command", (
 		["--tier"], ["--tier", ""], ["--tier", "entry"], ["--tier", "all"], ["--tier", "core", "--tier", "optional"],
 		["--tier", "core", "pi-undo-stack"], ["--all", "pi-mailbox"], ["--all", "--tier", "core"], ["--agent-dir"], ["--cwd", "--all"],
 	]) {
-		const result = run(["add", "--run", ...args], agent);
+		const result = run(["add", ...args], agent);
 		assert.equal(result.status, 2, args.join(" "));
 		assert.equal(result.stdout, "");
 	}
@@ -156,7 +192,7 @@ test("retired sudo cannot be added even by name; doctor still detects old declar
 		assert.equal(result.stdout, "");
 		assert.match(result.stderr, /pi-sudo-gate is retired/);
 	};
-	rejectsRetired("sudo");
+	assert.match(cli("add", "sudo").stderr, /exact npm name/);
 	rejectsRetired("pi-sudo-gate");
 	fs.mkdirSync(path.join(agent, ".pi"));
 	fs.writeFileSync(path.join(agent, ".pi", "settings.json"), JSON.stringify({ packages: [{ source: "npm:@pi-archimedes/sudo@1.0.0" }] }));

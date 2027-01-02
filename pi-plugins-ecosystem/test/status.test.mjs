@@ -66,8 +66,9 @@ test("formatList prints every package with its tier and install state", () => {
 test("installedVersion reads a local package.json and reports null when unknown", () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-eco-ver-"));
 	fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x", version: "1.2.3" }));
-	assert.equal(installedVersion({ path: dir, version: null, kind: "local" }, null), "1.2.3");
-	assert.equal(installedVersion({ path: null, version: null, kind: "npm", name: "nope" }, dir), null);
+	assert.equal(installedVersion({ path: dir, version: null, kind: "local", name: "x" }), "1.2.3");
+	assert.equal(installedVersion({ path: dir, kind: "npm", name: "nope" }), null);
+	assert.equal(installedVersion({ path: null, kind: "npm", name: "nope" }), null);
 });
 
 test("doctor fails a declared local path that does not exist (versions are not compared)", () => {
@@ -117,6 +118,39 @@ test("retired declarations are visible and warned, never counted or recommended"
 	assert.ok(!report.missing.some(({ entry }) => entry.tier === "retired"));
 	assert.match(formatStatus(report), /0\/\d+ installable.*\n[\s\S]*retired but still declared: pi-reload-queue/);
 	assert.ok(doctorReport(report).checks.some((c) => c.level === "warn" && c.message.includes("retired")));
+});
+
+test("doctor exposes distinct paths for the same package, not just the last version", (t) => {
+	const { root, agent, cwd } = fixture(["./old"], ["./next"]);
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const name = "pi-web-search-local";
+	for (const [dir, version] of [[path.join(agent, "old"), "0.6.7"], [path.join(cwd, ".pi", "next"), "1.0.0"]]) {
+		fs.mkdirSync(dir);
+		fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version }));
+	}
+	const report = () => statusReport(catalog, { agentDir: agent, cwd });
+	const both = report();
+	assert.deepEqual(both.installed.map((i) => [i.installed.scope, i.version]), [["personal", "0.6.7"], ["project", "1.0.0"]]);
+	assert.match(formatStatus(both), /1\/\d+ installable/);
+	const failures = doctorReport(both).checks.filter((c) => c.level === "fail");
+	assert.equal(failures.length, 1);
+	assert.match(failures[0].message, /personal.*0\.6\.7.*project.*1\.0\.0/);
+	fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ packages: [path.join(agent, "old")] }));
+	assert.equal(doctorReport(report()).counts.fail, 0);
+	assert.equal(report().installed.length, 1);
+	fs.writeFileSync(path.join(cwd, ".pi", "settings.json"), JSON.stringify({ packages: ["npm:" + name] }));
+	assert.equal(doctorReport(report()).counts.fail, 1);
+});
+
+test("manifest names, not git tails or a foreign local package name, establish identity", (t) => {
+	const { root, agent, cwd } = fixture(["git:github.com/other/pi-mailbox", "./web-search"]);
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	fs.mkdirSync(path.join(agent, "web-search"));
+	fs.writeFileSync(path.join(agent, "web-search", "package.json"), JSON.stringify({ name: "web-search" }));
+	const report = statusReport(catalog, { agentDir: agent, cwd });
+	assert.equal(report.installed.length, 0);
+	assert.equal(report.others.length, 2);
+	assert.equal(doctorReport(report).counts.fail, 0);
 });
 
 test("doctor reports empty settings as skip and counts match checks", () => {

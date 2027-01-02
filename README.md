@@ -2,7 +2,7 @@
 
 自研 [pi](https://pi.dev) 插件 / 扩展的源码（monorepo，每个子目录一个独立 npm 包）。
 
-## 生态全貌：先装 `pi-plugins-ecosystem`
+## 按需选装：先看目录
 
 以 [catalog.json](pi-plugins-ecosystem/catalog.json) 查看分层和依赖，以 [registry.tsv](registry.tsv) 查看本机路径与生命周期。数量不手抄，目录检查会核对 workspace、清单和退役状态。
 
@@ -15,9 +15,9 @@ python3 bin/pi-plugins doctor --offline                  # 本机接线，不调
 node scripts/check-catalog.mjs --check                   # 核对仓内目录
 ```
 
-其他机器可用 `pi install npm:pi-plugins-ecosystem`，随后用 `/ecosystem` 看声明状态。以下安装行为以本仓源码（目录包 0.5 起）为准，0.4.x 不要直接执行 `add --run`。`core` 是基础插件，`optional` 按场景启用，`lib` 随依赖安装，`entry` 是目录入口，`retired` 只保留兼容记录。`add` 默认只补个人和项目均未声明的核心插件。需要其他插件时用 `add <包名>`，批量选装见[安装说明](pi-plugins-ecosystem/README.md#tiers)。只有加 `--run` 才会安装。
+只装一个包直接用 `pi install npm:<包名>`，不必先装目录。需要核对整套配置时再装 `pi-plugins-ecosystem`，用 `/ecosystem` 看声明。目录 0.5 起只读：`add` 默认预览两层都未声明的核心插件，点名只认完整 npm 包名。旧脚本请移除 `--run`，核对版本后按[迁移说明](pi-plugins-ecosystem/README.md#tiers)使用原生安装命令。
 
-为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以入口做成「目录 + 安装器」，每个包保持独立发版。
+为什么不是「一个元包装全家」：pi 会安装包的 `dependencies`，但**不会加载**依赖包自己的 extensions/skills；要加载只能把 `node_modules/<包>/...` 逐条手写进 `pi` manifest，且与单独安装同一个包并存时会双载。所以目录只给建议，每个包独立安装和发版。
 
 ## 2027-01-06 常规窗口提案
 
@@ -31,7 +31,7 @@ python3 bin/pi-plugins release plan --ref HEAD --intents docs/release-2027-01-06
 
 [Auto 10.0.0](pi-auto-unified/pi-auto/CHANGELOG.md) 和 [Mailbox 迁移](pi-mailbox/README.md#旧版-auto-迁移)另行处理，不在本提案中。
 
-1. **搜索 → 目录**。先按[搜索迁移](web-search/README.md)验证独立公开工具与专用浏览器、旧客户端回退。确认 1.x 的 npm 标签与摘要后再发目录，避免 `add --all` 拉到仍提供同名公开工具的 0.x。目录升级不自动移除已有声明。
+1. **搜索 → 目录**。先按[搜索迁移](web-search/README.md)验证独立公开工具与专用浏览器、旧客户端回退。确认 1.x 的 npm 标签与摘要后再发目录，避免照 `add --all` 的建议装到仍提供同名公开工具的 0.x。目录升级不自动移除已有声明。
 2. **Taskboard** 独立排期。验旧 Mailbox 读端、单人任务和分轮接力；发布后按[迁移说明](pi-taskboard/README.md#从-015x-升级到-0160)排空旧槽和投递，另约[统一切换与回退](tools/taskboard-cutover/SKILL.md)。不混用新旧写端。
 
 ## 全部包
@@ -53,7 +53,7 @@ python3 bin/pi-plugins release plan --ref HEAD --intents docs/release-2027-01-06
 | [web-search](web-search/README.md) | `pi-web-search-local` | 仅提供专用有头 Firefox 的 `firefox_search`、`firefox_fetch`。公开检索和正文另装 [pi-web-access](https://github.com/nicobailon/pi-web-access)，不要与 0.x 混装。 |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
 | [pi-peer-agent](pi-peer-agent/README.md) | `pi-peer-agent` | 通过 `spawn_peer_session`、`/spawn` 或 CLI 启动平级会话。指定 `model` 时在发送任务前核对实际模型。 |
-| [pi-plugins-ecosystem](pi-plugins-ecosystem/README.md) | `pi-plugins-ecosystem` | 目录、接线检查与按需安装。不会打包或重复加载其他插件。 |
+| [pi-plugins-ecosystem](pi-plugins-ecosystem/README.md) | `pi-plugins-ecosystem` | 只读目录、接线检查与缺项预览。安装由 Pi 负责。 |
 | [pi-taskboard](pi-taskboard/README.md) | `pi-taskboard` | 用 SQLite 管理任务、租约和派发。首次写入会迁移到 v11；升级前请核对所有写端和同步端。 |
 | `pi-session-inject` | `pi-session-inject` | 消息注入（G5 message-inject）唯一库实现：normalizeInjectOptions / injectUserMessage / tryInjectUserMessage / injectCommand / isStale… |
 | `pi-notify-core` | `pi-notify-core` | 统一通知核心（L1 库）：normalizeNotificationEvent（事件契约/互斥校验）/ planNotification（deliver/queue/spawn/wake/reject/drop 纯决策… |
