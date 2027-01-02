@@ -1,6 +1,8 @@
 # pi-context-readout
 
-给 Pi coding agent 的**真实上下文读数**：一个 `context_usage` 工具、一个 `/context` 命令、一段底栏阈值标记。
+**只看上下文占比和窗口大小？不用装插件。** Pi 1.12 的默认底栏已有这两项；RPC 客户端可读 `get_session_stats` 返回的 `contextUsage`。`/session` 显示的是整棵会话树的累计统计，不是当前窗口或活跃分支的读数。
+
+需要让模型按需调用 `context_usage`、用 `/context` 查看同一组分支轮次与嵌套调用数，或自定义底栏阈值时，再选装本包。它不主动注入消息，阈值标记也不是 Auto 的交接提醒。
 
 `context_usage` 和 `/context` 共用两行读数，例如：
 
@@ -30,9 +32,9 @@ pi install npm:pi-context-readout
 # 或让 ~/.pi/agent/settings.json 的 packages 指向本目录（绝对路径）
 ```
 
-包名说明：`pi-context-meter` / `pi-context-usage` 已被别人占用在 npm 上，故取名 `readout`。
+装完 `/reload` 或开新会话生效。不要同时加载其他注册 `/context` 的插件，否则命令可能被改名。
 
-装完 `/reload` 或开新会话生效。
+改用原生底栏前，确认工作流不依赖 `context_usage`，记下个人和项目两层的包来源与版本。按原作用域执行 `pi remove <原来源>`（项目加 `--local`）并重载。需要回退时，恢复原版本、作用域和工具白名单，重载后核对命令菜单与工具列表。
 
 ## 用法
 

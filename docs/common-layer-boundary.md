@@ -38,7 +38,13 @@
 | 独立服务/外部仓 | `wechat-gateway-cli`、`pool-gate`、`pi-workspace-sync`、`pi-session-rehome`、`pi-wechat-gateway` | 独立部署、无 pi 宿主依赖；只通过纯契约库共享，不反向依赖插件或 hub 私有协议 |
 | 生态元数据 | `pi-plugins-ecosystem` | 仅服务本机插件目录与安装指引，不作为 hub 的插件能力注册表 |
 
-## 四、实施顺序
+## 四、替代顺序
+
+- **通用能力先迁出。** [目录](../pi-plugins-ecosystem/README.md#tiers)只读，安装交给宿主；[公开检索](../web-search/README.md#usage)直连上游，不补同名包装。专用浏览器与公开检索分开选用。
+- **可选插件先验证不装的路径。** [撤回](../pi-undo/README.md)优先 `/tree`，[读数](../context-meter/README.md)优先底栏，[池状态](../pi-pool-signal/README.md)以网关 CLI 为准。仅保留原生缺少的操作守卫、可机读调用和降级语义。不把目录里的选装项当作默认装机清单。
+- **涉及执行权先做等价试验。** [单写者](../pi-session-integrity/README.md)与[租约换手](../pi-taskboard/README.md)不能凭相似命令替换；至少验证失联、旧写者拒绝、进度与外部副作用。迁移前核对使用方、版本、回退和重复加载，未通过不切换。
+
+### 公共层既有实施顺序
 
 1. 先抽 **presence 契约库**（消除 `wechat-gateway` 与 `pi-session-registry` 双实现）。
 2. 抽 **会话 JSONL 只读解析库**（只读，不碰写路径/安全逻辑）。

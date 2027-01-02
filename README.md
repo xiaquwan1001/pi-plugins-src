@@ -2,7 +2,16 @@
 
 自研 [pi](https://pi.dev) 插件 / 扩展的源码（monorepo，每个子目录一个独立 npm 包）。
 
-## 按需选装：先看目录
+## 先用原生功能，再按需选装
+
+| 需求 | 首选 | 需要额外能力时 |
+|---|---|---|
+| 安装、固定版本、移除 | `pi install`、`pi list`、`pi remove` | [只读目录](pi-plugins-ecosystem/README.md#tiers)核对家族依赖和重复声明 |
+| 修改旧问题、另试一条分支 | `/tree`、`/fork` | [Undo](pi-undo/README.md) 连退、保护草稿和队列、保留重开落点 |
+| 查看上下文占比和窗口 | Pi 底栏 | [Context](context-meter/README.md) 给工具调用方提供分支轮次与嵌套调用计数 |
+| 公开检索、抓取 | [pi-web-access](https://github.com/nicobailon/pi-web-access) 的 Pi 扩展或独立 MCP 二选一 | [本地 1.x](web-search/README.md#usage) 只负责专用 Firefox；先排查 0.x 冲突 |
+
+## 查看插件目录
 
 以 [catalog.json](pi-plugins-ecosystem/catalog.json) 查看分层和依赖，以 [registry.tsv](registry.tsv) 查看本机路径与生命周期。数量不手抄，目录检查会核对 workspace、清单和退役状态。
 
@@ -49,7 +58,7 @@ python3 bin/pi-plugins release plan --ref HEAD --intents docs/release-2027-01-06
 | `pi-presence-contract` | `pi-presence-contract` | 在线名册（presence）契约库（L1，零 runtime 依赖、零宿主 import）：根/路径、字段与版本、心跳、pid/procStart 判活、labels、GC 判据、原子写、读面；供 pi-mailbox / pi-peer-agent 与外部 wechat-gateway 共用… |
 | [pi-auto](pi-auto-unified/pi-auto/README.md) | `pi-auto-unattended` | 会话内 loop、交接提醒、计时器、后台命令、开机简报与宿主保活共用一个入口；[模型策略](pi-auto-unified/pi-auto/docs/model-policy.md)默认对 Astra / Sol 计数和提醒。[独立启动器](pi-auto-unified/autostart/README.md)按目录自启，不依赖 Hub。 |
 | [pi-auto-core](pi-auto-unified/pi-auto-core/README.md) | `pi-auto-core` | 纯 Node 库：会话状态、策略、调度、只读判活契约 v5 和独立的等待箱写入口。 |
-| `pi-undo` | `pi-undo-stack` | `/tree` 的快捷入口（同一套原生 navigateTree 导航）：`/undo`（alt+u）栈式撤回当前分支最后一条 user 消息并回填编辑器，可连按逐级回退（含首条消息：回根由宿主 resetLeaf + 刷新内存视图）… |
+| [pi-undo](pi-undo/README.md) | `pi-undo-stack` | 原生 `/tree` 的快捷入口，支持逐级撤回、草稿守卫和落点持久化。 |
 | [web-search](web-search/README.md) | `pi-web-search-local` | 仅提供专用有头 Firefox 的 `firefox_search`、`firefox_fetch`。公开检索和正文另装 [pi-web-access](https://github.com/nicobailon/pi-web-access)，不要与 0.x 混装。 |
 | `pi-plugin-kit` | `pi-plugin-kit` | 零宿主依赖、零模块级状态的叶子工具包（L0）：agentDir / expandHome / canonPath / readJson / fileMtimeMs / fileFingerprint / createFingerprintC… |
 | [pi-peer-agent](pi-peer-agent/README.md) | `pi-peer-agent` | 通过 `spawn_peer_session`、`/spawn` 或 CLI 启动平级会话。指定 `model` 时在发送任务前核对实际模型。 |

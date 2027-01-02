@@ -1,6 +1,8 @@
 # pi-undo-stack
 
-`/undo`（`alt+u`）是**原生 `/tree` 的快捷入口**：每按一次撤回当前分支上最后一条 user 消息，可以连按逐级往回退——顺序就是栈序，等价于在 `/tree` 里连续点「上一条」，但不用自己找节点。导航用的是**同一套原生导航**（`ctx.navigateTree`），没有任何私有的 leaf 操作。
+**只想改上一问？不必安装。** 在 Pi 1.12 中先保存草稿、取回待发消息，等空闲后清空编辑器。打开[原生 `/tree`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sessions.md)，可用 `Ctrl+U` 切换到仅显示用户消息。选中当前分支上要改的那条，回车；如有提示选不生成摘要。修改后提交即另起分支。想独立试写用 `/fork`。不要把选择器的末行当作当前分支。
+
+需要 `Alt+U` 连退、草稿和队列保护，或只退不发也要在重开后保留落点，才选装本包。原生无摘要导航只移动内存指针，退出前没追加条目，重开可能回到旧末尾。`/undo` 复用 `ctx.navigateTree`，成功移动后追加哨兵，不保存编辑器草稿。
 
 被撤掉的轮次仍留在会话树里（兄弟分支），需要找回时用 `/tree`；本插件**不做 redo**，也**不回滚文件副作用**（edit/write/bash 落盘的内容保持原样）。
 
@@ -13,7 +15,7 @@ pi install npm:pi-undo-stack                 # 从 npm 装
 # 或让 ~/.pi/agent/settings.json 的 packages 指向本目录（绝对路径）
 ```
 
-重启或 `/reload` 生效。不在 `packages` 里就不会加载（2026-12-06 曾按「原生 /tree 够用」退役，同日晚复活）。
+重启或 `/reload` 生效。改回原生前核对个人、项目两层的包来源与版本（未信任的项目可能不在 `pi list` 中显示），按原作用域执行 `pi remove <原来源>`（项目加 `--local`）并重载。若实际需要连退或重开落点，按原版本和作用域装回。
 
 ## 行为
 
@@ -40,7 +42,7 @@ pi install npm:pi-undo-stack                 # 从 npm 装
 
 ## 与 `/tree`、`/undo`(上游) 的关系
 
-机制与上游 `@inobit/pi-undo` 一脉相承（`navigateTree` + 哨兵 + 草稿守卫），本仓是极简自建：去掉「每轮只能撤一次」的开关、去掉用反射抓宿主 `CustomEditor.actionHandlers` 做 dequeue 的脆弱路径（改为提示用官方快捷键），核心约 160 行。
+对照两份 npm 发布源码：[社区版 0.1.3](https://www.npmjs.com/package/@inobit/pi-undo/v/0.1.3) 也会钉住落点，但每轮只撤一次；[同名包 0.1.0](https://www.npmjs.com/package/pi-undo/v/0.1.0) 支持指定步数，未见同等哨兵和草稿复核。两者不是本包的升级路径，不要叠装同名命令。
 
 ## 开发
 
