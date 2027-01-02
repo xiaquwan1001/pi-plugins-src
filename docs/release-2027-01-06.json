@@ -1,8 +1,4 @@
 {
-  "pi-auto-unattended": {
-    "suggestedVersion": "9.2.1",
-    "reason": "Astra / Sol 第 72 轮或 210k tokens 提醒，80 轮停止自动续轮；不改其他模型策略。"
-  },
   "pi-plugins-ecosystem": {
     "suggestedVersion": "0.5.0",
     "reason": "安装默认值变化：只补缺少的核心插件，工具按需选装；配置损坏时停止。待搜索 1.x 回读后再发布目录。"

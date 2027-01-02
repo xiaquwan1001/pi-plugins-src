@@ -29,9 +29,10 @@ python3 bin/pi-plugins release plan --ref HEAD --intents docs/release-2027-01-06
 
 [本次选包](docs/release-2027-01-06.json)只用于评审，不是发布许可。工具按 npm 依赖排序；以下各批须分别选包、[验收最终产物](scripts/README.md#最终产物验收)和确认。不要用整份提案上传。基线或改动有变化时重新核对，窗口结束移除此提案。
 
-1. **Auto** 可单独出补丁。核对[提醒边界](pi-auto-unified/pi-auto/docs/model-policy.md#结算与预算)和未安装上下文读数时的提示。
-2. **搜索 → 目录**。先按[搜索迁移](web-search/README.md)验证独立公开工具与专用浏览器、旧客户端回退。确认 1.x 的 npm 标签与摘要后再发目录，避免 `add --all` 拉到仍提供同名公开工具的 0.x。目录升级不自动移除已有声明。
-3. **Taskboard** 独立排期。验旧 Mailbox 读端、单人任务和分轮接力；发布后按[迁移说明](pi-taskboard/README.md#从-015x-升级到-0160)排空旧槽和投递，另约[统一切换与回退](tools/taskboard-cutover/SKILL.md)。不混用新旧写端。
+[Auto 10.0.0](pi-auto-unified/pi-auto/CHANGELOG.md) 和 [Mailbox 迁移](pi-mailbox/README.md#旧版-auto-迁移)另行处理，不在本提案中。
+
+1. **搜索 → 目录**。先按[搜索迁移](web-search/README.md)验证独立公开工具与专用浏览器、旧客户端回退。确认 1.x 的 npm 标签与摘要后再发目录，避免 `add --all` 拉到仍提供同名公开工具的 0.x。目录升级不自动移除已有声明。
+2. **Taskboard** 独立排期。验旧 Mailbox 读端、单人任务和分轮接力；发布后按[迁移说明](pi-taskboard/README.md#从-015x-升级到-0160)排空旧槽和投递，另约[统一切换与回退](tools/taskboard-cutover/SKILL.md)。不混用新旧写端。
 
 ## 全部包
 
