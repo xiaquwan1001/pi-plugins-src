@@ -5,7 +5,8 @@
  * 兜底读网关发布的 `~/.local/state/pool-signal/signal.json`。本模块**不读**网关内部 state 文件，
  * 也**不重算** state/阈值；只做：取数 → 校验 schema → 过期判 unknown → 摘要渲染。
  */
-import { execFile } from "node:child_process";
+import { execFile, type ExecException } from "node:child_process";
+import { promisify } from "node:util";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -22,7 +23,9 @@ export const STATES = [
 	"unknown",
 ] as const;
 
-export const DEFAULT_CLI_TIMEOUT_MS = 1500;
+// 网关内部 HTTP 超时为 1.5 s，给进程启动和 CLI 自己的文件回退留出时间。
+export const DEFAULT_CLI_TIMEOUT_MS = 2500;
+const runCli = promisify(execFile);
 /** 契约读数超过这个年龄就当 unknown（网关侧落盘 5–10 s 级；60 s 是消费方宽容上限）。 */
 export const MAX_AGE_S = 60;
 /** 允许的时钟/写入抖动：ts 比 now 超前超过这个秒数视为不可信的未来时间。 */
@@ -72,19 +75,9 @@ export interface SignalResult {
 export interface CollectOptions {
 	env?: NodeJS.ProcessEnv;
 	now?: number;
-	detail?: Detail;
 	group?: string;
 	timeoutMs?: number;
 	preferFile?: boolean;
-}
-
-export interface ExecResult {
-	ok: boolean;
-	code: number | null;
-	stdout: string;
-	stderr: string;
-	timedOut: boolean;
-	error?: string;
 }
 
 /** CLI 二进制定位：`PI_POOL_SIGNAL_BIN` > `$HOME/bin/pool-signal`；不赌 PATH。 */
@@ -94,11 +87,12 @@ export function resolveBinPath(env: NodeJS.ProcessEnv | Record<string, string | 
 	return path.join(homeDir(env), "bin", "pool-signal");
 }
 
-/** 兜底契约文件路径：`PI_POOL_SIGNAL_FILE` > `~/.local/state/pool-signal/signal.json`。 */
-export function resolveContractFile(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
-	const raw = typeof env.PI_POOL_SIGNAL_FILE === "string" ? env.PI_POOL_SIGNAL_FILE.trim() : "";
-	if (raw) return String(expandHome(raw, env));
-	return path.join(homeDir(env), ".local", "state", "pool-signal", "signal.json");
+/** 显式文件优先；否则与网关 CLI 用同一状态目录，避免超时后串到另一个池。 */
+export function resolveContractFile(env: NodeJS.ProcessEnv = process.env): string {
+	const file = env.PI_POOL_SIGNAL_FILE?.trim();
+	if (file) return String(expandHome(file, env));
+	const dir = env.POOL_SIGNAL_STATE_DIR || path.join(homeDir(env), ".local", "state", "pool-signal");
+	return path.join(dir, "signal.json");
 }
 
 function oneLine(text: unknown, max = 240): string {
@@ -108,18 +102,16 @@ function oneLine(text: unknown, max = 240): string {
 		.slice(0, max);
 }
 
-function trimError(text: string): string {
-	return oneLine(text, 180);
-}
-
-/** 解析 + 最小 schema 校验（只校验消费方依赖的字段；additive 字段原样保留）。 */
+/** 两条通道都与网关 signal --json 一致：只去掉顶层逐账号明细。 */
 export function parseSignal(text: string): { ok: true; value: SignalPayload } | { ok: false; error: string } {
 	let value: any;
 	try {
 		value = JSON.parse(text);
-	} catch (e) {
-		return { ok: false, error: `invalid JSON: ${e instanceof Error ? e.message : String(e)}` };
+	} catch {
+		// JSON.parse 的错误可能带原文片段，不能把坏快照写进会话。
+		return { ok: false, error: "invalid JSON" };
 	}
+	if (value && typeof value === "object") delete value.keys;
 	return validateSignal(value);
 }
 
@@ -189,94 +181,47 @@ function finalize(value: SignalPayload, now: number, meta: SignalMeta): SignalRe
 	return { payload: value, meta: { ...meta, age_s: Number.isFinite(age) ? Math.round(age) : null, stale: false } };
 }
 
-function runCli(bin: string, args: string[], timeoutMs: number): Promise<ExecResult> {
-	return new Promise((resolve) => {
-		execFile(
-			bin,
-			args,
-			{ timeout: timeoutMs, maxBuffer: MAX_BUFFER, encoding: "utf8" },
-			(err: any, stdout: string, stderr: string) => {
-				if (!err) {
-					resolve({ ok: true, code: 0, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), timedOut: false });
-					return;
-				}
-				const code = typeof err.code === "number" ? err.code : null;
-				const timedOut = Boolean(err.killed) || err.signal === "SIGTERM" || err.code === "ETIMEDOUT";
-				resolve({
-					ok: false,
-					code,
-					stdout: String(stdout ?? ""),
-					stderr: String(stderr ?? ""),
-					timedOut,
-					error: err instanceof Error ? err.message : String(err),
-				});
-			},
-		);
-	});
-}
-
-function readContractFile(file: string): { ok: true; text: string } | { ok: false; error: string } {
-	try {
-		return { ok: true, text: fs.readFileSync(file, "utf8") };
-	} catch (e) {
-		return { ok: false, error: e instanceof Error ? e.message : String(e) };
-	}
-}
-
-/** 取数主流程：CLI 为主，失败/坏 JSON 兜底契约文件；两者都失败 → unknown(degraded)，不抛。 */
+/** 网关 CLI 已负责 HTTP → 文件。这里只在 CLI 不可用或输出损坏时救援。 */
 export async function collectSignal(opts: CollectOptions = {}): Promise<SignalResult> {
 	const env = opts.env ?? process.env;
-	const now = opts.now ?? Date.now() / 1000;
-	const group = typeof opts.group === "string" ? opts.group.trim() : "";
-	const rawTimeout = opts.timeoutMs;
-	const timeoutMs = typeof rawTimeout === "number" && Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_CLI_TIMEOUT_MS;
+	const group = opts.group?.trim();
+	const now = () => opts.now ?? Date.now() / 1000;
+	const timeout = opts.timeoutMs && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_CLI_TIMEOUT_MS;
 	const errors: string[] = [];
+	const unavailable = (source: SignalMeta["source"], reason: string): SignalResult => ({
+		payload: unknownPayload(now(), "probe-stale", "signal unavailable: " + reason),
+		meta: { source, age_s: null, stale: false, error: errors.join("; "), ...(group ? { group } : {}) },
+	});
 
 	if (!opts.preferFile) {
-		const bin = resolveBinPath(env);
 		const args = ["signal", "--json", ...(group ? ["--group", group] : [])];
-		const res = await runCli(bin, args, timeoutMs);
-		if (res.ok) {
-			const parsed = parseSignal(res.stdout);
-			if (parsed.ok) return finalize(parsed.value, now, { source: "cli", age_s: null, ...(group ? { group } : {}) });
-			errors.push(`cli invalid payload: ${parsed.error}`);
-		} else if (res.code === 2) {
-			const detailText = trimError(res.stderr || res.stdout || res.error || "exit 2");
-			const payload = unknownPayload(now, "probe-stale", `signal unavailable: cli usage error (exit 2): ${detailText}`);
-			return { payload, meta: { source: "cli", age_s: null, stale: false, error: detailText, ...(group ? { group } : {}) } };
-		} else {
-			const why = res.timedOut ? `timeout ${timeoutMs}ms` : `exit ${res.code ?? "null"}: ${trimError(res.stderr || res.error || "")}`;
-			errors.push(`cli failed: ${why}`);
+		try {
+			const { stdout } = await runCli(resolveBinPath(env), args, { env, timeout, maxBuffer: MAX_BUFFER, encoding: "utf8" });
+			const parsed = parseSignal(stdout);
+			if (parsed.ok) return finalize(parsed.value, now(), { source: "cli", age_s: null, ...(group ? { group } : {}) });
+			errors.push("cli invalid payload: " + parsed.error);
+		} catch (err) {
+			const e = err as ExecException;
+			if (e.code === 2) {
+				const detail = group ? "unknown group or invalid CLI arguments" : "invalid CLI arguments";
+				errors.push(detail);
+				return unavailable("cli", "cli usage error (exit 2): " + detail);
+			}
+			const timedOut = e.killed || e.signal === "SIGTERM" || e.code === "ETIMEDOUT";
+			errors.push(timedOut ? `timeout ${timeout}ms` : `cli failed: ${e.code ?? e.signal ?? "unknown"}`);
 		}
 	}
 
-	if (group) {
-		const payload = unknownPayload(now, "probe-stale", `signal unavailable: group=${group} requires pool-signal CLI (${errors.join("; ")})`);
-		return { payload, meta: { source: "none", age_s: null, stale: false, error: errors.join("; "), group } };
+	if (group) return unavailable("none", `group=${group} requires pool-signal CLI (${errors.join("; ")})`);
+	try {
+		const parsed = parseSignal(fs.readFileSync(resolveContractFile(env), "utf8"));
+		if (parsed.ok) return finalize(parsed.value, now(), { source: "file", age_s: null });
+		errors.push("file invalid payload: " + parsed.error);
+		return unavailable("file", errors.join("; "));
+	} catch (err) {
+		errors.push("file read failed: " + (err instanceof Error ? err.message : String(err)));
+		return unavailable("none", errors.join("; "));
 	}
-
-	const file = resolveContractFile(env);
-	const read = readContractFile(file);
-	if (!read.ok) {
-		errors.push(`file read failed: ${read.error}`);
-		const payload = unknownPayload(
-			now,
-			"probe-stale",
-			`signal unavailable: ${errors.join("; ")}; treat as unknown, do not assume healthy or out of quota.`,
-		);
-		return { payload, meta: { source: "none", age_s: null, stale: false, error: errors.join("; ") } };
-	}
-	const parsed = parseSignal(read.text);
-	if (!parsed.ok) {
-		errors.push(`file invalid payload: ${parsed.error}`);
-		const payload = unknownPayload(
-			now,
-			"probe-stale",
-			`signal unavailable: ${errors.join("; ")}; treat as unknown, do not assume healthy or out of quota.`,
-		);
-		return { payload, meta: { source: "file", age_s: null, stale: false, error: errors.join("; ") } };
-	}
-	return finalize(parsed.value, now, { source: "file", age_s: null });
 }
 
 function fmtPct(v: any): string {
@@ -332,7 +277,7 @@ export function formatSummary(payload: SignalPayload, meta: SignalMeta = { sourc
 	return lines.slice(0, 6).join("\n");
 }
 
-/** 工具正文：summary 默认 ≤6 行；full 返回完整 JSON。 */
+/** 工具正文：summary 默认 ≤6 行；full 与 CLI 一样省略顶层 keys。 */
 export function renderSignal(result: SignalResult, detail: Detail = "summary"): string {
 	if (detail === "full") return JSON.stringify(result.payload, null, 2);
 	return formatSummary(result.payload, result.meta);

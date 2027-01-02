@@ -25,20 +25,19 @@ export default function (pi: ExtensionAPI) {
 			openWorldHint: false,
 		},
 		description:
-			"Read-only model pool gateway signal: classify current state as healthy|flaky|rpm_throttled|quota_cooldown|upstream_blocked|unknown " +
-			"with retry.meaningful/after_s/until. Call after 429/502/'out of budget' or before a large parallel dispatch; do not call every turn. " +
-			"detail=summary (default) returns a short k=v verdict; detail=full returns the complete pool-signal/1 JSON.",
+			"Read-only model pool snapshot from pool-gate. Check state and retry after 429/502 or before a large dispatch; unknown is not a health verdict. " +
+			"Use summary by default. Full returns the signal without top-level per-key records.",
 		parameters: {
 			type: "object",
 			properties: {
 				detail: {
 					type: "string",
 					enum: ["summary", "full"],
-					description: "summary (default): one-line verdict + key fields; full: complete pool-signal/1 JSON",
+					description: "summary (default): short verdict; full: pool-signal/1 without top-level keys",
 				},
 				group: {
 					type: "string",
-					description: "Restrict upstream group view to this group name (pool quota/rpm remain pool-wide)",
+					description: "Passed to the CLI. Omit for pool status. In pool-gate 0.10.1 default is pool-wide; other names return unknown.",
 				},
 			},
 			additionalProperties: false,
@@ -48,7 +47,7 @@ export default function (pi: ExtensionAPI) {
 			const detail: Detail = p.detail === "full" ? "full" : "summary";
 			const group = typeof p.group === "string" && p.group.trim() ? p.group.trim() : undefined;
 			try {
-				const result = await collectSignal({ detail, group, env: process.env });
+				const result = await collectSignal({ group });
 				return {
 					content: [{ type: "text" as const, text: renderSignal(result, detail) }],
 					details: { ...result.payload, _meta: result.meta },

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import {
+	DEFAULT_CLI_TIMEOUT_MS,
 	MAX_AGE_S,
 	SCHEMA,
 	STATES,
@@ -86,7 +87,7 @@ test("路径解析：env 覆盖 > HOME 默认；支持 ~ 展开", () => {
 });
 
 test("解析与校验：坏 JSON / 错 schema / 未知 state / 缺 signal 都被拒", () => {
-	assert.equal(parseSignal("{not json").ok, false);
+	assert.deepEqual(parseSignal("not json: private fixture"), { ok: false, error: "invalid JSON" });
 	assert.equal(validateSignal({ ...payload("healthy"), schema: "pool-signal/2" }).ok, false);
 	assert.equal(validateSignal({ ...payload("healthy"), state: "weird" }).ok, false);
 	assert.equal(validateSignal({ ...payload("healthy"), signal: null }).ok, false);
@@ -162,6 +163,38 @@ test("CLI 非零 → 兜底契约文件；CLI 缺失 → 同样兜底", async ()
 		assert.equal(r2.meta.error, undefined);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("CLI 和直读文件同样移除顶层 keys，保留聚合计数和扩展字段", async (t) => {
+	const dir = tmp();
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const data = payload("healthy", { data_sources: { keys: 2 }, extra: 7 });
+	const raw = JSON.stringify({ ...data, keys: [{ name: "fixture", last_error: "per-key detail" }] });
+	writeFileSync(join(dir, "signal.json"), raw);
+	const bin = fakeCli(dir, 'process.stdout.write(process.env.SAMPLE);');
+	const env = { HOME: dir, PATH: process.env.PATH, POOL_SIGNAL_STATE_DIR: dir, PI_POOL_SIGNAL_BIN: bin, SAMPLE: raw };
+	const cli = await collectSignal({ env, now: NOW });
+	assert.equal(cli.meta.source, "cli");
+	assert.deepEqual(cli.payload, data);
+	const file = await collectSignal({ env: { ...env, PI_POOL_SIGNAL_BIN: join(dir, "missing") }, now: NOW });
+	assert.equal(file.meta.source, "file");
+	assert.deepEqual(JSON.parse(renderSignal(file, "full")), data);
+	assert.equal(resolveContractFile({ ...env, PI_POOL_SIGNAL_FILE: "/override" }), "/override");
+});
+
+test("CLI 有时间完成自身 1.5 s 回退，指定组时超时或坏输出不再读池级文件", async (t) => {
+	assert.ok(DEFAULT_CLI_TIMEOUT_MS > 1500);
+	const dir = tmp();
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "signal.json");
+	writeFileSync(file, JSON.stringify(payload("healthy")));
+	for (const body of ['setTimeout(() => {}, 5000);', 'console.log("not json");']) {
+		const env = { ...process.env, PI_POOL_SIGNAL_BIN: fakeCli(dir, body), PI_POOL_SIGNAL_FILE: file };
+		const r = await collectSignal({ env, now: NOW, group: "default", timeoutMs: 250 });
+		assert.equal(r.payload.state, "unknown");
+		assert.equal(r.meta.source, "none");
+		assert.equal(r.meta.group, "default");
 	}
 });
 
@@ -306,7 +339,7 @@ test("CLI exit 2（未知 group）→ unknown/degraded，不回退成池级文�
 	try {
 		const file = join(dir, "pool-signal.json");
 		writeFileSync(file, JSON.stringify(payload("healthy")));
-		const bin = fakeCli(dir, `console.error("unknown group: nope"); process.exit(2);`);
+		const bin = fakeCli(dir, `console.error("unknown group: private fixture"); process.exit(2);`);
 		const r = await collectSignal({
 			env: { ...process.env, PI_POOL_SIGNAL_BIN: bin, PI_POOL_SIGNAL_FILE: file },
 			now: NOW,
@@ -314,6 +347,7 @@ test("CLI exit 2（未知 group）→ unknown/degraded，不回退成池级文�
 		});
 		assert.equal(r.payload.state, "unknown");
 		assert.match(r.meta.error, /unknown group/);
+		assert.doesNotMatch(JSON.stringify(r), /private fixture/);
 		assert.equal(r.meta.source, "cli");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -324,7 +358,8 @@ test("扩展注册面：deferred + 只读 annotations + namespace；execute 走�
 	const dir = tmp();
 	const prevBin = process.env.PI_POOL_SIGNAL_BIN;
 	try {
-		const bin = fakeCli(dir, `process.stdout.write(${JSON.stringify(JSON.stringify(payload("quota_cooldown", { ts: Math.floor(Date.now() / 1000) })))});`);
+		const data = payload("quota_cooldown", { ts: Math.floor(Date.now() / 1000), keys: [{ name: "fixture" }] });
+		const bin = fakeCli(dir, `process.stdout.write(${JSON.stringify(JSON.stringify(data))});`);
 		process.env.PI_POOL_SIGNAL_BIN = bin;
 		let tool;
 		const pi = {
@@ -346,9 +381,11 @@ test("扩展注册面：deferred + 只读 annotations + namespace；execute 走�
 		assert.match(out.content[0].text, /retry\.meaningful=false/);
 		assert.equal(out.details.state, "quota_cooldown");
 		assert.equal(out.details._meta.source, "cli");
+		assert.ok(!Object.hasOwn(out.details, "keys"));
 
 		const full = await tool.execute("id", { detail: "full" });
 		assert.equal(JSON.parse(full.content[0].text).state, "quota_cooldown");
+		assert.ok(!Object.hasOwn(JSON.parse(full.content[0].text), "keys"));
 	} finally {
 		if (prevBin === undefined) delete process.env.PI_POOL_SIGNAL_BIN;
 		else process.env.PI_POOL_SIGNAL_BIN = prevBin;

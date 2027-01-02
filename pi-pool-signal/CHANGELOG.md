@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布
+
+- 常规查询推荐 `pool-gate signal --json`。插件给 CLI 的 1.5 s HTTP 超时和内置回退留出余量（外层 2.5 s），按返回时刻校验读数。
+- 文件兜底跟随 `POOL_SIGNAL_STATE_DIR`，仍以 `PI_POOL_SIGNAL_FILE` 为先。两条路径的 `full` 与 `details` 均不再包含顶层 `keys` 明细。`group` 由网关解释，不保证筛选。
+
 ## 0.2.2 — 2026-12-29（毫秒/未来 ts 判 unknown stale）
 
 - 新增 `FUTURE_TOLERANCE_S=5` / `TS_MS_THRESHOLD=1e11`：`ts` 超过 1e11 视为毫秒单位（`ts-unit`），`age < -5s` 视为未来时间（`future-ts`），均降级为 unknown/degraded 并保留 `original_state`，不再因负 age 被静默当作新鲜；负 `age_s` 不再被归零（`payloadAgeSeconds` 同）。用例 11 → 14。

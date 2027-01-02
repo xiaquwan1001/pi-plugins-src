@@ -1,71 +1,38 @@
 # pi-pool-signal
 
-**只读的模型池网关信号插件（独立 L2 包）**：注册一个 `deferred` 工具 `pool_signal`，
-把网关侧的额度冷却 / 短时限流 / 上游阻塞 / 偶发波动 / 未知状态做成 agent 可机判的一次调用。
+**只看一次模型池状态，不用装 Pi 插件。** 有 `pool-gate` 时直接运行：
 
-- **只读、零副作用**：不写盘、不发网络、不自动唤醒、不重算阈值。
-- **真源在网关侧**：`pool-signal signal --json`（schema `pool-signal/1`）；本包只消费契约。
-- **fail-open**：CLI 失败/超时/坏 JSON → 读契约发布文件 `~/.local/state/pool-signal/signal.json`；
-  两者都不可用 → 返回本地 `state=unknown confidence=degraded`，**不编造** quota/rpm、不抛错。
+```bash
+pool-gate signal --json
+```
 
-## 安装
+`pool-gate` 0.10.1 会先查配置的网关，失败时读本地快照。退出码 0 不保证数据新鲜，也不代表池健康。核对 `schema`、`ts`（Unix 秒）、`state`、`confidence` 和 `retry`，不要把整份输出贴进会话。`pool-signal` 是同一 CLI 的别名。
+
+需要让模型按需查询、自动识别过期快照，或 CLI 不可用时仍能读取本地契约，再选装本包。它不接管网关调度，不写状态、不发通知，也不自动重试或唤醒。**调用 CLI 可能查询网关**，不是纯离线读取。
+
+## 安装与回退
 
 ```bash
 pi install npm:pi-pool-signal
 ```
 
-依赖 `pi-plugin-kit`。工具默认 `exposure:"deferred"`：不占常驻工具面，`tool_search` 可发现、
-`codemode` 可直接调 `tools.pool_signal(...)` / namespace `pool`。
+重载后可通过 `tool_search` 发现 `pool_signal`（`deferred`，命名空间 `pool`）。工具默认执行 `~/bin/pool-signal`，不搜索 `PATH`。若通过 npm 安装的 CLI 不在这里，把 `PI_POOL_SIGNAL_BIN` 设为可信 `pool-gate` 可执行文件的绝对路径，再启动 Pi。
 
-## 用法
+改用 CLI 前，确认没有工作流调用 `pool_signal`，记下包来源、版本和作用域。按原作用域 `pi remove <原来源>`（项目加 `--local`）并重载，不必移除网关。需要回退时按原版本和作用域装回，恢复工具白名单与路径配置。
 
-```text
-pool_signal({ detail?: "summary"|"full", group?: "default" })
-```
-
-- `detail:"summary"`（默认）：≤6 行固定 `k=v` 结论 + 网关的 `summary:` 一行，适合直接进上下文：
+## 返回什么
 
 ```text
-state=rpm_throttled severity=warn confidence=authoritative
-retry.meaningful=true retry.after_s=12 retry.until=null retry.until_in_s=null retry.reason=rpm
-quota.binding=none pool_pct=[3h:9.4,12h:43,24h:56.1] exhausted_keys=0 rpm.available_keys=6 rpm.saturated=true degraded_groups=[] inflight=4
-summary: per-key rate limit: every key is at the 20 req/60s ceiling
+pool_signal({ detail?: "summary" | "full", group?: string })
 ```
 
-- `detail:"full"`：完整 `pool-signal/1` JSON。
-- `group`：只收窄 `signal.upstream.groups` 视图（池级 quota/rpm 不变）；未知 group 时 CLI exit 2 → 工具返回 unknown/degraded。
+- 默认 `summary` 返回简短的 `state`、重试建议、可用量和网关摘要。可在批量派发前或遇到 429、502 时查询，不需要每轮调用。
+- `full` 返回 `pool-signal/1` JSON。两种模式的 `details` 都包含信号和 `_meta`。两条取数路径都与 CLI 的 `--json` 对齐，去掉顶层 `keys` 明细；**并非匿名数据**，聚合字段仍可能包含组名或账号标识。
+- 通常省略 `group`。参数原样交给 CLI；网关 0.10.1 的 `default` 仍返回全池，其他组名退出 2，不要把结果当作分组额度。
+- `healthy`、`flaky`、`rpm_throttled`、`quota_cooldown`、`upstream_blocked` 由网关判断。`unknown` 不代表健康或额度耗尽。`retry.until` 是 Unix 秒；`until_in_s` 是快照生成时的剩余时间，不能直接当作当前倒计时。
 
-典型形态（agent 侧）：大批量派发前或遇到 `429` / `502` / `out of budget` 后调一次；按 `state` + `retry` 决定
-「退避重试 / 等 `retry.until` / 换组 / 停派发」。不要每轮无脑调；需要等待时用 `retry.until_in_s` 喂 `auto_timer`。
+## 取数与排障
 
-## state 与 retry（网关判，本包只展示）
-
-- `healthy` / `flaky` / `rpm_throttled` / `quota_cooldown` / `upstream_blocked` / `unknown`
-- `retry: { meaningful, after_s, until, until_in_s?, reason }`；`until` 为 epoch 秒。
-
-## 取数通道与降级
-
-1. 主：`execFile($HOME/bin/pool-signal, ["signal","--json", ...])`（`PI_POOL_SIGNAL_BIN` 可覆盖，超时 1.5 s，不经 shell）。
-2. 兜底：读 `$HOME/.local/state/pool-signal/signal.json`（`PI_POOL_SIGNAL_FILE` 可覆盖）；仅当 CLI 失败且未指定 `group`。
-3. CLI exit 2（参数/未知 group）：直接返回 unknown/degraded（不回退成池级答案）。
-4. 契约 `ts` 超过 60 s（`MAX_AGE_S`）：判 `state=unknown`、`confidence=degraded`，保留 `meta.original_state` / `age_s`。
-
-## 环境变量
-
-| 变量 | 默认 | 含义 |
-|---|---|---|
-| `PI_POOL_SIGNAL_BIN` | `$HOME/bin/pool-signal` | CLI 路径（测试夹具可注入假脚本） |
-| `PI_POOL_SIGNAL_FILE` | `$HOME/.local/state/pool-signal/signal.json` | 契约发布文件路径（CLI 失败时兜底） |
-
-## 限制
-
-- 只消费网关契约；**不读**网关内部 `state/*` / 调度日志。
-- 不做事件推送/自动唤醒；工具无 `session_start` 钩子、不注册命令、不改活跃工具面。
-- `details` 含完整 JSON + `_meta`（仅落 session.jsonl）；模型只读 `content[].text`。
-
-## 排障
-
-- 返回 `state=unknown ... source=none error=...`：先跑 `~/bin/pool-signal signal --json` 看 CLI 是否就绪/返回合法 JSON；
-  再看契约文件是否存在且未过期。
-- `source=file`：CLI 不可用（缺失/超时/非零），已回退契约文件；`error` 字段带原因。
-- `group` 查询返回 `cli usage error (exit 2)`：网关侧不认识该 group 名（或尚未实现 `--group`）。
+1. 插件调用 `signal --json`，外层超时 2.5 s，给网关 CLI 自己的 1.5 s HTTP 超时和文件回退留出时间。`_meta.source=cli` 只说明 CLI 返回了数据，不表示实时联网成功。
+2. CLI 缺失、超时或输出无效且未指定组时，插件尝试直接读契约文件（`source=file`）。路径优先级：`PI_POOL_SIGNAL_FILE` → `$POOL_SIGNAL_STATE_DIR/signal.json` → `~/.local/state/pool-signal/signal.json`。CLI 退出 2 或指定组时，插件不再自行读文件。
+3. 两条路径都检查结构和时间戳。超过 60 s、超前超过 5 s 或疑似毫秒值时，返回 `unknown/degraded`，在 `_meta` 保留 `original_state`；不拿另一份快照覆盖已判过期的读数。取数失败也返回未知，可检查 `_meta.source` 和 `_meta.error`。
