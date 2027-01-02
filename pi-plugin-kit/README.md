@@ -116,8 +116,8 @@ rotateLogUnique(file, 2 * 1024 * 1024); // 多进程同写时用它，别用单�
 ## 两个非工具函数导出
 
 - `mergeBatch(items, opts)`：同批合并 / 同 `dedupeKey` 只留最新 / 批级投递时机（`deliverAs`）的**唯一**实现，
-  纯函数（不改入参、不碰盘、不读 env）；`pi-mailbox` 的 `planDelivery()` 与 `pi-auto` 的 `mergeWakes()`
-  都调它（契约门 C24 守这一点）。
+  纯函数（不改入参、不碰盘、不读 env）。[Auto 的进程内唤醒](../pi-auto-unified/pi-auto-core/src/wake.mjs)调用它；
+  [Mailbox](../pi-mailbox/README.md#旧版-auto-迁移) 不按旧唤醒键合并普通消息。
 - `DEFAULT_LOG_MAX_BYTES`：审计/日志轮转的默认阈值（2 MiB），各消费包的「超过多少就轮转」都指它，
   不要在包里另写一个数。
 

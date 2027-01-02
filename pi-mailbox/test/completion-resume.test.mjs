@@ -110,6 +110,27 @@ test("negative admission keeps offline callbacks from resuming the owner; receiv
 	assert.equal(requests.length, 1, "explicit reuse is not a completion");
 });
 
+test("pending: manual --from pi-auto keeps its timing, old handoff stays out and paused callbacks stay held", async t => {
+	const { env, root, inboxDir, requests, send, pending } = await fixture(t);
+	const target = { sessionId: recipient };
+	assert.ok(recordAutoWakeAdmission({ ...target, reason: "session-stopped" }, { env }));
+	await send(["--from", "pi-auto", "--id", "manual", "--follow-up"], { PI_MAILBOX_RESUME_IF_OFFLINE: "0" });
+	await send(["--from", "pi-peer-agent", "--id", "peer-agent:done:worker:parent"]);
+	assert.deepEqual(requests, []);
+	fs.writeFileSync(path.join(pending, "legacy.json"), JSON.stringify({
+		from: "pi-auto", kind: "handoff", text: "old", id: "legacy", toSessionId: recipient,
+	}));
+	assert.equal(drainPendingForSession({ root, inboxDir, ...target }), 3);
+	assert.deepEqual(readWaitingEntriesForSession(null, recipient, { env }), []);
+	const sent = [];
+	assert.equal(drainInbox({ root, inboxDir, self: { pid: process.pid, ...target },
+		send: (text, attachments, mode) => sent.push([text, attachments, mode]) }), 1);
+	assert.deepEqual(sent, [["【pi:mailbox】 test", [], "followUp"]]);
+	assert.deepEqual(fs.readdirSync(inboxDir).map(f => path.extname(f)).sort(), [".held", ".stale"]);
+	const ledger = JSON.parse(fs.readFileSync(path.join(root, "state", "delivered-ids.json"), "utf8"));
+	assert.deepEqual(Object.keys(ledger.ids), ["manual"]);
+});
+
 test("only recognized text callbacks override the receiver default and legacy followUp", () => {
 	const env = { PI_MAILBOX_DELIVER: "followUp" };
 	const peer = { from: "pi-peer-agent", id: "peer-agent:done:worker:caller" };
@@ -132,7 +153,9 @@ test("ordinary mail and reuse keep their timing and separate batches; adjacent l
 		["pi-peer-agent", "peer-agent:done:w:p", "first"],
 		["pi-peer-agent", "peer-agent:reuse:w:digest", "kickoff", "followUp"],
 		["taskboard", "taskboard:t:1:done:v4", "second"],
+		["pi-auto", "manual-a", "A", "followUp"],
 		["taskboard", "taskboard:other", "note"],
+		["pi-auto", "manual-b", "B"],
 		["taskboard", "taskboard:t:2:failed:v5", "third"],
 		["manual", "message", "hello", "followUp"],
 		["pi-peer-agent", "peer-agent:done:w2:p", "fourth"],
@@ -146,7 +169,8 @@ test("ordinary mail and reuse keep their timing and separate batches; adjacent l
 		send: (text, _attachments, mode) => sent.push([text, mode]) });
 	assert.deepEqual(sent, [
 		["【pi:mailbox】 first", "steer"], ["【pi:mailbox】 kickoff", "followUp"],
-		["【pi:mailbox】 second", "steer"], ["【pi:mailbox】 note", "steer"],
+		["【pi:mailbox】 second", "steer"], ["【pi:mailbox】 A", "followUp"],
+		["【pi:mailbox】 note", "steer"], ["【pi:mailbox】 B", "steer"],
 		["【pi:mailbox】 third", "steer"], ["【pi:mailbox】 hello", "followUp"],
 		["【pi:mailbox】 fourth\n【pi:mailbox】 fifth", "steer"],
 	]);

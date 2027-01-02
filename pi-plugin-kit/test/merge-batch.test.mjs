@@ -1,7 +1,6 @@
 // `mergeBatch()` 自测（S1 批合并单点化）：同来源合并 + 同 key 只留最新 + 任一条 followUp ⇒ 整批 followUp。
 //
-// 两个消费方（`pi-mailbox/src/delivery.ts` 的 `planDelivery()`、`pi-auto/src/kit/wake.ts` 的
-// `mergeWakes()`）各自的既有行为用例是**行为回归**；这里钉的是规则本身：边界（空 / 无 key / 同 key 同时刻 /
+// 这里用历史信箱形状验证自定义取字段规则：边界（空 / 无 key / 同 key 同时刻 /
 // followUp 混批 / 非来源原样）+ 一条字面快照 + 随机语料的性质对拍。
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -11,7 +10,7 @@ import { mergeBatch } from "../index.mjs";
 /** 合并抬头（kit 层来源标签 `【pi:batch】` + 人话里一遍条数）。 */
 const header = (n) => `【pi:batch】同批 ${n} 条（同一轮到点的几条），按序处理：`;
 
-/** 信箱口径的取字段（与 `planDelivery()` 喂给 `mergeBatch()` 的一致）。 */
+/** 旧信箱输入夹具，不代表现行 Mailbox 投递策略。 */
 const mailboxOpts = {
 	isSource: (it) => it.message.from === "pi-auto",
 	keyOf: (it) => it.message.dedupeKey,

@@ -1,8 +1,6 @@
 /**
  * 投递台账与收件箱消费（副作用侧）：读/写 `state/delivered-ids.json`、认领/放回/死信件、`drainInbox()`。
- * 纯决策（类型、`planDelivery()`、幂等键纯 helper）在 `plan.ts`；台账读写/幂等键记账在 `ledger.ts`。
- * `drainInbox()` 内部按步骤拆为 `claimOne()`（认领 + 过滤单件）、`deliverClaimed()`（投递一件/一批）
- * 与 `deliverPlan()`（按 planDelivery 结果编排投递/扣件/放回）。
+ * 纯判据见 plan.ts，按 id 记账见 ledger.ts。先认领过滤，再按文件顺序投递；只有相邻完成回调合并。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -11,13 +9,12 @@ import { inspectAutoWakeAdmission } from "pi-auto-core/state";
 import { tagMessage } from "pi-plugin-kit";
 import { isStaleContextError } from "pi-session-inject";
 
-import { collectInboxGarbage, isHandoffFromBeforeReplacement } from "../gc.ts";
+import { collectInboxGarbage } from "../gc.ts";
 import { collectPendingGarbage } from "./pending.ts";
 import { logLine } from "../log.mjs";
 import { mailboxRoot } from "../paths.mjs";
 import {
 	DELIVERED_ID_TTL_MS,
-	DELIVERED_KEY_TTL_MS,
 	deliveredLedgerMax,
 	loadDeliveredLedger,
 	rememberDelivered,
@@ -25,18 +22,17 @@ import {
 } from "./ledger.ts";
 import type { DeliveredLedger } from "./ledger.ts";
 import {
-	dedupeLedgerKeyOf,
 	isCompletion,
 	isExpired,
+	legacyHandoffReason,
 	messageIdOf,
-	planDelivery,
 	resolveDeliverAs,
 	sha12,
 	wrongRecipientReason,
 } from "./plan.ts";
-import type { DeliverAs, DeliveryPlan, InboxAttachment, InboxItem, InboxMessage, InstanceIdentity } from "./plan.ts";
+import type { DeliverAs, InboxAttachment, InboxItem, InboxMessage, InstanceIdentity } from "./plan.ts";
 
-export { DELIVERED_ID_TTL_MS, DELIVERED_KEY_TTL_MS, deliveredLedgerMax };
+export { DELIVERED_ID_TTL_MS, deliveredLedgerMax };
 
 /** 把已认领的文件放回收件箱（下一轮再试）；失败就留着，别让异常吃掉整批。 */
 function requeueClaimed(inboxDir: string, claimed: string | undefined, name: string): void {
@@ -66,7 +62,7 @@ export type DrainDeps = {
 	 * 扩展把它推到 UI（`ctx.ui.notify`），没有 UI 时只剩 `logs/error.log` 里 `where` 为 `sendUserMessage-async` 的那行。
 	 */
 	onRejected?: (file: string, error: unknown) => void;
-	/** 本进程上一次「换会话实例」的时刻（ISO）；内容级扣件判据用。 */
+	/** @deprecated 兼容旧调用签名，不再用于投递。 */
 	replacedAt?: string;
 	/**
 	 * 本会话实例的身份（`wrongRecipientReason()` 的判据）。缺 = 不校验（单元测试与老调用方的口子；
@@ -94,15 +90,6 @@ export function isStaleCtx(error: unknown): boolean {
  */
 function isThenable(value: unknown): value is PromiseLike<void> {
 	return typeof (value as PromiseLike<void> | null | undefined)?.then === "function";
-}
-
-/** 台账命中判据：返回 `dropped.log` 的 reason（`duplicate-id` / `duplicate-key`）。 */
-function duplicateReasonOf(message: InboxMessage, ledger: DeliveredLedger): "duplicate-id" | "duplicate-key" | undefined {
-	const id = messageIdOf(message);
-	if (id && ledger.ids.has(id)) return "duplicate-id";
-	const key = dedupeLedgerKeyOf(message);
-	if (key && ledger.keys.has(key)) return "duplicate-key";
-	return undefined;
 }
 
 /** 已认领的件改名成证据文件（`x.json.dropped`）；改不动就删掉（不能让它留在盘上被重投）。 */
@@ -200,9 +187,7 @@ function claimOne(name: string, ctx: ClaimContext): ClaimOutcome {
 		});
 		return { kind: "drop" };
 	}
-	// 过期语义（2026-12-05）：发送方（微信网关 / pi-auto 计时器）写明 expiresAt。
-	// 进程被杀的会话会把消息留在 `inbox/<pid>/`；pid 被新会话复用时，这条旧指令会像“刚收到”一样注入。
-	// 过期就直接扣下，改名留证并记日志，不自作主张执行。
+	// 发送方写明 expiresAt；过期只留证，不注入。
 	if (isExpired(message)) {
 		try {
 			fs.renameSync(claimed, path.join(inboxDir, `${name}.expired`));
@@ -212,44 +197,27 @@ function claimOne(name: string, ctx: ClaimContext): ClaimOutcome {
 		logLine("expired", { pid: process.pid, from: message.from ?? "", expiresAt: message.expiresAt, text: String(message.text ?? "").slice(0, 200) });
 		return { kind: "drop" };
 	}
-	// 换会话之前的交接件：按内容（ts vs replacedAt）扣，与文件名/认领状态无关 —— 见
-	// isHandoffFromBeforeReplacement()（`.delivering` 被 requeue 放回 `.json` 之后也照样扣）。
-	if (isHandoffFromBeforeReplacement(message, deps.replacedAt)) {
+	// 旧交接件不能证明仍归本实例。含 GC 放回、pending 补投；在占用同批 id 前隔离。
+	const id = messageIdOf(message);
+	const legacy = legacyHandoffReason(message);
+	if (legacy) {
 		try {
 			fs.renameSync(claimed, path.join(inboxDir, `${name}.stale`));
-		} catch {
-			fs.rmSync(claimed, { force: true });
+			logLine("dropped", { file: name, reason: legacy, from: message.from, kind: message.kind, id });
+		} catch (error) {
+			// 留给 GC 重试；隔离失败也不能注入或删掉原件。
+			claimedByFile.delete(name);
+			logLine("error", { where: legacy, file: name, error: String(error) });
 		}
-		logLine("dropped", {
-			pid: process.pid,
-			file: name,
-			from: message.from,
-			kind: message.kind,
-			ts: message.ts,
-			replacedAt: deps.replacedAt,
-			reason: "stale-after-session-replacement",
-			text: String(message.text ?? "").slice(0, 200),
-		});
 		return { kind: "drop" };
 	}
 	if (!(typeof message.text === "string" && message.text.trim())) {
 		fs.rmSync(claimed, { force: true });
 		return { kind: "drop" };
 	}
-	// 幂等键（2026-12-09）：台账里已有这个 `id`（或 10 分钟内投过同 `dedupeKey`）⇒ 这是写方重试/双写的副本，
-	// 扣下留证。台账跨轮询、跨进程，所以「两份文件」与「超时放回后重投」两类重复都能拦住。
-	const duplicate = duplicateReasonOf(message, ledger);
-	if (duplicate) {
+	if (id && ledger.ids.has(id)) {
 		dropClaimed(inboxDir, claimed, name);
-		logLine("dropped", {
-			pid: process.pid,
-			file: name,
-			from: message.from,
-			id: messageIdOf(message),
-			dedupeKey: dedupeLedgerKeyOf(message),
-			sha12: sha12(String(message.text ?? "")),
-			reason: duplicate,
-		});
+		logLine("dropped", { file: name, from: message.from, id, sha12: sha12(message.text), reason: "duplicate-id" });
 		return { kind: "drop" };
 	}
 	// Check each copy before batch deduplication and merging. A held item is not a
@@ -260,7 +228,7 @@ function claimOne(name: string, ctx: ClaimContext): ClaimOutcome {
 		if (admission.reason) {
 			try {
 				fs.renameSync(claimed, path.join(inboxDir, name + ".held"));
-				logLine("held", { sessionId, id: messageIdOf(message), from: message.from, file: name,
+				logLine("held", { sessionId, id, from: message.from, file: name,
 					state: admission.state, reason: admission.reason });
 			} catch {
 				// Keep the claim for GC recovery instead of deleting or injecting it.
@@ -270,7 +238,6 @@ function claimOne(name: string, ctx: ClaimContext): ClaimOutcome {
 			return { kind: "drop" };
 		}
 	}
-	const id = messageIdOf(message);
 	if (id && batchIds.has(id)) return { kind: "held", message };
 	if (id) batchIds.add(id);
 	return { kind: "item", message };
@@ -366,8 +333,7 @@ function commitDelivered(
 	});
 	const now = Date.now();
 	for (const f of consumed) {
-		const message = messageByFile.get(f);
-		rememberDelivered(ledger, now, messageIdOf(message), dedupeLedgerKeyOf(message));
+		rememberDelivered(ledger, now, messageIdOf(messageByFile.get(f)));
 	}
 	saveDeliveredLedger(ledger, now, root);
 }
@@ -454,25 +420,19 @@ function deliverClaimed(
 	}
 }
 
-/** 按 `planDelivery()` 的结果投递 / 扣件 / 处理同批重复 / 放回本轮没投出去的认领件。 */
-function deliverPlan(ctx: DeliverContext, plan: DeliveryPlan): number {
-	const { deps, inboxDir, claimedByFile, heldDuplicates } = ctx;
-	for (const it of plan.dropped) {
-		const claimed = claimedByFile.get(it.file);
-		if (!claimed) continue;
-		dropClaimed(inboxDir, claimed, it.file);
-		logLine("dropped", { pid: process.pid, file: it.file, reason: it.reason, attachments: it.attachments });
-	}
-	for (let i = 0; i < plan.singles.length; i++) {
-		const it = plan.singles[i];
+/** 按认领顺序投递，处理同批副本并放回没投出去的件。 */
+function deliverItems(ctx: DeliverContext, items: InboxItem[]): number {
+	const { inboxDir, claimedByFile, heldDuplicates } = ctx;
+	for (let i = 0; i < items.length; i++) {
+		const it = items[i];
 		const raw = String(it.message.text ?? "").trim();
 		const lines = [raw ? tagMessage(raw, "mailbox") : raw];
 		const files = [it.file];
 		const deliverAs = resolveDeliverAs(it.message);
 		// 只合并相邻的纯文本回调；每件已过实例、有效期和幂等检查，成功后逐 ID 记账。
 		if (isCompletion(it.message)) {
-			while (i + 1 < plan.singles.length) {
-				const next = plan.singles[i + 1];
+			while (i + 1 < items.length) {
+				const next = items[i + 1];
 				if (!isCompletion(next.message)) break;
 				lines.push(tagMessage(String(next.message.text ?? "").trim(), "mailbox"));
 				files.push(next.file);
@@ -482,11 +442,6 @@ function deliverPlan(ctx: DeliverContext, plan: DeliveryPlan): number {
 		const attachments = Array.isArray(it.message.attachments) ? it.message.attachments : [];
 		const from = files.length > 1 ? "completion" : it.message.from ?? "";
 		if (!deliverClaimed(ctx, lines.join("\n"), attachments, from, files, deliverAs)) break;
-	}
-	if (plan.merged) {
-		// 合并批的时机由 planDelivery() 按保守口径算好（批里有一条 followUp ⇒ 整批 followUp，全 steer 才 steer）：
-		// 不能让同批晚到的一条 timer(steer) 把 handoff 的「等本轮收尾」抬成「插进当前轮」。
-		deliverClaimed(ctx, plan.merged.text, plan.merged.attachments, "pi-auto", plan.merged.files, plan.merged.deliverAs);
 	}
 	// 同批同 id 的第二份：第一份投成功（台账已有这个 id）才当重复扣下；第一份失败就放回 ——
 	// 反过来先扣副本的话，第一份一失败这条消息就彻底没了。第一份**还没定论**（异步在飞）时
@@ -527,12 +482,10 @@ export function drainInbox(deps: DrainDeps): number {
 	} catch {
 		return 0;
 	}
-	// 两阶段：先整批「认领 + 解析」（认领 = 改名 .delivering，抛错不会被重复投递），
-	// 再用 planDelivery 决定这一批发几条 —— 同批到达的 pi-auto 消息合成一条只起一轮。
+	// 全批先认领、过滤，再投递；同批副本等第一份的结果落定。
 	const claimedByFile = new Map<string, string>();
 	const items: InboxItem[] = [];
 	const messageByFile = new Map<string, InboxMessage>();
-	// 幂等台账（2026-12-09）：跨轮询/跨进程记住「已投的 id」与「已投的 pi-auto dedupeKey」。
 	const ledger = loadDeliveredLedger(Date.now(), root);
 	/** 同一批里已经认领过的 id（台账此刻还不会更新，得靠这批自己的记忆拦住副本）。 */
 	const batchIds = new Set<string>();
@@ -550,8 +503,7 @@ export function drainInbox(deps: DrainDeps): number {
 	}
 	if (!items.length) return 0;
 
-	const plan = planDelivery(items);
-	return deliverPlan(
+	return deliverItems(
 		{
 			deps,
 			inboxDir,
@@ -566,6 +518,6 @@ export function drainInbox(deps: DrainDeps): number {
 			pendingHeld: new Set<string>(),
 			rejectedIds: new Set<string>(),
 		},
-		plan,
+		items,
 	);
 }

@@ -15,7 +15,7 @@
  *      且其中有图片时变成 pi 原生 content 数组（`ImageContent`，不复制字节；见 `src/attachments.ts`）。
  *      `deliverAs` 默认 `"steer"`：忙时在**下一个窗口**
  *      （当前 assistant turn 的工具调用跑完、下一次 LLM 调用之前）就进上下文，不等 agent 收尾；
- *      需要「等这轮干完再说」的发送方写 `deliverAs: "followUp"`（见 `planDelivery()`）。
+ *      需要「等这轮干完再说」的发送方写 `deliverAs: "followUp"`（见 `resolveDeliverAs()`）。
  *
  * 边界：
  *   - 只在有 UI 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
@@ -26,15 +26,14 @@
  *
  * 文件布局（2026-12-07 审计 §2.4 从单文件 780 行拆出来）：
  *   `src/paths.mjs` 根与子目录（全是函数，调用点现取 env）· `src/presence.mjs` 名册只读面
- *   `src/delivery.ts` 投递决策与 drain · `src/gc.ts` 收件箱卫生与换会话扣件 · `src/log.mjs` 日志 + 原子轮转
+ *   `src/delivery.ts` 投递决策与 drain · `src/gc.ts` 收件箱卫生 · `src/log.mjs` 日志 + 原子轮转
  *   `src/contract.mjs` 对外纯 Node 面（出口 `pi-mailbox/contract`，邻居包 import 它而不是抄实现）。
  *   这四个是纯 JS + 手写同名 `.d.mts`：发布面要从 `node_modules` 被纯 Node import，Node 不剥离那儿的 `.ts`
  *   本文件只做扩展装配与事件；老名（`CONTRACT_VERSION` / `planDelivery` / `collectInboxGarbage`…）
  *   继续从这里 re-export，跨包用例与外部脚本不用改 import。
  *
  * 目录根与两类文件的字段表在 `docs/contract-mailbox.md`（contractVersion: 2）：根只由 `mailboxRoot()` 解析，
- * 写方（mailbox-send / wechat-gateway-cli / pi-session-lock+session-follow）+ 外部脚本都指向它；
- * pi-auto 2.0 起不再是写方（自唤醒走 pi.sendUserMessage），本文件里 `from: "pi-auto"` 的分支只服务旧版。
+ * 写方为 mailbox-send 与外部脚本；pi-auto 2.0 起自唤醒不再写信箱。
  *
  * 等待箱（keepalive-align-r2 Q6）：`--queue-if-offline` 落 pending 时写 `source:"mailbox"` 的 by-session waiting 条目
  * （写方在 `bin/mailbox-send`），本进程 `drain()` 认领 pending 时按 ref 撤（实现与依赖方向见 `src/delivery/pending.ts` 头注释）。
@@ -50,7 +49,6 @@ import { drainInbox, isStaleCtx } from "./src/delivery.ts";
 import { drainPendingForSession } from "./src/delivery/pending.ts";
 import type { InstanceIdentity } from "./src/delivery.ts";
 import { warnDeprecated } from "./src/deprecations.mjs";
-import { dropStaleHandoffs, SESSION_REPLACEMENT_REASONS } from "./src/gc.ts";
 import { logLine } from "./src/log.mjs";
 import { ensureDirs, inboxRoot, logsDir, presenceDir } from "./src/paths.mjs";
 import { listPresence } from "./src/presence.mjs";
@@ -141,12 +139,6 @@ function startupPendingGraceMs(): number {
 /** 当前交互会话的运行时状态；ticker 与事件共用这一份。 */
 type MailboxState = {
 	ctx?: ExtensionContext;
-	startedAt: string;
-	/**
-	 * 本进程上一次「换会话实例」的时刻（`session_start` 且 `reason ∈ {new,fork}`，ISO）。
-	 * 只有内容级守卫用：`kind:"handoff"` 件的 `ts` 早于它 ⇒ 那是上一会话的交接件。
-	 */
-	replacedAt?: string;
 	inboxDir?: string;
 	timer?: NodeJS.Timeout;
 	/** 冷启动 pending 宽限定时器（见 startupPendingGraceMs）。 */
@@ -154,7 +146,7 @@ type MailboxState = {
 	delivered: number;
 };
 
-const state: MailboxState = { startedAt: new Date().toISOString(), delivered: 0 };
+const state: MailboxState = { delivered: 0 };
 
 /** 会话被替换/重载后旧 ctx 会失效：立刻摘掉 timer 与收件箱引用，别每 2.5s 写一条错误。 */
 function teardown(reason: string): void {
@@ -214,7 +206,6 @@ function drain(pi: ExtensionAPI, opts: { pending?: boolean } = {}): number {
 	}
 	return drainInbox({
 		inboxDir,
-		replacedAt: state.replacedAt,
 		self: currentSelfIdentity(),
 		// This identity remains necessary even when legacy recipient pinning is disabled.
 		sessionId: state.ctx?.sessionManager?.getSessionId?.(),
@@ -240,7 +231,7 @@ function drain(pi: ExtensionAPI, opts: { pending?: boolean } = {}): number {
 }
 
 export default function (pi: ExtensionAPI) {
-	pi.on("session_start", async (event, ctx) => {
+	pi.on("session_start", async (_event, ctx) => {
 		// 交互会话才参与：TUI 与 RPC（pi-web 就是 rpc 模式）。
 		// 2026-12-04 之前的 `mode !== "tui"` 会让 pi-web 会话永远不进名册，
 		// 微信网关的路由因此只能落 pending（「发了没反应」）。
@@ -263,16 +254,8 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 			state.ctx = ctx;
-			state.startedAt = new Date().toISOString();
-			// 换会话实例（`/new`、fork）的时刻：drainInbox() 的内容级守卫拿它判「这条交接件是不是
-			// 上一会话留下的」。`startup`/`reload`/`resume` 不是换会话，不设（也不清：同一进程里
-			// 之前那次换会话的时刻仍是有效的分界）。
-			if (SESSION_REPLACEMENT_REASONS.has(String(event?.reason ?? ""))) state.replacedAt = state.startedAt;
 			state.inboxDir = path.join(inboxRoot(), String(process.pid));
 			fs.mkdirSync(state.inboxDir, { recursive: true });
-			// 读方语义 7：换会话（/new、fork）时先扣下上一会话残留的 pi-auto 交接件 ——
-			// 必须在下面的 drain() 之前，否则同一次 session_start 就把它投出去了。
-			dropStaleHandoffs(state.inboxDir, event?.reason);
 
 			// 静默（PI_RUNTIME_QUIET）与注入关闭（PI_MAILBOX_INJECT）都不装定时器；显式 /mailbox 不受影响。
 			const quiet = runtimeQuiet();

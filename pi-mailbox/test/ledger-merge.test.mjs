@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { drainInbox } from "../src/delivery/drain.ts";
 import {
 	DELIVERED_ID_TTL_MS,
-	DELIVERED_KEY_TTL_MS,
 	loadDeliveredLedger,
 	mergeDeliveredLedger,
 	readDeliveredIds,
@@ -50,8 +49,8 @@ test("两个独立 delivery 实例各读空快照后先后提交（交错批次�
 		assert.equal(ledgerA.ids.size, 0);
 		assert.equal(ledgerB.ids.size, 0);
 
-		rememberDelivered(ledgerA, now, "id-a", "key-a");
-		rememberDelivered(ledgerB, now, "id-b", "key-b");
+		rememberDelivered(ledgerA, now, "id-a");
+		rememberDelivered(ledgerB, now, "id-b");
 		saveDeliveredLedger(ledgerA, now, root);
 		saveDeliveredLedger(ledgerB, now, root); // 修复前：这里用 B 的内存快照覆盖，id-a 丢失
 
@@ -62,8 +61,7 @@ test("两个独立 delivery 实例各读空快照后先后提交（交错批次�
 		assert.equal(file.version, 1, "文件格式不变");
 		assert.equal(typeof file.ids["id-a"], "number");
 		assert.equal(typeof file.ids["id-b"], "number");
-		assert.equal(typeof file.keys["key-a"], "number", "dedupeKey 同样合并保留");
-		assert.equal(typeof file.keys["key-b"], "number");
+		assert.equal("keys" in file, false, "新台账不再维护专属键");
 		assert.equal(existsSync(join(root, "state", "delivered-ids.json.lock")), false, "提交后锁文件要释放");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
@@ -155,7 +153,7 @@ test("延迟 resolve 后提交不丢另一方的 id（drain 异步投递交错�
 	}
 });
 
-test("合并后 TTL 裁剪仍生效：过期 id/dedupeKey 被剔除，未过期与本次新增保留", () => {
+test("合并后 TTL 裁剪仍生效：旧 keys 无效，过期 id 被剔除，有效与新增 id 保留", () => {
 	const root = tempRoot();
 	try {
 		const now = Date.now();
@@ -165,23 +163,22 @@ test("合并后 TTL 裁剪仍生效：过期 id/dedupeKey 被剔除，未过期�
 			JSON.stringify({
 				version: 1,
 				ids: { "old-id": now - DELIVERED_ID_TTL_MS - 1_000, "keep-id": now - 5_000 },
-				keys: { "old-key": now - DELIVERED_KEY_TTL_MS - 1_000, "keep-key": now - 5_000 },
+				keys: { "old-key": now - 60 * 60_000, "keep-key": now - 5_000 },
 			}),
 		);
 		const ledger = loadDeliveredLedger(now, root);
-		rememberDelivered(ledger, now, "new-id", "new-key");
-		rememberDelivered(ledger, now, "stale-memory-id", undefined);
+		assert.deepEqual([...readDeliveredIds(root, now)], ["keep-id"], "旧台账中只有有效 id 对 pending 可见");
+		rememberDelivered(ledger, now, "new-id");
+		ledger.ids.set("keep-id", now - 10_000);
 		ledger.ids.set("old-memory-id", now - DELIVERED_ID_TTL_MS - 60_000);
 
 		assert.equal(mergeDeliveredLedger(ledger, now, root), true);
 		const file = readLedgerFile(root);
 		assert.equal(file.ids["old-id"], undefined, "磁盘上的过期 id 被裁掉");
 		assert.equal(file.ids["old-memory-id"], undefined, "内存里的过期 id 被裁掉");
-		assert.equal(file.keys["old-key"], undefined, "磁盘上的过期 dedupeKey 被裁掉");
-		assert.equal(typeof file.ids["keep-id"], "number", "未过期 id 保留");
-		assert.equal(typeof file.ids["new-id"], "number", "本次新增 id 保留");
-		assert.equal(typeof file.keys["keep-key"], "number");
-		assert.equal(typeof file.keys["new-key"], "number");
+		assert.equal(file.ids["keep-id"], now - 5_000, "同 id 按较新的时间保留");
+		assert.equal(file.ids["new-id"], now);
+		assert.equal("keys" in file, false, "不续写过期或有效的旧键");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

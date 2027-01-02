@@ -131,7 +131,7 @@ test("默认投递时机是 steer（下一个窗口），不是等收尾的 foll
 
 test("消息自带 deliverAs 优先：handoff 这类必须等本轮收尾的写 followUp", async () => {
 	const { home, handlers, sentOptions } = await boot({ mode: "tui", hasUI: true });
-	writeOne(home, { text: "交接提醒", kind: "handoff", deliverAs: "followUp" });
+	writeOne(home, { text: "交接提醒", from: "manual", kind: "handoff", deliverAs: "followUp" });
 	await handlers.session_start?.({}, ctxOf);
 	assert.equal(sentOptions[0]?.deliverAs, "followUp");
 	handlers.session_shutdown();
@@ -152,7 +152,7 @@ const { collectInboxGarbage } = await import(`../index.ts?t=${Math.random()}`);
 
 const ctxOf = { mode: "tui", hasUI: true, cwd: "/tmp/project", sessionManager: { getSessionId: () => "sid-1", getSessionFile: () => "/tmp/s.jsonl", getCwd: () => "/tmp/project" }, isIdle: () => true, ui: { notify: () => undefined } };
 
-/** 两只「微信」单发件（不同来源 ⇒ 不合并，逐条投） */
+/** 两只「微信」普通件逐条投。 */
 function writeSingles(home) {
 	const { mkdirSync, writeFileSync } = fs;
 	const inboxDir = join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid));
@@ -271,23 +271,14 @@ test("放回可观测：超时 .delivering 放回时记 logs/requeued.log（文�
 	}
 });
 
-// ---------------------------------------------------------------- 投递计划（planDelivery）
-// 2026-12-05：一轮忙完信箱里躺着 6 条 pi-auto 计时器消息 ⇒ 同一件事被叫 4 次。
-// 规则：同批到达的 pi-auto 消息合成一条；其他来源原样单发；同 dedupeKey 只留最新。
+// 历史字段不再决定分组或去重。兼容计划接口与实际投递均保持顺序。
 const { planDelivery } = await import(`../index.ts?t=${Math.random()}`);
 
-test("同批 3 条 pi-auto 消息合成一条（只起一轮），原文按序保留", () => {
-	const items = [1, 2, 3].map((i) => ({
-		file: `17000000000${i}-pi-auto-aa.json`,
-		message: { from: "pi-auto", kind: "timer", cwd: "/tmp/project", text: `到点事项 ${i}`, ts: `2026-12-05T11:0${i}:00.000Z` },
+test("同批 3 条 pi-auto 消息均逐件保留，不包装成批", () => {
+	const items = [1, 2, 3].map(i => ({
+		file: i + ".json", message: { from: "pi-auto", kind: "timer", cwd: "/tmp/project", text: `到点事项 ${i}` },
 	}));
-	const plan = planDelivery(items);
-	assert.equal(plan.singles.length, 0);
-	assert.ok(plan.merged);
-	assert.equal(plan.merged.files.length, 3);
-	assert.match(plan.merged.text, /^【pi:batch】/);
-	assert.match(plan.merged.text, /同批 3 条/);
-	assert.match(plan.merged.text, /1\) 到点事项 1[\s\S]*2\) 到点事项 2[\s\S]*3\) 到点事项 3/);
+	assert.deepEqual(planDelivery(items), { singles: items, merged: null, dropped: [] });
 });
 
 test("单条 pi-auto 消息不包装：原文直投（兼容老断言/老日志）", () => {
@@ -302,21 +293,11 @@ test("微信网关消息不被合并：与 pi-auto 混在同一批也各投各�
 		{ file: "2-wechat.json", message: { from: "wechat-gateway", text: "微信问题" } },
 		{ file: "3-pi-auto.json", message: { from: "pi-auto", text: "auto-B" } },
 	]);
-	assert.deepEqual(plan.singles.map((i) => i.message.text), ["微信问题"]);
-	assert.equal(plan.merged.files.length, 2);
-});
-
-test("同 dedupeKey 只留最新，其余扣下并留痕", () => {
-	const plan = planDelivery([
-		{ file: "100-pi-auto.json", message: { from: "pi-auto", dedupeKey: "timer:/tmp/project", text: "旧", ts: "2026-12-05T11:00:00.000Z" } },
-		{ file: "200-pi-auto.json", message: { from: "pi-auto", dedupeKey: "timer:/tmp/project", text: "新", ts: "2026-12-05T11:05:00.000Z" } },
-	]);
+	assert.deepEqual(plan.singles.map((i) => i.message.text), ["auto-A", "微信问题", "auto-B"]);
 	assert.equal(plan.merged, null);
-	assert.deepEqual(plan.singles.map((i) => i.message.text), ["新"]);
-	assert.deepEqual(plan.dropped, [{ file: "100-pi-auto.json", reason: "dedupe:timer:/tmp/project", attachments: 0 }]);
 });
 
-test("落选件的附件并进合并条（按 path 去重），扣件日志带附件数", async () => {
+test("同 dedupeKey 不丢正文或附件：重复路径也只归各自原件", async () => {
 	const { home, handlers, sent } = await boot({ mode: "tui", hasUI: true });
 	const root = join(home, ".pi", "agent", "mailbox");
 	const inboxDir = join(root, "inbox", String(process.pid));
@@ -347,11 +328,13 @@ test("落选件的附件并进合并条（按 path 去重），扣件日志带�
 	fs.writeFileSync(join(inboxDir, "200-pi-auto-new.json"), JSON.stringify(newer));
 	fs.writeFileSync(join(inboxDir, "300-pi-auto-other.json"), JSON.stringify(other));
 	await handlers.session_start?.({}, ctxOf);
-	assert.deepEqual(sent.length, 1, "合并后只起一轮");
-	const delivered = readFileSync(join(root, "logs", "delivered.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-	assert.equal(delivered[0].attachments, 2, "合并条 1 张 + 落选件的 b（a 重复按 path 去重）");
-	const dropped = readFileSync(join(root, "logs", "dropped.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-	assert.equal(dropped[0].attachments, 2, "扣件日志记落选件带的附件数");
+	assert.equal(sent.length, 3);
+	assert.deepEqual(sent[0].map(part => part.type), ["text", "image", "image"]);
+	assert.deepEqual(sent[1].map(part => part.type), ["text", "image"]);
+	assert.deepEqual([sent[0][0].text, sent[1][0].text, sent[2]], [M("旧件"), M("新件"), M("另一件")]);
+	const delivered = readFileSync(join(root, "logs", "delivered.log"), "utf8").trim().split("\n").map(JSON.parse);
+	assert.deepEqual(delivered.map(row => row.attachments), [2, 1, 0]);
+	assert.equal(existsSync(join(root, "logs", "dropped.log")), false);
 	handlers.session_shutdown();
 	rmSync(home, { recursive: true, force: true });
 });
@@ -395,116 +378,23 @@ test("契约自检：名册干净 ⇒ 一次都不打扰", async () => {
 	rmSync(home, { recursive: true, force: true });
 });
 
-// ---------------------------------------------------------------- 合并批的 deliverAs（2026-12-07 保守口径）
-// 旧口径「取最新一条」会把 handoff 的 followUp 抬成 steer：同批晚到的一条 timer 就改写了整批时机，
-// 于是「等这一轮干完再交接」变成「插进当前轮」，agent 半途扔下手上的活去写 brief。
-// 新口径：批里只要有一条 followUp，整批 followUp；全是 steer 才 steer（单条行为不变）。
-
-/** 同批若干条 pi-auto 自动件：文件名即投递顺序（`100-…` 先于 `200-…`）。 */
-function writeAutos(home, entries) {
-	const inboxDir = join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid));
-	fs.mkdirSync(inboxDir, { recursive: true });
-	for (const [name, payload] of entries) {
-		fs.writeFileSync(join(inboxDir, name), JSON.stringify({ from: "pi-auto", ts: new Date().toISOString(), ...payload }));
-	}
-	return inboxDir;
+for (const modes of [["followUp", "steer"], ["steer", "followUp"], ["steer", "steer"], ["followUp", "followUp"]]) {
+	test(`同批普通件逐条决定时机，保持文件顺序：${modes.join(" → ")}`, async () => {
+		const { home, handlers, ctx, sent, sentOptions } = await boot({ mode: "tui", hasUI: true });
+		try {
+			const inbox = join(home, ".pi", "agent", "mailbox", "inbox", String(process.pid));
+			for (const i of [1, 0]) {
+				writeFileSync(join(inbox, i + ".json"), JSON.stringify({ from: "pi-auto", text: "item-" + i, deliverAs: modes[i] }));
+			}
+			await handlers.session_start({ reason: "new" }, ctx);
+			assert.deepEqual(sent, [M("item-0"), M("item-1")]);
+			assert.deepEqual(sentOptions.map(o => o.deliverAs), modes);
+		} finally {
+			handlers.session_shutdown();
+			rmSync(home, { recursive: true, force: true });
+		}
+	});
 }
-
-const HANDOFF_FOLLOWUP = { kind: "handoff", deliverAs: "followUp", text: "交接：本会话别再开新活，去写 brief" };
-const TIMER_STEER = { kind: "timer", text: "【pi-auto】到点看读数" };
-
-/** 合并批的时机只看消息本身（不受本机 PI_MAILBOX_DELIVER 干扰）。 */
-async function bootWithoutDeliverEnv() {
-	const saved = process.env.PI_MAILBOX_DELIVER;
-	delete process.env.PI_MAILBOX_DELIVER;
-	const booted = await boot({ mode: "tui", hasUI: true });
-	return { ...booted, restore: () => (saved === undefined ? delete process.env.PI_MAILBOX_DELIVER : (process.env.PI_MAILBOX_DELIVER = saved)) };
-}
-
-test("(a) 同批 handoff(followUp) 在前 + 晚到 timer(steer) ⇒ 整批 followUp（真实 session_start 投递）", async () => {
-	const { home, handlers, sent, sentOptions, restore } = await bootWithoutDeliverEnv();
-	try {
-		writeAutos(home, [
-			["100-pi-auto-handoff.json", HANDOFF_FOLLOWUP],
-			["200-pi-auto-timer.json", TIMER_STEER],
-		]);
-		await handlers.session_start?.({}, ctxOf);
-		assert.equal(sent.length, 1, "同批 pi-auto 合并成一条，只起一轮");
-		assert.match(sent[0], /^【pi:batch】[\s\S]*交接[\s\S]*到点看读数/);
-		assert.equal(sentOptions[0]?.deliverAs, "followUp", "晚到的 timer(steer) 不得把 handoff 的「等收尾」抬成「插当前轮」");
-		handlers.session_shutdown();
-	} finally {
-		restore();
-		rmSync(home, { recursive: true, force: true });
-	}
-});
-
-test("(c) 反向文件顺序（steer 先、followUp 后）⇒ 仍整批 followUp", async () => {
-	const { home, handlers, sent, sentOptions, restore } = await bootWithoutDeliverEnv();
-	try {
-		writeAutos(home, [
-			["100-pi-auto-timer.json", TIMER_STEER],
-			["200-pi-auto-handoff.json", HANDOFF_FOLLOWUP],
-		]);
-		await handlers.session_start?.({}, ctxOf);
-		assert.equal(sent.length, 1);
-		assert.equal(sentOptions[0]?.deliverAs, "followUp", "结论与文件顺序无关");
-		handlers.session_shutdown();
-	} finally {
-		restore();
-		rmSync(home, { recursive: true, force: true });
-	}
-});
-
-test("(b) 同批全是 steer ⇒ 整批 steer（保守口径不把后台通知排到整轮后面）", async () => {
-	const { home, handlers, sentOptions, restore } = await bootWithoutDeliverEnv();
-	try {
-		writeAutos(home, [
-			["100-pi-auto-timer.json", TIMER_STEER],
-			["200-pi-auto-idle.json", { kind: "idle", text: "【pi-auto】空闲轻推" }],
-		]);
-		await handlers.session_start?.({}, ctxOf);
-		assert.equal(sentOptions[0]?.deliverAs, "steer");
-		handlers.session_shutdown();
-	} finally {
-		restore();
-		rmSync(home, { recursive: true, force: true });
-	}
-});
-
-test("合并批 deliverAs 是 planDelivery() 的纯函数输出（环境变量回退也在批级生效）", () => {
-	const handoff = { file: "100-pi-auto-handoff.json", message: { from: "pi-auto", ts: "2026-12-07T00:00:00.000Z", ...HANDOFF_FOLLOWUP } };
-	const timer = { file: "200-pi-auto-timer.json", message: { from: "pi-auto", ts: "2026-12-07T00:00:01.000Z", ...TIMER_STEER } };
-	const idle = { file: "300-pi-auto-idle.json", message: { from: "pi-auto", ts: "2026-12-07T00:00:02.000Z", text: "空闲轻推" } };
-	assert.equal(planDelivery([handoff, timer], {}).merged?.deliverAs, "followUp");
-	assert.equal(planDelivery([timer, handoff], {}).merged?.deliverAs, "followUp", "文件顺序不能改变结论");
-	assert.equal(planDelivery([timer, idle], {}).merged?.deliverAs, "steer", "全 steer 才 steer");
-	assert.equal(planDelivery([timer, idle], { PI_MAILBOX_DELIVER: "followUp" }).merged?.deliverAs, "followUp", "PI_MAILBOX_DELIVER 对整批生效");
-	assert.equal(planDelivery([handoff], {}).merged, null, "单条不合并（时机按单条 resolveDeliverAs）");
-});
-
-test("(d) 单条消息的时机不受合并口径影响", async () => {
-	const { home, handlers, sentOptions, restore } = await bootWithoutDeliverEnv();
-	try {
-		writeAutos(home, [["100-pi-auto-handoff.json", HANDOFF_FOLLOWUP]]);
-		await handlers.session_start?.({}, ctxOf);
-		assert.equal(sentOptions[0]?.deliverAs, "followUp", "单条 followUp 仍 followUp");
-		handlers.session_shutdown();
-	} finally {
-		restore();
-	}
-	const second = await bootWithoutDeliverEnv();
-	try {
-		writeAutos(second.home, [["100-pi-auto-timer.json", TIMER_STEER]]);
-		await second.handlers.session_start?.({}, ctxOf);
-		assert.equal(second.sentOptions[0]?.deliverAs, "steer", "单条 steer 仍 steer");
-		second.handlers.session_shutdown();
-	} finally {
-		second.restore();
-		rmSync(home, { recursive: true, force: true });
-		rmSync(second.home, { recursive: true, force: true });
-	}
-});
 
 test("名册卫生归 writer：投递入口 drain 不删死 pid 的名册文件（只清自己的收件箱）", async () => {
 	const { home, handlers, presenceDir, ctx } = await boot({ mode: "tui", hasUI: true });

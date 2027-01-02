@@ -1,5 +1,5 @@
 // 跨插件衔接（seam）：pi-auto 的 `auto_switch({action:"handoff"})` → settle → `/handoff-new` →
-// pi-agent-handoff 的换会话，和 pi-mailbox 的「换会话扣旧交接件」。两边各自的单测都绿，但
+// pi-agent-handoff 的换会话；另测 pi-mailbox 显式调用的旧导出。两边各自的单测都绿，但
 // 它们之间的**协议**只有这里测：谁把命令名、brief 上限、状态回灌写错了，这条链路会静默断。
 //
 // 假 host：一个 ExtensionAPI 同时装两个扩展（真实宿主就是这样），`sendUserMessage` 把
@@ -208,7 +208,7 @@ function seed(inboxDir, name, payload) {
 const HANDOFF = { text: "【pi-auto 交接】本会话别再开新活，去写 brief", from: "pi-auto", kind: "handoff", deliverAs: "followUp" };
 const TIMER = { text: "【pi-auto 计时器】到点", from: "pi-auto", kind: "timer" };
 
-test("seam：换会话（reason=new）时 pi-auto 的 kind:handoff 件被扣下、kind:timer 保留；reason=resume 不扣", async () => {
+test("兼容导出 dropStaleHandoffs：显式调用 new 只扣旧交接，resume 不预扫（实际注入另有隔离）", async () => {
 	const saved = saveEnv(SEAM_ENV);
 	const tmp = mkdtempSync(join(tmpdir(), "pi-mailbox-seam-drop-"));
 	try {
@@ -224,7 +224,7 @@ test("seam：换会话（reason=new）时 pi-auto 的 kind:handoff 件被扣下�
 		assert.match(dropped, /100-pi-auto-handoff\.json/, "日志要指出是哪一件");
 		assert.doesNotMatch(dropped, /200-pi-auto-timer/, "合法唤醒不得记成扣下");
 
-		// resume 不是换会话：同一份 handoff 件不动。
+		// 这里只测旧脚本的预扫，不代表 drainInbox 会注入。
 		seed(inboxDir, "300-pi-auto-handoff.json", HANDOFF);
 		assert.equal(dropStaleHandoffs(inboxDir, "resume"), 0, "reason=resume 不扣");
 		assert.ok(fs.existsSync(join(inboxDir, "300-pi-auto-handoff.json")), "resume 后交接件仍是待投递的 .json");

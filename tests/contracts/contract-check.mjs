@@ -1221,26 +1221,25 @@ async function checkAutoStateSchema() {
 	}
 }
 
-/** C24：批合并只有 kit.mergeBatch 一份实现，两个消费方都 import 并调用；出现第二段 dedupeKey 过滤即红。 */
-function checkMergeBatchSingle() {
-	const id = "C24 批合并单点（mailbox/wake 同调 kit.mergeBatch）";
-	const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
-	const consumers = ["pi-mailbox/src/delivery/plan.ts", "pi-auto-core/src/wake.mjs"];
-	const problems = [];
-	for (const rel of consumers) {
-		const src = read(rel);
-		if (src === undefined) {
-			problems.push(`${rel} 不存在`);
-			continue;
-		}
-		const code = stripComments(src);
-		if (!/import\s*\{[^}]*\bmergeBatch\b[^}]*\}\s*from\s*"pi-plugin-kit"/.test(code)) problems.push(`${rel} 未从 pi-plugin-kit import mergeBatch`);
-		else if (!/mergeBatch\s*\(/.test(code)) problems.push(`${rel} 未调用 mergeBatch()`);
-		const second = /\.(?:filter|reduce)\s*\([^)]*dedupeKey|for\s*\([^)]*\)\s*\{[^}]{0,400}?dedupeKey/.exec(code);
-		if (second) problems.push(`${rel} 出现第二份合并实现: ${second[0].replace(/\s+/g, " ").slice(0, 60)}`);
+/** C24：Auto 自唤醒在进程内合并。Mailbox 的普通消息只能按 id 判重。 */
+async function checkMergeBatchSingle() {
+	const id = "C24 Auto 唤醒合并与 Mailbox 投递分离";
+	const wake = read("pi-auto-core/src/wake.mjs")?.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+	if (!wake || !/import\s*\{[^}]*\bmergeBatch\b[^}]*\}\s*from\s*"pi-plugin-kit"/.test(wake) || !/mergeBatch\s*\(/.test(wake)) {
+		return bad(id, "pi-auto-core/src/wake.mjs 必须调用 kit.mergeBatch");
 	}
-	if (problems.length === 0) ok(id, `${consumers.length} 个消费方只 import/调 kit.mergeBatch；无 dedupeKey 过滤环`);
-	else bad(id, problems.join(" | "));
+	if (/\.(?:filter|reduce)\s*\([^)]*dedupeKey|for\s*\([^)]*\)\s*\{[^}]{0,400}?dedupeKey/.test(wake)) {
+		return bad(id, "Auto 不能另写 dedupeKey 过滤环");
+	}
+	const { planDelivery } = await importTs("pi-mailbox/src/delivery/plan.ts");
+	const items = ["a", "b"].map(file => ({ file, message: { id: file, text: file, from: "pi-auto", dedupeKey: "same" } }));
+	const old = { file: "old", message: { from: "pi-auto", kind: "handoff", text: "old" } };
+	const plan = planDelivery([items[0], old, items[1]]);
+	if (plan.merged !== null || plan.singles.map(item => item.file).join() !== "a,b" ||
+		plan.dropped.length !== 1 || plan.dropped[0].file !== old.file || plan.dropped[0].reason !== "legacy-auto-handoff") {
+		return bad(id, "Mailbox 应按序保留不同 id 的同键普通件，只隔离旧 Auto 交接件");
+	}
+	ok(id, "Auto 调用 kit.mergeBatch；Mailbox 不按旧键合并或去重，旧交接件隔离");
 }
 
 /**

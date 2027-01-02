@@ -15,11 +15,6 @@ import { mailboxRoot } from "../paths.mjs";
 
 /** 已投 `id` 的记忆期：24h 足够覆盖写方重试/双写，又不让台账无界长。 */
 export const DELIVERED_ID_TTL_MS = 24 * 60 * 60_000;
-/**
- * pi-auto `dedupeKey` 的**跨批**去重窗口：10 分钟，与「认领超时放回」同量级 ——
- * 要压的是「同一条逻辑消息落在两次 4s 轮询之间」的重复件，不是长期业务的重复语义。
- */
-export const DELIVERED_KEY_TTL_MS = 10 * 60_000;
 /** 台账环形上限：默认不限制（0 = 无限）；`PI_MAILBOX_DELIVERED_LEDGER_MAX` 设正数才启用。 */
 export function deliveredLedgerMax(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): number {
 	const n = Number(env.PI_MAILBOX_DELIVERED_LEDGER_MAX ?? "");
@@ -27,47 +22,41 @@ export function deliveredLedgerMax(env: NodeJS.ProcessEnv | Record<string, strin
 }
 
 /** 投递台账：`state/delivered-ids.json`（读方自己写，写方不需要知道）。 */
-export type DeliveredLedger = { ids: Map<string, number>; keys: Map<string, number> };
+export type DeliveredLedger = { ids: Map<string, number> };
 
 function deliveredLedgerFile(root: string = mailboxRoot()): string {
 	return path.join(root, "state", "delivered-ids.json");
 }
 
-function fillLedger(target: Map<string, number>, raw: unknown, now: number, ttlMs: number): void {
-	if (!raw || typeof raw !== "object") return;
-	for (const [key, ts] of Object.entries(raw as Record<string, unknown>)) {
-		if (typeof ts === "number" && Number.isFinite(ts) && now - ts < ttlMs) target.set(key, ts);
-	}
-}
-
 /** 读台账（缺失/坏掉 = 空台账：fail-open，绝不因为状态文件坏了停止投递）。 */
 export function loadDeliveredLedger(now: number = Date.now(), root: string = mailboxRoot()): DeliveredLedger {
-	const ledger: DeliveredLedger = { ids: new Map(), keys: new Map() };
-	let raw: Record<string, unknown>;
+	const ids = new Map<string, number>();
 	try {
-		raw = JSON.parse(fs.readFileSync(deliveredLedgerFile(root), "utf-8")) ?? {};
+		// v1 的旧 keys 区不参与判重；下一次正常提交只写 ids。
+		const raw = JSON.parse(fs.readFileSync(deliveredLedgerFile(root), "utf-8"))?.ids;
+		if (raw && typeof raw === "object") {
+			for (const [id, ts] of Object.entries(raw)) {
+				if (typeof ts === "number" && Number.isFinite(ts) && now - ts < DELIVERED_ID_TTL_MS) ids.set(id, ts);
+			}
+		}
 	} catch {
-		return ledger;
+		/* 缺失或损坏时按空台账投递 */
 	}
-	fillLedger(ledger.ids, raw.ids, now, DELIVERED_ID_TTL_MS);
-	fillLedger(ledger.keys, raw.keys, now, DELIVERED_KEY_TTL_MS);
-	return ledger;
+	return { ids };
 }
 
-/** pending 认领只需要「已投 id 集合」（不读 dedupeKey 窗），TTL 与 drain 同源。 */
+/** pending 认领与 drain 共用同一 id 有效期。 */
 export function readDeliveredIds(root: string = mailboxRoot(), now: number = Date.now()): Set<string> {
 	return new Set(loadDeliveredLedger(now, root).ids.keys());
 }
 
-/** 记一条已投消息的幂等键（id / pi-auto dedupeKey）；只改内存台账，落盘由 saveDeliveredLedger() 统一做。 */
-export function rememberDelivered(ledger: DeliveredLedger, now: number, id?: string, key?: string): void {
+export function rememberDelivered(ledger: DeliveredLedger, now: number, id?: string): void {
 	if (id) ledger.ids.set(id, now);
-	if (key) ledger.keys.set(key, now);
 }
 
 /** 过期剔除 + 可选环形截断（设了上限才截断，默认不限制）。 */
-function pruneLedger(map: Map<string, number>, now: number, ttlMs: number): void {
-	for (const [key, ts] of map) if (now - ts >= ttlMs) map.delete(key);
+function pruneLedger(map: Map<string, number>, now: number): void {
+	for (const [key, ts] of map) if (now - ts >= DELIVERED_ID_TTL_MS) map.delete(key);
 	const cap = deliveredLedgerMax();
 	if (cap <= 0 || map.size <= cap) return;
 	const keep = [...map.entries()].sort((a, b) => a[1] - b[1]).slice(-cap);
@@ -121,28 +110,14 @@ export function mergeDeliveredLedger(ledger: DeliveredLedger, now: number = Date
 		return false;
 	}
 	try {
-		const disk = loadDeliveredLedger(now, root);
-		const ids = new Map(disk.ids);
+		const { ids } = loadDeliveredLedger(now, root);
 		for (const [key, ts] of ledger.ids) {
 			const prev = ids.get(key);
 			if (prev === undefined || ts > prev) ids.set(key, ts);
 		}
-		const keys = new Map(disk.keys);
-		for (const [key, ts] of ledger.keys) {
-			const prev = keys.get(key);
-			if (prev === undefined || ts > prev) keys.set(key, ts);
-		}
-		pruneLedger(ids, now, DELIVERED_ID_TTL_MS);
-		pruneLedger(keys, now, DELIVERED_KEY_TTL_MS);
-		atomicWriteJson(deliveredLedgerFile(root), {
-			version: 1,
-			ids: Object.fromEntries(ids),
-			keys: Object.fromEntries(keys),
-		});
-		ledger.ids.clear();
-		for (const [key, ts] of ids) ledger.ids.set(key, ts);
-		ledger.keys.clear();
-		for (const [key, ts] of keys) ledger.keys.set(key, ts);
+		pruneLedger(ids, now);
+		atomicWriteJson(deliveredLedgerFile(root), { version: 1, ids: Object.fromEntries(ids) });
+		ledger.ids = ids;
 		return true;
 	} catch (error) {
 		logLine("error", { where: "delivered-ledger", error: String(error) });

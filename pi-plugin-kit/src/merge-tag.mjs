@@ -11,12 +11,11 @@ function mergeBatchHeader(count) {
 /**
  * 同批合并 / 同 key 去重 / 批级投递时机 —— 纯函数（不改入参、不碰盘、不读 env、零宿主依赖）。
  *
- * 规则（两条消费方的现状口径，S1 单点化；语义以现状为准，不新增能力）：
+ * 规则：
  *   1. **同来源**：只有 `isSource(item)` 为真的条目参与合并与去重；其余条目原样逐条（`singles`）。
  *   2. **同 key 只留最新**：来源条目且 `keyOf(item)` 非空时，同 key 多条目只留一条 ——
  *      先比 `tsOf()` 解析出的时刻（大的更新），**相等或解析不出**时比 `orderOf()`（大的更新；
- *      mailbox 传文件名（毫秒前缀 ⇒ 字典序=时间序），pi-auto 传队列下标）。落选者进 `dropped`，
- *      带 `dedupe:<key>` 理由（与 mailbox 的 `logs/dropped.log` 口径一字不差）。
+ *      默认按队列下标）。落选者进 `dropped`，理由为 `dedupe:<key>`。
  *   3. **整批时机取保守口径**：批里只要有一条 `deliverAsOf(item) === "followUp"`，整批 `followUp`；
  *      全 `steer` 才 `steer`。按「最后一条」定会把 pi-auto `handoff` 的「等本轮收尾」抬成「插进当前轮」。
  *   4. **至少两条才合并**：批里只剩一条时不包装（原文直投），`merged` 为 `null`。

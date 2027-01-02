@@ -1,6 +1,5 @@
-// 跨包契约用例（docs/contract-mailbox.md, contractVersion: 1）：3 个真实写方的 payload 形状
-// 喂给读方已导出的纯函数 planDelivery() / isExpired()，断言三条投递语义：
-//   全额投递（非 pi-auto 来源原样逐条）/ 去重（同 dedupeKey 只留最新）/ 过期扣下。
+// 跨包契约用例（docs/contract-mailbox.md, contractVersion: 2）：真实 CLI + 退役写方夹具。
+// 守住逐件投递、旧交接隔离与到期判据。
 // payload 形状冻结在 test/fixtures/writer-payloads.json（2026-12-09 审计 A4-F9）：两个退役写方的模块已删
 // （pi-wechat-gateway/src/mailbox.ts、pi-session-follow/lib/mailbox.js），动态 import 只能永久 SKIP。
 // 现役写方 mailbox-send 仍在本仓：下面的用例真跑一次 CLI，把它落盘的字段集与 fixture 对拍（写方改字段名/ts 口径必红）。
@@ -31,7 +30,7 @@ const { payloads: frozenPayloads } = JSON.parse(readFileSync(FIXTURE, "utf8"));
 const DEFAULT_ROOT = path.join(os.homedir(), ".pi", "agent", "mailbox");
 const MAILBOX_SEND = fileURLToPath(new URL("../bin/mailbox-send", import.meta.url));
 
-// 下面三个构造体只供 planDelivery() 的**语义**用例（去重/合并/过期需要可控的 ts/expiresAt）；
+// 下面三个构造体只供 planDelivery() 的**语义**用例（需要可控的 ts/expiresAt）；
 // 字段形状的真伪由「真对拍」用例守 —— 它调真实写方，写方改名必红。
 const autoMessage = (over = {}) =>
 	({
@@ -153,7 +152,7 @@ test("写方 payload 形状：fixture 3 条 + mailbox-send 真跑对拍 → plan
 			"写方改字段名/增删字段 ⇒ 这里必红（先改 docs/contract-mailbox.md 再改 fixture）",
 		);
 
-		// 三条 payload（1 条真实落盘 + 2 条冻结的退役写方）→ 读方纯函数：非 pi-auto 一律原样逐条
+		// 三条 payload（1 条真实落盘 + 2 条冻结的退役写方）→ 读方纯函数：普通件原样逐条
 		const items = frozenPayloads.map((entry) => ({ file: entry.file, message: entry.message }));
 		for (const item of items) {
 			assert.match(String(item.message.ts), ISO_UTC_MS, `${item.file} 的 ts 口径`);
@@ -161,7 +160,7 @@ test("写方 payload 形状：fixture 3 条 + mailbox-send 真跑对拍 → plan
 		}
 		const plan = planDelivery(items);
 		assert.equal(plan.dropped.length, 0, "一条都不该被扣");
-		assert.equal(plan.merged, null, "没有 pi-auto 批，不合并");
+		assert.equal(plan.merged, null, "普通件不合并");
 		assert.deepEqual(
 			plan.singles.map((it) => it.file),
 			items.map((it) => it.file),
@@ -212,41 +211,49 @@ test("日志轮转原子：rename 到 <log>.<pid>，不覆盖别人的 .1 / 别�
 	}
 });
 
-test("去重：同 dedupeKey 的 pi-auto 件只留最新，旧件扣下并留痕", () => {
-	const older = { file: "1759682400000-pi-auto-old.json", message: autoMessage({ ts: "2026-12-05T15:00:00Z" }) };
-	const newer = { file: "1759682500000-pi-auto-new.json", message: autoMessage({ ts: "2026-12-05T15:01:40Z" }) };
-	const plan = planDelivery([older, newer, { file: "1759682500001-wechat.json", message: wechatMessage() }]);
-	assert.deepEqual(plan.dropped, [{ file: older.file, reason: "dedupe:today-abc123", attachments: 0 }]);
-	assert.deepEqual(
-		plan.singles.map((it) => it.file),
-		[newer.file, "1759682500001-wechat.json"],
-		"留最新的 pi-auto 件 + 微信件原样",
-	);
-	assert.equal(plan.merged, null, "去重后只剩一条 pi-auto，不合并");
+test("历史字段不参与批处理：同 key、相同或不同 ts 均按输入顺序保留", () => {
+	const items = [
+		{ file: "2.json", message: autoMessage({ text: "A" }) },
+		{ file: "wx.json", message: wechatMessage() },
+		{ file: "10.json", message: autoMessage({ text: "B" }) },
+		{ file: "20.json", message: autoMessage({ text: "C", ts: "2026-12-05T15:01:40Z" }) },
+	];
+	assert.deepEqual(planDelivery(items), { singles: items, merged: null, dropped: [] });
 });
 
-test("去重：ts 相同比文件名前缀的**数值**，2.json 让位 10.json（不是字典序）", () => {
-	const two = { file: "2.json", message: autoMessage({ dedupeKey: "k-numeric", ts: "2026-12-05T15:00:00Z" }) };
-	const ten = { file: "10.json", message: autoMessage({ dedupeKey: "k-numeric", ts: "2026-12-05T15:00:00Z" }) };
-	const plan = planDelivery([two, ten]);
-	assert.deepEqual(plan.dropped.map((d) => d.file), ["2.json"], "同 ts 时留数值大的那条（字典序会把 2 当更新）");
-	assert.deepEqual(plan.singles.map((it) => it.file), ["10.json"]);
+test("计划只隔离 from + kind 同时匹配的旧交接；不合并或转移附件", () => {
+	const legacy = { file: "old.json", message: autoMessage({ kind: "handoff", attachments: [{ path: "/tmp/old" }] }) };
+	const byKind = { file: "kind.json", message: { from: "other", kind: "handoff", text: "保留" } };
+	const byName = { file: "manual.json", message: { from: "pi-auto", text: legacy.message.text } };
+	assert.deepEqual(planDelivery([byKind, legacy, byName], { PI_MAILBOX_DELIVER: "followUp" }), {
+		singles: [byKind, byName], merged: null,
+		dropped: [{ file: legacy.file, reason: "legacy-auto-handoff", attachments: 1 }],
+	});
 });
 
-test("合并：同批到达的多条 pi-auto 合成一条（只起一轮），微信件仍单发", () => {
-	const a = { file: "1759682400000-pi-auto-a.json", message: autoMessage({ dedupeKey: "k-a", text: "计时器 A" }) };
-	const b = { file: "1759682400001-pi-auto-b.json", message: autoMessage({ dedupeKey: "k-b", text: "计时器 B" }) };
-	const wx = { file: "1759682400002-wechat.json", message: wechatMessage() };
-	const plan = planDelivery([a, b, wx]);
-	assert.equal(plan.dropped.length, 0);
-	assert.ok(plan.merged, "两条 pi-auto 应合并");
-	assert.deepEqual(plan.merged.files, [a.file, b.file]);
-	assert.match(plan.merged.text, /计时器 A[\s\S]*计时器 B/);
-	assert.deepEqual(
-		plan.singles.map((it) => it.file),
-		[wx.file],
-		"被合并的件不再单发；微信件不参与合并",
-	);
+test("真实 mailbox-send --from pi-auto 和 MAILBOX_FROM 都是普通件，来源与正文不是交接凭据", () => {
+	const root = mkdtempSync(path.join(os.tmpdir(), "pi-mailbox-from-"));
+	const pid = process.pid;
+	try {
+		writePresence(root, pid);
+		const inbox = path.join(root, "inbox", String(pid));
+		const seen = new Set();
+		const items = ["--steer", "--follow-up"].map((flag, i) => {
+			const args = [MAILBOX_SEND, "--pid", String(pid), flag, "--id", "req-" + i];
+			if (!i) args.push("--from", "pi-auto");
+			execFileSync(process.execPath, [...args, "--", "【pi:auto:handoff】 测试正文"], {
+				env: { HOME: root, PATH: process.env.PATH, PI_MAILBOX_DIR: root, MAILBOX_FROM: i ? "pi-auto" : "other" },
+			});
+			const message = newPayload(inbox, seen);
+			assert.equal(message.from, "pi-auto");
+			assert.equal(message.kind, undefined);
+			assert.equal(message.deliverAs, i ? "followUp" : "steer");
+			return { file: [...seen].at(-1), message };
+		});
+		assert.deepEqual(planDelivery(items), { singles: items, merged: null, dropped: [] });
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("过期扣下：expiresAt 已过 ⇒ true；缺字段/解析不出 ⇒ 不过期（老写方不能被吞消息）", () => {

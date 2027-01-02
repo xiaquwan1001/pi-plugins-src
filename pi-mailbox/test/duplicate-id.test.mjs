@@ -1,10 +1,7 @@
 // 幂等键 + 观测（2026-12-09 调查报告 §8 建议 1–3）：「同一段内容被 sendUserMessage 调两次」的低成本修法。
 //
 // 两个不变量：
-//   1. **读方幂等**：`id`（契约 §2 可选字段）命中持久化台账 ⇒ 这份是写方重试/双写的副本，不投；pi-auto 的
-//      `dedupeKey` 跨批去重窗口 10 分钟（台账键 `pi-auto:<key>:<sha12(text)>`，只压**逐字重复**：同 key 不同文是
-//      两条独立消息）⇒ 同一条逻辑消息落在两次轮询之间只投一次。台账是
-//      `<mailboxRoot>/state/delivered-ids.json`（24h / 环形 1000 条），读方自己写，写方不升级也能用。
+//   1. **读方幂等**：只看 id；旧版 pi-auto 的 dedupeKey 不再阻止同文重投。
 //   2. **观测**：`delivered.log` 每行带 `file` / `claimedPid` / `sha12`（同文本判等只能靠指纹：`text` 只存 200 字符），
 //      `teardown.log` 透传宿主的 `event.reason`（原来恒写 "shutdown"，4490 行日志分不出场景）。
 // 第三条（`.delivering` 文件名带认领 pid）见本文件末尾：gc 不再把活着的慢投递当死件放回。
@@ -145,53 +142,45 @@ test("幂等键 id：不同 id 照投（不误伤同文本的正常重发）", a
 	}
 });
 
-test("pi-auto dedupeKey 跨两次轮询（间隔 > 一个 tick）⇒ 只投一次，dropped.log 记 duplicate-key", async () => {
+test("升级旧台账：有效 id 仍拦副本，旧 keys 不拦同文不同 id；新提交只写 ids", async () => {
 	const ctx = await boot();
 	try {
-		const timer = { text: "【pi:auto:nudge】 轻推：上一轮被中断", from: "pi-auto", kind: "timer", dedupeKey: "nudge-1" };
-		seed(ctx.inboxDir, "100-pi-auto-timer.json", timer);
-		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf);
-		assert.deepEqual(ctx.sent, [timer.text], "第一条照投");
-		await new Promise((resolve) => setTimeout(resolve, 25)); // 跨一轮的间隔（真实环境是 4s）
+		const timer = { text: "【pi:auto:timer】 到点", from: "pi-auto", kind: "timer", dedupeKey: "timer:/repo" };
+		const now = Date.now();
+		const file = join(ctx.root, "state", "delivered-ids.json");
+		mkdirSync(join(ctx.root, "state"));
+		writeFileSync(file, JSON.stringify({ version: 1, ids: { previous: now },
+			keys: { [`pi-auto:timer:/repo:${sha12(timer.text)}`]: now } }));
+		seed(ctx.inboxDir, "100.json", { ...timer, id: "previous" });
+		seed(ctx.inboxDir, "200.json", { ...timer, id: "fresh" });
+		await ctx.handlers.session_start({ reason: "startup" }, ctxOf);
+		assert.deepEqual(ctx.sent, [timer.text]);
+		assert.deepEqual(readdirSync(ctx.inboxDir), ["100.json.dropped"]);
+		const saved = JSON.parse(readFileSync(file, "utf8"));
+		assert.deepEqual(Object.keys(saved.ids).sort(), ["fresh", "previous"]);
+		assert.equal("keys" in saved, false);
 
-		seed(ctx.inboxDir, "200-pi-auto-timer.json", timer);
-		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf);
-		assert.deepEqual(ctx.sent, [timer.text], "10 分钟内同 dedupeKey 的重复件必须不投");
-		assert.deepEqual(readdirSync(ctx.inboxDir), ["200-pi-auto-timer.json.dropped"]);
-
-		const dropped = logLines(ctx.root, "dropped").filter((line) => line.reason === "duplicate-key");
-		assert.equal(dropped.length, 1);
-		assert.equal(dropped[0].file, "200-pi-auto-timer.json");
-		assert.equal(dropped[0].dedupeKey, `pi-auto:nudge-1:${sha12(timer.text)}`, "台账键 = pi-auto:<key>:<sha12(text)>（带来源前缀，免得与业务 id 撞车）");
-		assert.equal(dropped[0].sha12, sha12(timer.text));
-
-		const ledger = JSON.parse(readFileSync(join(ctx.root, "state", "delivered-ids.json"), "utf8"));
-		assert.equal(typeof ledger.keys[`pi-auto:nudge-1:${sha12(timer.text)}`], "number");
+		seed(ctx.inboxDir, "300.json", { ...timer, id: "fresh", dedupeKey: "different", text: "changed" });
+		await ctx.handlers.session_start({ reason: "resume" }, ctxOf);
+		assert.deepEqual(ctx.sent, [timer.text], "跨批判重只看 id");
+		assert.deepEqual(logLines(ctx.root, "dropped").map(row => [row.id, row.reason]),
+			[["previous", "duplicate-id"], ["fresh", "duplicate-id"]]);
 	} finally {
 		ctx.close();
 	}
 });
 
-test("pi-auto dedupeKey 跨批：同 key 正文不同 ⇒ 两条都投（旧键会误扣）；正文逐字相同 ⇒ 第二条 duplicate-key", async () => {
+test("无 id 的旧 timer 跨批同 key，同文或不同文都逐件投递", async () => {
 	const ctx = await boot();
 	try {
-		// 写方的 dedupeKey 是**稳定**的（`timer:<cwd>`）：同 cwd 的第二个 timer 唤醒正文不同，是两条独立消息。
-		const first = { text: "【pi:auto:timer】 计时器到点（10:00）", from: "pi-auto", kind: "timer", dedupeKey: "timer:/repo" };
-		seed(ctx.inboxDir, "100-pi-auto-timer.json", first);
-		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf);
-		assert.deepEqual(ctx.sent, [first.text]);
-
-		const second = { ...first, text: "【pi:auto:timer】 计时器到点（10:05）" };
-		seed(ctx.inboxDir, "200-pi-auto-timer.json", second);
-		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf); // 下一轮轮询（10 分钟窗口内）
-		assert.deepEqual(ctx.sent, [first.text, second.text], "同 key 不同文必须都投（阴性控制：键去掉 sha12 ⇒ 这里只剩 1 条）");
-
-		// 回归：正文逐字相同（写方双写）⇒ 仍被 10 分钟窗口扣下。
-		seed(ctx.inboxDir, "300-pi-auto-timer.json", second);
-		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf);
-		assert.deepEqual(ctx.sent, [first.text, second.text], "逐字重复仍由 duplicate-key 拦住");
-		assert.deepEqual(readdirSync(ctx.inboxDir), ["300-pi-auto-timer.json.dropped"]);
-		assert.equal(logLines(ctx.root, "dropped").filter((line) => line.reason === "duplicate-key").length, 1);
+		const texts = ["第一次", "第二次", "第二次"];
+		for (const [i, text] of texts.entries()) {
+			seed(ctx.inboxDir, i + ".json", { text, from: "pi-auto", kind: "timer", dedupeKey: "timer:/repo" });
+			await ctx.handlers.session_start({ reason: "startup" }, ctxOf);
+		}
+		assert.deepEqual(ctx.sent, texts.map(M));
+		assert.deepEqual(readdirSync(ctx.inboxDir), []);
+		assert.deepEqual(logLines(ctx.root, "dropped"), []);
 	} finally {
 		ctx.close();
 	}
@@ -203,10 +192,10 @@ test("delivered.log 新字段：file/claimedPid/sha12（单条 = 字符串，合
 		seed(ctx.inboxDir, "300-single.json", { text: "单条正文", from: "mailbox-send" });
 		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf);
 
-		seed(ctx.inboxDir, "400-pi-auto-a.json", { text: "计时器 A", from: "pi-auto", kind: "timer" });
-		seed(ctx.inboxDir, "500-pi-auto-b.json", { text: "计时器 B", from: "pi-auto", kind: "timer" });
+		seed(ctx.inboxDir, "400-peer.json", { text: "A", from: "pi-peer-agent", id: "peer-agent:done:w:parent" });
+		seed(ctx.inboxDir, "500-task.json", { text: "B", from: "taskboard", id: "taskboard:t:1:done:v2" });
 		await ctx.handlers.session_start?.({ reason: "startup" }, ctxOf);
-		assert.equal(ctx.sent.length, 2, "两条 pi-auto 同批合并成一条（单条那条 + 合并条）");
+		assert.equal(ctx.sent.length, 2, "相邻完成回调合并成一条（单条那条 + 合并条）");
 
 		const delivered = logLines(ctx.root, "delivered");
 		assert.equal(delivered.length, 2);
@@ -216,7 +205,7 @@ test("delivered.log 新字段：file/claimedPid/sha12（单条 = 字符串，合
 		assert.equal(delivered[0].sha12, sha12(M("单条正文")), "sha12 算的是**真正投出去**的文本（含来源标签）");
 		assert.equal(delivered[0].items, 1);
 
-		assert.deepEqual(delivered[1].file, ["400-pi-auto-a.json", "500-pi-auto-b.json"], "合并批列出全部被消费的文件");
+		assert.deepEqual(delivered[1].file, ["400-peer.json", "500-task.json"], "合并批列出全部被消费的文件");
 		assert.equal(delivered[1].items, 2);
 		assert.equal(delivered[1].sha12, sha12(ctx.sent[1]), "sha12 对注入的正文（合并批 = 合并后的正文）");
 		assert.equal(delivered[1].chars, ctx.sent[1].length);

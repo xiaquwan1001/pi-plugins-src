@@ -1,5 +1,10 @@
 # Changelog
 
+## 未发布
+
+- **旧版 Auto 兼容变化**：不再合并或按 `dedupeKey` 过滤同源普通件。重试请使用稳定的 `id`；原台账有效 ID 继续生效。升级前请停用 ≤1.x 写方并核对遗留件。
+- 同时标明 `from: "pi-auto"` 和 `kind: "handoff"` 的旧交接改在认领时隔离留证（`.stale` / `legacy-auto-handoff`），即使重启或恢复也不投递。`--from pi-auto` 本身不触发隔离。旧导出名保留；[迁移说明](README.md#旧版-auto-迁移)。
+
 ## 0.22.1 — 2027-01-01
 
 - `extensions/presence-writer.ts` 直接维护在线名册，不再依赖 `pi-session-registry`。投递与名册仍由两个入口分别加载；名册 v2、心跳、清扫、旧开关、日志路径与按实例清理行为不变。

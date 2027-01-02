@@ -2,7 +2,7 @@
  * 投递决策（纯函数，无盘/进程副作用）：类型、常量与 `planDelivery()` / `resolveDeliverAs()` / `isExpired()` /
  * 收件实例判据 / 幂等键纯 helper。副作用侧（台账与 `drainInbox()`）在 `drain.ts`。
  */
-import { deliverAsOf, mergeBatch, sha256Hex } from "pi-plugin-kit";
+import { deliverAsOf, sha256Hex } from "pi-plugin-kit";
 
 import { isCompletion, messageIdOf } from "./completion.mjs";
 export { isCompletion, messageIdOf };
@@ -24,11 +24,11 @@ export type InboxMessage = {
 	/** 发送方的幂等键（契约 §2，可选，≤128）：同 id 的件读方只投一次（见 `drainInbox()` 的台账）。 */
 	id?: string | null;
 	expiresAt?: string;
-	/** pi-auto 写的：这条属于哪个工作目录（同 cwd 的一次工作 → 只叫一轮）。 */
+	/** 历史写方的元数据，不参与分组。 */
 	cwd?: string | null;
-	/** pi-auto 写的：timer / nudge / idle / handoff。 */
+	/** 仅与 from 联合识别旧版 Auto 交接件。 */
 	kind?: string | null;
-	/** pi-auto 写的：同 key 的未投递件只留一条。 */
+	/** @deprecated 仅兼容历史文件；幂等请用 id。 */
 	dedupeKey?: string | null;
 	/** 发送方指定的投递时机：`"steer"`（下一个窗口，默认）/ `"followUp"`（等本轮收尾）。 */
 	deliverAs?: string | null;
@@ -49,15 +49,9 @@ export type InboxItem = { file: string; message: InboxMessage };
 export type DeliveryPlan = {
 	/** 逐条投递（与你来信时的顺序、原文一致）。 */
 	singles: InboxItem[];
-	/**
-	 * 同一批到达的 pi-auto 消息合成一条：只起一轮，不把会话叫 N 次。
-	 * `deliverAs` 是**整批**的投递时机（保守口径，见 `planDelivery()`）。
-	 */
+	/** 兼容旧返回形状，现恒为 null。 */
 	merged: { text: string; files: string[]; deliverAs: DeliverAs; attachments: InboxAttachment[] } | null;
-	/**
-	 * 同 dedupeKey 的重复件 / 空件：扣下并留痕。
-	 * `attachments` = 该件带的附件数（附件本身已并入 `merged.attachments` 或无处投递，见 `planDelivery()`）。
-	 */
+	/** 旧交接件单独留证，不转投其附件。 */
 	dropped: { file: string; reason: string; attachments: number }[];
 };
 
@@ -90,82 +84,26 @@ export function isExpired(message: InboxMessage, now: number = Date.now()): bool
 	return Number.isFinite(expiresAt) && now > expiresAt;
 }
 
-/**
- * 决定这一批信箱文件怎么投。
- *
- * 2026-12-05 事故：一轮忙完后信箱里躺着 6 条 pi-auto 计时器消息（dueAt 挤在 15 分钟内），
- * 于是同一件事被叫 4 次、每次都从头核一遍状态。消息本身没写错，错在一次投递拆成 N 轮。
- * 这里把「同一来源（pi-auto）同批到达」的合成一条；其他来源（微信网关等）一律原样单发。
- *
- * 合并/去重/整批时机三条规则本身在 `pi-plugin-kit` 的 `mergeBatch()`（S1 单点化：pi-auto 的
- * `mergeWakes()` 走同一个函数）；本函数只负责把信箱的字段口径喂进去、把结果翻译成投递计划。
- */
-export function planDelivery(
-	items: InboxItem[],
-	env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
-): DeliveryPlan {
-	// dedupeKey：同 key 只留最新（ts 越大越新；ts 相同按文件名前缀的**数值** —— pi-auto 用毫秒时间戳命名）。
-	// 整批时机取**保守**口径（2026-12-07）：只要有一条解析为 followUp，整批 followUp；全 steer 才 steer。
-	// 为什么保守：pi-auto 里写 followUp 的只有 handoff——「等这一轮干完再交接」；同批晚到的 timer/bg/idle
-	// 是 steer（下一个窗口就插）。若按「最后一条」定时机，一条晚到的 timer 就会把「等本轮收尾」抬成
-	// 「插进当前轮」，让 agent 半途扔下手上的活去写 brief。反过来把 steer 抬成 followUp 只是晚一个窗口，不误事。
-	const plan = mergeBatch(items, {
-		isSource: (it) => it.message.from === "pi-auto",
-		keyOf: (it) => it.message.dedupeKey,
-		tsOf: (it) => it.message.ts,
-		textOf: (it) => it.message.text,
-		// orderOf 必须给数值：kit 的 isNewer() 用 `>` 比，给文件名会退化成字典序（"10-…" < "2-…"），
-		// ts 相同反而留成旧件。文件名前缀是毫秒时间戳，parseInt 取数字（`2.json` 与 `10-….json` 都吃）。
-		orderOf: (it) => Number.parseInt(it.file, 10) || 0,
-		deliverAsOf: (it) => resolveDeliverAs(it.message, env),
-	});
-	const merged: DeliveryPlan["merged"] = plan.merged
-		? {
-				text: plan.merged.text,
-				files: plan.merged.items.map((it) => it.file),
-				deliverAs: plan.merged.deliverAs,
-				// 合并不会丢附件：逐条按原顺序拼接，各自仍走同一道白名单校验（见 src/attachments.ts）
-				attachments: plan.merged.items.flatMap((it) =>
-					Array.isArray(it.message.attachments) ? it.message.attachments : [],
-				),
-		  }
-		: null;
-	// 落选件（同 dedupeKey 被扣下的旧件）带的 attachments 不能跟着文字一起丢：扣的是重复文字，不是附件。
-	// 有合并条就并进去（按 path 去重，逐条仍走 attachments.ts 的同一道白名单校验）；没有合并条时只在
-	// dropped 里留附件数，drainInbox() 的 `dropped` 日志把它记下来（无处投递，但不再静默）。
-	const dropped = plan.dropped.map((drop) => {
-		const attachments = Array.isArray(drop.item.message.attachments) ? drop.item.message.attachments : [];
-		if (merged) {
-			const known = new Set(merged.attachments.map((att) => att.path).filter((p): p is string => typeof p === "string"));
-			for (const att of attachments) {
-				if (att.path && known.has(att.path)) continue;
-				if (att.path) known.add(att.path);
-				merged.attachments.push(att);
-			}
-		}
-		return { file: drop.item.file, reason: drop.reason, attachments: attachments.length };
-	});
-	return {
-		// 非 pi-auto 的（微信网关/手工 nudge）顺序不变；被合并的 pi-auto 件不再单发
-		singles: plan.singles,
-		merged,
-		dropped,
-	};
+/** --from 可由调用者任意指定；现役 CLI 和 writeMessage 都不写 kind。 */
+export function legacyHandoffReason(message: { from?: string | null; kind?: string | null }) {
+	return message?.from === "pi-auto" && message.kind === "handoff" ? "legacy-auto-handoff" : undefined;
 }
 
-/**
- * pi-auto 的 `dedupeKey` 在台账里的键：`pi-auto:<key>:<sha12(text)>`（带来源前缀，免得与业务 id 撞车）。
- *
- * 为什么键里要带正文指纹：`dedupeKey` 是**稳定**的（`timer:<cwd>`、`night:<cwd>:<date>`），只按 key 记 10 分钟
- * 就会扣掉同 cwd 的**第二个**合法唤醒（正文不同也算）—— 那是两条独立的消息。带指纹后只压「逐字重复」
- * （写方重试/双写、同一条消息落在两次 4s 轮询之间），正是这个窗口要压的东西。单批内的同 key 去重仍按
- * 原始 `dedupeKey`（见 `planDelivery()` 的语义 3：同批只留最新）。
- */
-export function dedupeLedgerKeyOf(message: InboxMessage | undefined): string | undefined {
-	if (message?.from !== "pi-auto") return undefined;
-	const key = typeof message.dedupeKey === "string" ? message.dedupeKey.trim() : "";
-	if (!key) return undefined;
-	return `pi-auto:${key}:${sha12(String(message.text ?? ""))}`;
+/** 兼容公开计划接口。实际收件时在占用同批 id 前逐件执行同一判据。 */
+export function planDelivery(
+	items: InboxItem[],
+	_env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): DeliveryPlan {
+	const singles: InboxItem[] = [];
+	const dropped: DeliveryPlan["dropped"] = [];
+	for (const item of items) {
+		const reason = legacyHandoffReason(item.message);
+		if (reason) {
+			const { attachments } = item.message;
+			dropped.push({ file: item.file, reason, attachments: Array.isArray(attachments) ? attachments.length : 0 });
+		} else singles.push(item);
+	}
+	return { singles, merged: null, dropped };
 }
 
 /** 日志里的内容指纹（`delivered.log` / `dropped.log`）。`text` 只存前 200 字符，同文本判等只能靠它。 */

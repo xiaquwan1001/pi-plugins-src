@@ -19,7 +19,7 @@
 投递：~/.pi/agent/mailbox/inbox/<pid>/*.json      { text, from, ts, id?, expiresAt?, deliverAs? }
                  │ 每 4s 扫描 → 先改名认领（x.json.<pid>.delivering）再注入，失败放回，不重复投递
                  │ 认领后进程被杀（认领 pid 已死）由卫生放回；活着的慢投递只在超 3× stale 时放回
-                 │ 幂等键 id / pi-auto dedupeKey 命中 <root>/state/delivered-ids.json ⇒ 扣下，不投第二遍
+                 │ 幂等键 id 命中 <root>/state/delivered-ids.json ⇒ 扣下，不投第二遍
                  ▼
             该会话上下文（steer：下一个窗口；跟 followUp 才等收尾）
 ```
@@ -29,13 +29,12 @@
 - **信箱根只有一个解析口径**（`mailboxRoot(env)`）：`PI_MAILBOX_DIR` > `~/.pi/agent/mailbox`。
   默认不跟 `PI_CODING_AGENT_DIR`（不迁移已有数据）。旧 env 别名（`PI_AUTO_MAILBOX_DIR` / `PI_WECHAT_MAILBOX`）
   已于 0.15.0 删除，不再识别。
-  字段表、3 个写方清单、时间戳口径见 [`docs/contract-mailbox.md`](../docs/contract-mailbox.md)（`contractVersion: 2`，导出常量
+  字段表、写方清单、时间戳口径见 [`docs/contract-mailbox.md`](../docs/contract-mailbox.md)（`contractVersion: 2`，导出常量
   `MAILBOX_API_VERSION`；旧名 `CONTRACT_VERSION` 是同值 alias）。
 - **读方只记一个入口**：`pi-mailbox/addressing`（2026-12-12）—— `mailboxRoot()` / `presenceDir()` /
   `readPresence()` / `listPresence()` 都在这里；`pi-mailbox/contract` 是**写方**面（根解析 + 原子写 + 投递件 + 名册写），
   读方不必为「谁在线」去拿一份含写函数的契约。两个出口都是纯 `.mjs`（`node_modules` 里纯 Node 可直接 import；允许依赖零 runtime 依赖的 `pi-plugin-kit`，不需要 TS 剥离）。
-pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUserMessage`）；下文 `from: "pi-auto"` 的
-合并/去重/换会话扣件语义只对旧版 pi-auto（≤1.x）生效，读侧代码保留兼容。
+- pi-auto 2.0 起在进程内自唤醒，不再写信箱。旧文件见[旧版 Auto 迁移](#旧版-auto-迁移)。
 - 只在**有 UI** 的会话注册（`tui` 与 `rpc`；pi-web 就是 rpc）；`pi -p` / `json` 模式不留名册。
 - 子代理进程默认不加载 ambient 扩展，因此天然收不到外部消息。
 - 自动化托管会话（tmux 里的 `boot-*`）照样留名册（`boot: true`），但发送方默认跳过（它们走启动器自己的通道，避免重复投递）。
@@ -94,27 +93,19 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 | `format:delivering-without-pid` | 兼容读旧认领名 `x.json.delivering` | 0.10.4 | 1.0.0 | 新写方写 `x.json.<pid>.delivering` | 仍在跑旧版写方（≤0.10.2）留在 inbox 里的旧名文件不再被回收：既不投递也不清走，只能人工删 |
 | `export:pi-mailbox-index-legacy-names` | `index.ts` 对 0.6.x 老导出名的 re-export | 0.10.4 | 1.0.0 | 从 `pi-mailbox/contract` 导入 | 按老名 `import { planDelivery } from "pi-mailbox"` 的脚本运行时报 `SyntaxError`（ESM 取不到导出名） |
 
-## 同批合并
+## 完成回调与同批合并
 
 **失败后暂停自动回调**：[Auto 准入](../pi-auto-unified/pi-auto-core/README.md#完成回调准入) 为 `paused` 或 `stopped` 时，按来源和稳定 ID 识别的任务板与 peer 纯文本完成回调不尝试离线恢复。离线仍留 pending；认领后与在线件一样，投递前逐件检查。扣下的原件改名为 `.json.held`，按收件箱证据规则清理；`logs/held.log` 记录会话、消息 ID 和原因，不记正文。不计已投递，不自动重放；任务结果仍从 `/board inbox` 核验。发送端成功仅代表写入。普通信件、复用 kickoff 和附件不变；无准入记录或不可判定时保持原行为。发件 CLI 和接收端需共用 Auto 状态根。
 
 **完成回调**：peer 和任务板的纯文本完成通知统一用 `pi.sendUserMessage(text, { deliverAs: "steer" })` 插队，包括旧版写成 `followUp` 的通知和离线补投。同轮相邻回调按行合成一次注入，每件仍单独校验实例、有效期和投递 ID，成功后逐件记账。普通消息、复用 kickoff 和附件分开投递，保留原时机。
 
-**旧版 pi-auto 兼容**：2.0 起自唤醒走 `pi.sendUserMessage`，不再写信箱。旧版合并/去重/整批时机由 `pi-plugin-kit` 的 `mergeBatch()` 处理。
+## 旧版 Auto 迁移
 
-同一批扫描到的 **`from: "pi-auto"`** 消息（计时器/轻推/交接）合并成一条注入：
+**源码变更（未发布）：不再兼容 Auto ≤1.x 的唤醒队列**。升级前先停用旧写方、核对未处理的件。若脚本需要重试去重，改用稳定的 `--id`，不要依赖 `dedupeKey`。
 
-```
-【pi:batch】同批 3 条（同一轮到点的几条），按序处理：
-1) 【pi:auto:timer】 计时器到点（19:07）：…
-2) 【pi:auto:timer】 计时器到点（19:07）：…
-```
-
-其他来源（微信网关、`mailbox-send` 手工投递）**一律原样单发**，不合并、不改写。
-`dedupeKey` 相同的 pi-auto 消息只留最新一条（其余记 `logs/dropped.log`）。
-
-理由（2026-12-05 实测）：一个长跑项目一轮忙完后信箱里躺着 6 条计时器消息，同一件收口活被叫 4 次、
-每次都从 `git status` 重核一遍。消息没写错，错在一次投递拆成 N 轮。
+- `mailbox-send --from pi-auto` 和 `MAILBOX_FROM=pi-auto` 都是合法来源名。普通件逐条按文件名顺序投递，各自保留时机与附件；同文同 key 但没有相同有效 `id` 也会逐条投递。
+- 只有旧协议的 `from: "pi-auto"` **且** `kind: "handoff"` 不能安全转交。通过实例和到期校验后，认领时改名 `.json.stale`，在 `logs/dropped.log` 记 `legacy-auto-handoff`，不注入、不占用 ID。重启、恢复、换实例和超时放回都一样。需继续的工作请确认目标后重新发普通件。
+- `planDelivery()` 保留返回形状，`merged` 恒为 `null`，旧交接列入 `dropped`。扩展不再预扫交接件或记录换会话时间；旧导出仍可显式调用。详见[文件契约](../docs/contract-mailbox.md)。
 
 ## `expiresAt`：过期件不注入
 
@@ -123,18 +114,6 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 为什么需要：进程被杀的会话会把消息留在 `inbox/<pid>/`；pid 一旦被新会话复用，这条旧指令就会像「刚收到」
 一样注入。微信网关据此给入站消息写 12 小时有效期（`PI_WECHAT_INBOX_TTL_MS`，`0` = 不过期）。
 不带 `expiresAt` 的消息（如未给 `--expires-at` 的 `mailbox-send` 手工投递）照旧投递；`mailbox-send --expires-at <ISO>` 可显式写入。
-
-## 换会话时扣下旧交接件（`/new`、`fork`；**legacy-only**）
-
-> **legacy-only（2026-12-07 起）**：`src/gc.ts` 的 `dropStaleHandoffs()` / `isHandoffFromBeforeReplacement()`
-> 只对 `from: "pi-auto"` + `kind: "handoff"` 生效 —— pi-auto 2.0 不再写信箱，这两道守卫现在对**现役写方
-> 永远不命中**（它们的 `from` 不是 `pi-auto`，一条都不会被误扣）。代码保留给旧版（≤1.x）共存期会话。
-
-信箱按 `inbox/<pid>/` 分箱，而 `session_start` 的 `reason` 为 `new` / `fork` 时是**同进程换实例**（pid 不变），
-上一会话排的那条 `from: "pi-auto"` + `kind: "handoff"`（「本会话别再开新活、去写 brief」）会投给新会话，
-诱发第二次交棒。所以读方在这两种情况下把它改名 `.stale` 并记 `logs/dropped.log`
-（`reason: stale-after-session-replacement`）；其余 `kind`（`timer`/`bg`/`idle`/`nudge`/`null`）与所有非 `pi-auto`
-来源**一律不动**（盘上计时器与进程同 pid 存活，它们是给新会话的合法唤醒），`resume` 也不扣。见 `docs/contract-mailbox.md` §2.7。
 
 ## 投递时机：默认「下一个窗口」（`steer`）
 
@@ -145,12 +124,11 @@ pi-auto 2.0 起**不再是写方**（它叫醒自己所在会话走 `pi.sendUser
 
 | 谁 | 怎么写 |
 |---|---|
-| 插队（默认；微信、`mailbox-send`、pi-auto 的 timer/nudge/bg-done） | 不写（`steer`），或 `mailbox-send --steer` / `--deliver-as steer` |
-| 排队（必须等这一轮干完；pi-auto 的 `handoff`） | 消息里 `"deliverAs": "followUp"`（或 `mailbox-send --follow-up` / `--deliver-as followUp`） |
+| 插队（默认） | 不写（`steer`），或 `mailbox-send --steer` / `--deliver-as steer` |
+| 排队（必须等这一轮干完） | 消息里 `"deliverAs": "followUp"`（或 `mailbox-send --follow-up` / `--deliver-as followUp`） |
 | 未指定时机的普通件默认排队（不影响完成回调） | `PI_MAILBOX_DELIVER=followUp` |
 
-同一批合并的 pi-auto 消息取**保守**口径：批里只要有一条是 `followUp`，整批 `followUp`；全是 `steer` 才 `steer`
-（不按「最后一条」定，否则同批晚到的 timer 会把 handoff 的「等收尾」抬成「插当前轮」）；写错的值当没写（不吞消息）。
+普通件逐条解析时机；写错的值当没写（不吞消息）。
 
 ## 发送端
 
@@ -190,7 +168,7 @@ mailbox-send -C ~/some/repo --avoid-claimed --spawn-if-missing --spawn-allow "�
 **收件实例指纹**：写方默认 `--pin` 给件盖 `toPid` / `toSessionId` / `toLabel`，读方在**过期判断之前**校验，
 不属于本实例的件改名 `.wrong-recipient` 并记 `logs/dropped.log`（`reason: wrong-pid | wrong-instance | not-for-me`）。
 `/new`、`/fork` 换实例后旧实例的件不再投给新实例；`PI_MAILBOX_INSTANCE_GUARD=0` 可整体关掉这层校验（运行期 kill
-switch）。缺 `to*` 字段的旧写方照投（fail-open，零回归）。
+switch）。缺 `to*` 字段时不做实例过滤；这不关闭旧交接件隔离。
 
 **本会话在 `--list` 里标 `← 本会话`**（`--json` 带 `self: true`）。`--all`/`-C` 默认跳过自己、`--pid <自己>`
 直接拒绝（exit 3，不落盘）—— 判据是进程树（ppid 链上第一个 `comm == "pi"` 的祖先），不靠 cwd/名字猜；
@@ -199,12 +177,9 @@ switch）。缺 `to*` 字段的旧写方照投（fail-open，零回归）。
 每投成一条在 stdout 打一行回执，带 `file=<落盘路径>` 与 `id=`（给了 `--id` 时）—— 调用方可以拿它对账/重放，
 而不是只看「有没有报错」。
 
-**同一段内容投两遍**的三条路径（写方重试/双写、同一条逻辑消息落在两次 4s 轮询之间、崩溃后放回重投）由读方的
-幂等台账兜住：写方只要带 `id`（`writeMessage({ id })` / `mailbox-send --id`）就不会重复注入；不带 `id` 的老写方
-维持原行为（不去重、零回归）。
+**重试幂等**：给同一投递意图提供稳定的 `id`（`writeMessage({ id })` / `mailbox-send --id`）。同批副本等第一份的结果；后续轮询按成功台账去重（24 小时，`PI_MAILBOX_DELIVERED_LEDGER_MAX` 可设条数上限）。没有有效 `id` 不去重。台账损坏或写失败时优先投递，不能保证去重。
 
-也可以自己写文件（协议就是这个目录约定），例如微信网关的 `src/mailbox.ts`：
-`inbox/<pid>/<ts>-<seq>-<rand>.json` —— 文件名即投递顺序（插件按文件名排序投放）。
+自行写文件请遵守[文件契约](../docs/contract-mailbox.md)：`inbox/<pid>/<ts>-<seq>-<rand>.json`，文件名即投递顺序。
 
 ## 离线排队与恢复原会话
 
@@ -317,7 +292,7 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
 - 只在交互会话工作；一次投递等于一句「用户插话」，不会自动回滚、不会替代会话自己的续轮（那是 `grow_loop` 的事）。
 - 名册里的 `busy` 只是提示，投递不排队等待空闲（`steer`/`followUp` 本身就是排队语义）。
 - 本包正在**逐步淘汰 legacy 面**（见上文「弃用与不兼容预告」）：0.10.4 起新增的每一项都会先警告、再在下一个
-  不兼容版本移除；`1.0.0` 之前不会有别的语义突变（`contractVersion` 升版规则见 `docs/contract-mailbox.md` §5/§9）。
+  不兼容版本移除；`1.0.0` 之前不会有别的语义突变。旧 Auto 读侧兼容变化属于未发布的源码，发布须遵守[文件契约](../docs/contract-mailbox.md) §5/§9。
 
 ## 排障（失败看哪里）
 
@@ -329,7 +304,7 @@ ln -s /path/to/pi-plugins/pi-mailbox ~/.pi/agent/extensions/pi-mailbox
 - **消息没送到**：先看 `requeued.log`（每次「放回」一行：`file` / `claimedPid` / `ageMs` / `staleMs` / `dead`），
   再看 `expired.log`（过期件扣下不注入，只看件里的 `expiresAt`）与 `dropped.log`。
 - **投给了错的人 / 投了两遍**：`delivered.log` 的 `file` / `claimedPid` / `sha12` 能分出「同一文件重投」还是
-  「两份文件各投一次」；幂等键 `id` / `dedupeKey` 命中 `<root>/state/delivered-ids.json` 就扣下；
+  「两份文件各投一次」；幂等键 `id` 命中 `<root>/state/delivered-ids.json` 就扣下；
   收件实例不符的件改名 `.wrong-recipient` 扣下（运行期 kill switch `PI_MAILBOX_INSTANCE_GUARD=0`，已弃用）。
 - **件压在 inbox 不动**：`.delivering` 是认领中的件（`<file>.json.<pid>.delivering`）；认领 pid 已死由名册卫生立即放回，
   活着的慢投递只在超 3× stale 时放回。
@@ -349,8 +324,8 @@ npm test   # node --test 'test/*.test.mjs'
 [writer 生命周期](test/presence-writer.test.mjs) 覆盖 UI 模式、事件与心跳、清扫、旧开关、所有权和 stale 上下文；[单一真源测试](test/presence-single-source.test.mjs) 核对双入口及契约复用。
 
 投递测试覆盖：过期件不注入且留痕、
-投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、同批合并与去重、
-`send` 返回 promise 时 reject 不丢件、幂等键（`id` 同批/跨批、`dedupeKey` 跨批）、`delivered.log`/`requeued.log`
+投递时机（默认 `steer` / 消息自带 `deliverAs` / `PI_MAILBOX_DELIVER`）、防丢消息与收件箱卫生、完成回调合并、[旧交接隔离](test/session-replacement.test.mjs)、
+`send` 返回 promise 时 reject 留证、[同批/跨批 ID 幂等和旧台账兼容](test/duplicate-id.test.mjs)、`delivered.log`/`requeued.log`
 新字段、`.delivering` 带认领 pid 时「活的慢投递不放回、死了立即放回」、自投闸（`--list` 标本会话 /
 `--all` 跳过自己 / `--pid` 指自己拒绝 / `--include-self` 放行 + `--pid` 别人不误伤的负控）、
 可寻址身份（`test/addressing-label.test.mjs`：`-C` 在 {自己, 新会话} 下的负控、`--to/--to-role/--session-id`、

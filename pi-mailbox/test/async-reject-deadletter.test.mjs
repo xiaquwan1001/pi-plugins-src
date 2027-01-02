@@ -104,8 +104,8 @@ test("drainInbox：异步 reject ⇒ 死信 .json.rejected、onRejected 收到 (
 test("drainInbox：合并批被 reject ⇒ 每份文件各一个 .rejected + 各一次 onRejected（不是一个数组）", async () => {
 	const box = mailbox();
 	try {
-		seed(box.inboxDir, "200-a.json", { text: "计时器 A", from: "pi-auto", kind: "timer" });
-		seed(box.inboxDir, "300-b.json", { text: "计时器 B", from: "pi-auto", kind: "timer" });
+		seed(box.inboxDir, "200-a.json", { text: "A", from: "pi-peer-agent", id: "peer-agent:done:w:parent" });
+		seed(box.inboxDir, "300-b.json", { text: "B", from: "taskboard", id: "taskboard:t:1:done:v2" });
 		const rejected = [];
 		const sends = [];
 		drainInbox({
@@ -119,7 +119,7 @@ test("drainInbox：合并批被 reject ⇒ 每份文件各一个 .rejected + 各
 		});
 		await settle();
 
-		assert.equal(sends.length, 1, "同批 pi-auto 合成一条投递");
+		assert.deepEqual(sends, ["【pi:mailbox】 A\n【pi:mailbox】 B"], "相邻完成回调合成一条投递");
 		assert.deepEqual(readdirSync(box.inboxDir).sort(), ["200-a.json.rejected", "300-b.json.rejected"]);
 		assert.deepEqual(rejected.sort(), ["200-a.json", "300-b.json"], "每份文件回调一次（file 定位到件）");
 		const errors = errorLines(box.root).filter((line) => line.where === "sendUserMessage-async");

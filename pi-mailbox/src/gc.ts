@@ -1,7 +1,7 @@
 /**
- * 收件箱卫生 + 换会话扣件（读方语义 7）。
+ * 收件箱卫生。
  *
- * 三类垃圾都是**无界增长**的实测问题：
+ * 两类垃圾都是**无界增长**的实测问题：
  *   1. 认领后进程被杀 ⇒ `<name>.json.delivering` 永远不会被重新看到；
  *   2. `.bad/.expired/.dropped/.stale/.held/.rejected` 证据文件与死 pid 的收件箱目录（只增不减）；
  */
@@ -10,6 +10,7 @@ import path from "node:path";
 
 import { fileMtimeMs } from "pi-plugin-kit";
 
+import { legacyHandoffReason } from "./delivery/plan.ts";
 import { inboxRoot } from "./paths.mjs";
 import { pidAlive } from "./presence.mjs";
 import { logLine } from "./log.mjs";
@@ -52,9 +53,6 @@ function emptyDirAgeMs(env: NodeJS.ProcessEnv | Record<string, string | undefine
 	const ms = text === "" ? Number.NaN : Number(text);
 	return Number.isFinite(ms) && ms >= 0 ? ms : EMPTY_INBOX_DIR_AGE_MS;
 }
-/** `session_start` 里「换了会话实例」的 reason（`/new`、`/fork`；`resume`/`reload`/`startup` 不算）。 */
-export const SESSION_REPLACEMENT_REASONS = new Set(["new", "fork"]);
-
 
 /**
  * 收件箱卫生：放回超时未投的 `.delivering`，清理过期证据文件与死 pid 目录。
@@ -154,29 +152,12 @@ export function collectInboxGarbage(
 	return result;
 }
 
-/** 投递件的最小形状（扣件判据只看 from/kind/ts）。 */
+// 以下只兼容 index.ts 旧导出，扩展不再按 session_start 扫描或记录换会话时间。
 export type InboxEntry = { from?: string | null; kind?: string | null; ts?: string | null; [key: string]: unknown };
 
-/**
- * 读方语义 7（2026-12-06）：换会话时扣下上一会话残留的 **pi-auto 交接件**。
- *
- * 信箱按 `inbox/<pid>/` 分箱，而 `/new` 与 pi-auto 交接换会话是**同进程换实例**（pid 不变）：
- * 上一会话排的那条 `kind:"handoff"`（「本会话别再开新活、去写 brief」）会留给新会话的
- * `session_start`，投进去就诱发第二次交棒 —— 那件事已经发生了。所以这里先把它改名 `.stale`
- * 并记 `logs/dropped.log`（`reason:"stale-after-session-replacement"`）。
- *
- * 只认 `from==="pi-auto" && kind==="handoff"`：其余 kind（`timer`/`bg`/`idle`/`nudge`/null）
- * 是给**新会话**的合法唤醒（盘上计时器与进程同 pid 存活），一条都不许动。
- * 必须在 `drainInbox()` **之前**调用，否则同一次 `session_start` 就把它投出去了。
- * 也要扫 `*.json.delivering` / `*.json.<pid>.delivering`：那是上一个进程认领到一半的件（gc 会把它放回 `*.json`）——
- * 只扫 `*.json` 会漏扣，旧 handoff 放回后再投给新会话。扣下时统一改名 `.stale`
- * （`x.json[.<pid>].delivering` → `x.json.stale`），日志记原文件名。
- * 没有收件箱 / 解析失败一律静默跳过（同 `collectInboxGarbage()` 的容错风格）：不因为信箱坏了影响会话。
- *
- * 返回扣下的条数（0 = 不是换会话 / 没有收件箱 / 没有这类件）。
- */
+/** @deprecated 仅供显式调用的旧脚本。正常投递由收件时的隔离判据负责。 */
 export function dropStaleHandoffs(inboxDir: string, reason: string | undefined): number {
-	if (!SESSION_REPLACEMENT_REASONS.has(String(reason ?? ""))) return 0;
+	if (reason !== "new" && reason !== "fork") return 0;
 	let names: string[];
 	try {
 		names = fs.readdirSync(inboxDir).filter((f) => f.endsWith(".json") || DELIVERING_NAME.test(f));
@@ -192,7 +173,7 @@ export function dropStaleHandoffs(inboxDir: string, reason: string | undefined):
 		} catch {
 			continue; // 解析失败的留给 drainInbox 记 .bad，这里不抢
 		}
-		if (message?.from !== "pi-auto" || message?.kind !== "handoff") continue;
+		if (!legacyHandoffReason(message)) continue;
 		try {
 			fs.renameSync(full, `${full.replace(DELIVERING_NAME, ".json")}.stale`);
 		} catch {
@@ -211,19 +192,9 @@ export function dropStaleHandoffs(inboxDir: string, reason: string | undefined):
 	return dropped;
 }
 
-/**
- * 内容级守卫（读方语义 7 的补丁）：换会话之前写的 `kind:"handoff"` 件，无论**文件名**是什么形态都算过期。
- *
- * 为什么不能只靠 `dropStaleHandoffs()` 的文件名口径：被认领的件（`x.json[.<pid>].delivering`）在 gc 放回后
- * 变回 `x.json` —— 那时它已经不在
- * `session_start` 的扣件时机里，文件名/认领状态都恢复成「没投过」，若新会话还在，它照样被投出去
- * （第二次交棒）。`ts` 不会变，所以判据按内容：`ts < replacedAt`。
- *
- * 判据只覆盖 `from === "pi-auto" && kind === "handoff"`：其余 kind 是给新会话的合法唤醒。
- */
+/** @deprecated 仅兼容旧脚本的时间比较；不能据此放行交接件。 */
 export function isHandoffFromBeforeReplacement(message: InboxEntry, replacedAt: string | undefined): boolean {
-	if (!replacedAt) return false;
-	if (message?.from !== "pi-auto" || message?.kind !== "handoff") return false;
+	if (!replacedAt || !legacyHandoffReason(message)) return false;
 	const at = Date.parse(replacedAt);
 	const ts = Date.parse(String(message.ts ?? ""));
 	return Number.isFinite(at) && Number.isFinite(ts) && ts < at;
